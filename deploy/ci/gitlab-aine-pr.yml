@@ -1,0 +1,24 @@
+# Reusable GitLab CI template for All In Eye (AINE) PR Architecture Bot
+# Include in your .gitlab-ci.yml:
+#   include:
+#     - local: 'deploy/ci/gitlab-aine-pr.yml'
+
+aine-pr-architecture:
+  stage: test
+  image: golang:1.24-alpine
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - docker-compose*.yml
+        - deploy/k8s/**/*
+  script:
+    - cd backend && go build -o ../aine-pr ./cmd/aine-pr && cd ..
+    - |
+      ./aine-pr \
+        -aine-url "${AINE_URL}" \
+        -token "${AINE_TOKEN}" \
+        -compose docker-compose.yml \
+        -gitlab-url "${CI_API_V4_URL}" \
+        -gitlab-project "${CI_PROJECT_ID}" \
+        -gitlab-mr "${CI_MERGE_REQUEST_IID}" \
+        -gitlab-token "${GITLAB_TOKEN}"

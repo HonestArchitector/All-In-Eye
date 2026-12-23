@@ -1,0 +1,27 @@
+{
+  "provider": "aws",
+  "region": "eu-central-1",
+  "resources": [
+    {
+      "kind": "rds",
+      "engine": "postgres",
+      "name": "ledger-entries-db",
+      "arn": "arn:aws:rds:eu-central-1:123456789012:db:ledger-entries-db",
+      "linkedServices": ["ledger-core", "settlement-worker"]
+    },
+    {
+      "kind": "msk",
+      "engine": "kafka",
+      "name": "ledger.transactions.v1",
+      "arn": "arn:aws:kafka:eu-central-1:123456789012:cluster/fintech-msk/001",
+      "linkedServices": ["ledger-core", "fraud-engine", "regulatory-reporting"]
+    },
+    {
+      "kind": "sqs",
+      "engine": "sqs",
+      "name": "aml-manual-review-queue",
+      "arn": "arn:aws:sqs:eu-central-1:123456789012:aml-manual-review-queue",
+      "linkedServices": ["fraud-engine", "compliance-aml"]
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+# All In Eye (AINE) Example 03 — Legacy Monolith (As-Is)
+# Starting point for Strangler Fig migration planning in Board Editor 2.0 and `aine-pr`.
+
+services:
+  web-storefront:
+    image: ghcr.io/migration-demo/web-storefront:4.12.0
+    environment:
+      MONOLITH_API_URL: http://shop-monolith:8080
+    depends_on:
+      - shop-monolith
+
+  admin-portal:
+    image: ghcr.io/migration-demo/admin-portal:2.4.0
+    environment:
+      MONOLITH_API_URL: http://shop-monolith:8080
+    depends_on:
+      - shop-monolith
+
+  shop-monolith:
+    image: ghcr.io/migration-demo/shop-monolith:9.18.3
+    environment:
+      POSTGRES_DSN: postgres://postgres:5432/shop_all
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      - postgres
+      - redis
+
+  postgres:
+    image: postgres:15-alpine
+
+  redis:
+    image: redis:7-alpine

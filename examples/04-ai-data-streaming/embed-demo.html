@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>All In Eye (AINE) — Live Embed SVG Demo</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 32px; }
+    .card { max-width: 1080px; margin: 0 auto; background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 24px; }
+    h1 { margin: 0 0 8px; font-size: 20px; }
+    p { margin: 0 0 16px; color: #94a3b8; font-size: 14px; }
+    .embed-box { background: #0b1120; border: 1px solid #334155; border-radius: 8px; overflow: hidden; }
+    .embed-box img { display: block; width: 100%; height: auto; }
+    code { background: #0f172a; padding: 2px 6px; border-radius: 4px; color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>AI / RAG Platform — Live Architecture Diagram (Confluence / Notion / Docs Embed)</h1>
+    <p>
+      This SVG is served directly from All In Eye via
+      <code>GET http://localhost:8080/api/embed/svg?workspace=ai-streaming&amp;theme=dark</code>
+      and always reflects the real topology without manual redraws.
+    </p>
+    <div class="embed-box">
+      <img src="http://localhost:8080/api/embed/svg?workspace=ai-streaming&theme=dark" alt="AINE Live Topology SVG" />
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,100 @@
+{
+  "id": "plan-strangler-phase-1",
+  "name": "Strangler Fig Phase 1: Extract Billing & Notifications",
+  "mode": "fork",
+  "status": "in_review",
+  "removedEdges": [],
+  "addedContainers": [
+    {
+      "id": "draft-cont-kafka",
+      "name": "Kafka (New Event Bus)",
+      "kind": "kafka",
+      "x": 560,
+      "y": 320,
+      "w": 260,
+      "h": 130
+    }
+  ],
+  "addedNodes": [
+    {
+      "id": "draft-svc-billing",
+      "name": "billing-service (Go)",
+      "kind": "service",
+      "x": 880,
+      "y": 140
+    },
+    {
+      "id": "draft-svc-notify",
+      "name": "notification-worker",
+      "kind": "service",
+      "x": 880,
+      "y": 340
+    },
+    {
+      "id": "draft-topic-orders",
+      "name": "orders.placed.v1",
+      "kind": "topic",
+      "containerId": "draft-cont-kafka",
+      "x": 584,
+      "y": 374
+    }
+  ],
+  "addedEdges": [
+    {
+      "id": "draft-edge-1",
+      "from": "svc:shop-monolith",
+      "to": "draft-topic-orders",
+      "label": "PUBLISH",
+      "protocol": "kafka",
+      "direction": "out"
+    },
+    {
+      "id": "draft-edge-2",
+      "from": "draft-topic-orders",
+      "to": "draft-svc-billing",
+      "label": "CONSUME",
+      "protocol": "kafka",
+      "direction": "out"
+    },
+    {
+      "id": "draft-edge-3",
+      "from": "draft-topic-orders",
+      "to": "draft-svc-notify",
+      "label": "CONSUME",
+      "protocol": "kafka",
+      "direction": "out"
+    },
+    {
+      "id": "draft-edge-4",
+      "from": "svc:web-storefront",
+      "to": "draft-svc-billing",
+      "label": "HTTP /v1/invoices",
+      "protocol": "http",
+      "direction": "out"
+    }
+  ],
+  "notes": [
+    {
+      "id": "note-1",
+      "text": "Phase 1 Goal: Break the circular dependency between com.shop.orders and com.shop.billing using async Kafka events.",
+      "x": 560,
+      "y": 60
+    }
+  ],
+  "comments": [
+    {
+      "id": "cmt-1",
+      "targetId": "draft-svc-billing",
+      "author": "lead-architect",
+      "text": "Ensure billing-service gets its own PostgreSQL schema before cutting over writes.",
+      "resolved": false
+    },
+    {
+      "id": "cmt-2",
+      "targetId": "draft-cont-kafka",
+      "author": "platform-sre",
+      "text": "Kafka topic orders.placed.v1 provisioned in staging with 6 partitions.",
+      "resolved": true
+    }
+  ]
+}

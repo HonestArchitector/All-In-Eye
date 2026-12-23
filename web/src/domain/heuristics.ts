@@ -1,0 +1,58 @@
+import type { HeuristicFinding, HeuristicKind } from "./types.ts";
+
+export interface FindingHighlights {
+  nodeIds: Set<string>;
+  edgeIds: Set<string>;
+}
+
+/**
+ * Computes sets of highlighted node IDs and edge IDs for the toggleable Heuristics overlay.
+ * When activeFindingId is set, only that finding's nodes and edges are highlighted;
+ * otherwise all findings are highlighted.
+ */
+export function getFindingHighlightSets(
+  findings: HeuristicFinding[],
+  enabled: boolean,
+  activeFindingId: string | null
+): FindingHighlights {
+  const nodeIds = new Set<string>();
+  const edgeIds = new Set<string>();
+  if (!enabled || findings.length === 0) {
+    return { nodeIds, edgeIds };
+  }
+
+  const target = activeFindingId
+    ? findings.filter((f) => f.id === activeFindingId)
+    : findings;
+
+  for (const f of target) {
+    for (const id of f.nodeIds ?? []) nodeIds.add(id);
+    for (const id of f.edgeIds ?? []) edgeIds.add(id);
+  }
+  return { nodeIds, edgeIds };
+}
+
+export function filterFindingsForNode(
+  findings: HeuristicFinding[],
+  nodeId: string
+): HeuristicFinding[] {
+  return findings.filter((f) => (f.nodeIds ?? []).includes(nodeId));
+}
+
+export function formatHeuristicKindLabel(kind: HeuristicKind): string {
+  switch (kind) {
+    case "shared_db_table":
+      return "Shared DB Table";
+    case "orphan_resource":
+      return "Orphan Topic / Queue";
+    case "distributed_cycle":
+      return "Distributed Cycle";
+    case "high_blast_radius":
+      return "Cross-Service Blast Radius";
+  }
+}
+
+export function formatConfidencePercent(confidence: number): string {
+  const clamped = Math.max(0, Math.min(1, confidence));
+  return `${Math.round(clamped * 100)}%`;
+}

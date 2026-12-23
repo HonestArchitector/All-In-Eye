@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "aine-local": {
+      "command": "aine-mcp",
+      "args": ["-url", "http://localhost:8080"]
+    }
+  }
+}

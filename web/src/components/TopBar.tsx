@@ -1,0 +1,916 @@
+import React, { useEffect, useRef, useState } from "react";
+import type { DomainSummary, TimeWindow } from "../domain/domains";
+import type { AuthMe, DraftOverlay, ScrapeTargetStatus, TopologySnapshotMeta, UserFlow, Workspace } from "../domain/types";
+import {
+  AineLogo,
+  BoardIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  DownloadIcon,
+  LockIcon,
+  MoonIcon,
+  SearchIcon,
+  SidebarIcon,
+  SunIcon,
+} from "./Icons";
+
+export interface SearchResultItem {
+  id: string;
+  label: string;
+  kind: "service" | "resource" | "domain";
+  meta?: string;
+}
+
+interface TopBarProps {
+  search: string;
+  onSearchChange: (val: string) => void;
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
+  searchResults?: SearchResultItem[];
+  onSelectSearchResult?: (item: SearchResultItem) => void;
+  workspaces: Workspace[];
+  activeWorkspaceId: string;
+  onSelectWorkspace: (workspaceId: string) => void;
+  onCreateWorkspace: (name: string) => void;
+  authMe: AuthMe | null;
+  boards: DraftOverlay[];
+  activeBoardId: string | null; // null = Live System (Read-Only)
+  boardDirty?: boolean;
+  onRenameBoard?: (boardId: string, nextName: string) => void;
+  onSelectLive: () => void;
+  onSelectBoard: (boardId: string) => void;
+  onDuplicateLive: () => void;
+  onCreateBlankBoard: () => void;
+  onDeleteBoard: (boardId: string) => void;
+  liveRefresh: boolean;
+  onToggleLiveRefresh: () => void;
+  heuristicsEnabled: boolean;
+  findingsCount: number;
+  onToggleHeuristics: () => void;
+  scrapeStatuses: ScrapeTargetStatus[];
+  onRunScrapers: () => void;
+  releaseSnapshots: TopologySnapshotMeta[];
+  activeDiffLabel: string | null;
+  onCreateReleaseSnapshot: (label: string) => void;
+  onCompareReleaseSnapshot: (snapshotId: string) => void;
+  onDeleteReleaseSnapshot: (snapshotId: string) => void;
+  onExitDiff: () => void;
+  explorerOpen: boolean;
+  onToggleExplorer: () => void;
+  theme: "light" | "dark";
+  onToggleTheme: () => void;
+  onSeedDemo: () => void;
+  onUploadCompose: (yamlContent: string) => void;
+  onUploadKubernetes: (yamlContent: string) => void;
+  onExportPng: () => void;
+  onExportSvg: () => void;
+  onExportMermaid: () => void;
+  timeWindow: TimeWindow;
+  onTimeWindowChange: (w: TimeWindow) => void;
+  showEdgeFlow: boolean;
+  onToggleEdgeFlow: () => void;
+  domains: DomainSummary[];
+  activeDomain: string | null;
+  collapsedDomains: Set<string>;
+  onSelectDomain: (domain: string | null) => void;
+  onToggleCollapseDomain: (domain: string) => void;
+  flows: UserFlow[];
+  activeFlowId: string | null;
+  onSelectFlow: (flowId: string | null) => void;
+  onCopyEmbedSnippet: () => void;
+  isEmpty?: boolean;
+  isBlankBoard?: boolean;
+  isBusy: boolean;
+}
+
+export const TopBar: React.FC<TopBarProps> = ({
+  search,
+  onSearchChange,
+  searchInputRef,
+  searchResults = [],
+  onSelectSearchResult,
+  workspaces,
+  activeWorkspaceId,
+  onSelectWorkspace,
+  onCreateWorkspace,
+  authMe,
+  boards,
+  activeBoardId,
+  boardDirty = false,
+  onRenameBoard,
+  onSelectLive,
+  onSelectBoard,
+  onDuplicateLive,
+  onCreateBlankBoard,
+  onDeleteBoard,
+  liveRefresh,
+  onToggleLiveRefresh,
+  heuristicsEnabled,
+  findingsCount,
+  onToggleHeuristics,
+  scrapeStatuses,
+  onRunScrapers,
+  releaseSnapshots,
+  activeDiffLabel,
+  onCreateReleaseSnapshot,
+  onCompareReleaseSnapshot,
+  onDeleteReleaseSnapshot,
+  onExitDiff,
+  explorerOpen,
+  onToggleExplorer,
+  theme,
+  onToggleTheme,
+  onSeedDemo,
+  onUploadCompose,
+  onUploadKubernetes,
+  onExportPng,
+  onExportSvg,
+  onExportMermaid,
+  timeWindow,
+  onTimeWindowChange,
+  showEdgeFlow,
+  onToggleEdgeFlow,
+  domains,
+  activeDomain,
+  collapsedDomains,
+  onSelectDomain,
+  onToggleCollapseDomain,
+  flows,
+  activeFlowId,
+  onSelectFlow,
+  onCopyEmbedSnippet,
+  isEmpty = false,
+  isBlankBoard = false,
+  isBusy,
+}) => {
+  const [openMenu, setOpenMenu] = useState<"spaces" | "export" | "sources" | "diff" | "view" | null>(null);
+  const [snapshotLabel, setSnapshotLabel] = useState("");
+  const [newWorkspaceName, setNewWorkspaceName] = useState("");
+  const [editingBoardName, setEditingBoardName] = useState(false);
+  const [boardNameDraft, setBoardNameDraft] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [searchActiveIdx, setSearchActiveIdx] = useState(0);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const k8sInputRef = useRef<HTMLInputElement | null>(null);
+  const barRef = useRef<HTMLElement | null>(null);
+
+  const canEdit = !authMe || authMe.role === "editor" || authMe.role === "admin";
+  const isAdmin = !authMe || authMe.role === "admin";
+  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
+  const activeBoard = boards.find((b) => b.id === activeBoardId) ?? null;
+
+  useEffect(() => {
+    setEditingBoardName(false);
+  }, [activeBoardId]);
+
+  useEffect(() => {
+    setSearchActiveIdx(0);
+  }, [search]);
+
+  useEffect(() => {
+    if (!openMenu && !searchFocused) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (barRef.current && !barRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+        setSearchFocused(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    return () => window.removeEventListener("mousedown", onPointerDown);
+  }, [openMenu, searchFocused]);
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    onUploadCompose(text);
+    e.target.value = "";
+  };
+
+  const handleK8sFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    onUploadKubernetes(text);
+    e.target.value = "";
+  };
+
+  const commitBoardRename = () => {
+    if (activeBoard && onRenameBoard && boardNameDraft.trim() && boardNameDraft.trim() !== activeBoard.name) {
+      onRenameBoard(activeBoard.id, boardNameDraft.trim());
+    }
+    setEditingBoardName(false);
+  };
+
+  const activeViewFilters =
+    (activeDomain ? 1 : 0) +
+    (timeWindow !== "all" ? 1 : 0) +
+    (collapsedDomains.size > 0 ? 1 : 0) +
+    (activeFlowId ? 1 : 0);
+
+  const wsPrefix =
+    activeWorkspace && activeWorkspace.id !== "default" ? `${activeWorkspace.name} / ` : "";
+
+  const showSearchDropdown = searchFocused && search.trim().length > 0 && searchResults.length > 0;
+
+  return (
+    <header className="floating-topbar" ref={barRef}>
+      {/* Left Floating Island: Explorer + Brand + Space Selector + 1 Contextual CTA */}
+      <div className="island island-left">
+        {!isEmpty && (
+          <button
+            className={`btn-icon-square ${explorerOpen ? "btn-icon-square-active" : ""}`}
+            onClick={onToggleExplorer}
+            title={explorerOpen ? "Hide Explorer sidebar" : "Show Explorer sidebar"}
+          >
+            <SidebarIcon size={15} />
+          </button>
+        )}
+
+        <div className="brand" title="All In Eye (AINE)">
+          <AineLogo size={28} />
+          <span className="brand-title">All In Eye</span>
+        </div>
+
+        <div className="island-divider" />
+
+        {/* Space selector dropdown (Workspace + Live Read-Only + Editable Boards) */}
+        <div className="dropdown">
+          <button
+            className="space-selector-btn"
+            onClick={() => setOpenMenu((m) => (m === "spaces" ? null : "spaces"))}
+            title="Switch between Live Architecture and editable Boards"
+          >
+            {activeBoard ? (
+              <>
+                <BoardIcon size={13} color="var(--accent)" />
+                <span>
+                  {wsPrefix}
+                  {activeBoard.name}
+                </span>
+                <span className="space-mode-pill">
+                  {activeBoard.mode === "blank" ? "Blank" : "Fork"}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="live-indicator-dot" />
+                <LockIcon size={12} color="var(--muted)" />
+                <span>{wsPrefix ? `${wsPrefix}Live` : "Live Architecture"}</span>
+              </>
+            )}
+            <ChevronDownIcon size={12} color="var(--muted)" />
+          </button>
+
+          {openMenu === "spaces" && (
+            <div className="dropdown-menu dropdown-menu-left" style={{ minWidth: 260 }}>
+              {workspaces.length > 0 && (
+                <>
+                  <div className="dropdown-label">
+                    Workspace{authMe?.authEnabled ? ` · ${authMe.role}` : ""}
+                  </div>
+                  {workspaces.map((ws) => (
+                    <button
+                      key={ws.id}
+                      className={`dropdown-item ${activeWorkspaceId === ws.id ? "dropdown-item-active" : ""}`}
+                      onClick={() => {
+                        onSelectWorkspace(ws.id);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span>{ws.name}</span>
+                      <span className="dropdown-hint">{ws.id}</span>
+                    </button>
+                  ))}
+                  {isAdmin && (
+                    <form
+                      style={{ display: "flex", gap: 6, padding: "4px 8px 6px" }}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!newWorkspaceName.trim()) return;
+                        onCreateWorkspace(newWorkspaceName.trim());
+                        setNewWorkspaceName("");
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="input input-sm"
+                        placeholder="New workspace..."
+                        value={newWorkspaceName}
+                        onChange={(e) => setNewWorkspaceName(e.target.value)}
+                        style={{ flex: 1, minWidth: 0 }}
+                      />
+                      <button type="submit" className="btn btn-sm" disabled={isBusy}>
+                        +
+                      </button>
+                    </form>
+                  )}
+                  <div className="dropdown-sep" />
+                </>
+              )}
+              <div className="dropdown-label">Live Space</div>
+              <button
+                className={`dropdown-item ${activeBoardId === null ? "dropdown-item-active" : ""}`}
+                onClick={() => {
+                  onSelectLive();
+                  setOpenMenu(null);
+                }}
+              >
+                <span className="dropdown-item-lead">
+                  <span className="live-indicator-dot" />
+                  <span>Live Architecture</span>
+                </span>
+                <span className="dropdown-hint">Read-only</span>
+              </button>
+
+              {boards.length > 0 && (
+                <>
+                  <div className="dropdown-sep" />
+                  <div className="dropdown-label">Editable Boards ({boards.length})</div>
+                  {boards.map((board) => (
+                    <div
+                      key={board.id}
+                      className={`dropdown-item ${activeBoardId === board.id ? "dropdown-item-active" : ""}`}
+                      onClick={() => {
+                        onSelectBoard(board.id);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span className="dropdown-item-lead">
+                        <BoardIcon size={13} color="var(--accent)" />
+                        <span>{board.name}</span>
+                      </span>
+                      <button
+                        className="space-tab-close"
+                        title="Delete board"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteBoard(board.id);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </>
+              )}
+
+              {canEdit && (
+                <>
+                  <div className="dropdown-sep" />
+                  <div className="dropdown-label">Create Board</div>
+                  {!isEmpty && (
+                    <button
+                      className="dropdown-item"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onDuplicateLive();
+                      }}
+                    >
+                      <span>Fork Live Architecture</span>
+                      <span className="dropdown-hint">As-Is → To-Be</span>
+                    </button>
+                  )}
+                  <button
+                    className="dropdown-item"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onCreateBlankBoard();
+                    }}
+                  >
+                    <span>+ New Blank Board</span>
+                    <span className="dropdown-hint">Scratch</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Single contextual CTA on the left island */}
+        {canEdit && !activeBoard && !isEmpty && (
+          <button
+            className="btn btn-sm btn-accent"
+            onClick={onDuplicateLive}
+            disabled={isBusy}
+            title="Fork Live Architecture into an isolated editable board"
+          >
+            <CopyIcon size={12} color="#ffffff" />
+            <span>Fork</span>
+          </button>
+        )}
+
+        {activeBoard && (
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            {editingBoardName ? (
+              <input
+                className="input-sm"
+                autoFocus
+                style={{ width: 140 }}
+                value={boardNameDraft}
+                onChange={(e) => setBoardNameDraft(e.target.value)}
+                onBlur={commitBoardRename}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") commitBoardRename();
+                  if (e.key === "Escape") setEditingBoardName(false);
+                }}
+              />
+            ) : (
+              canEdit &&
+              onRenameBoard && (
+                <button
+                  className="btn btn-sm"
+                  style={{ padding: "4px 8px", fontSize: 11.5 }}
+                  onClick={() => {
+                    setBoardNameDraft(activeBoard.name);
+                    setEditingBoardName(true);
+                  }}
+                  title="Rename this board"
+                >
+                  Rename
+                </button>
+              )
+            )}
+            {boardDirty && (
+              <span className="unsaved-pill" title="You have unsaved changes on this board">
+                • Unsaved
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Right Floating Island: Search + Contextual Controls + Export & Embed + Theme */}
+      <div className="island island-right">
+        {!isEmpty && (
+          <div className="dropdown" style={{ position: "relative" }}>
+            <div className="search-wrap">
+              <SearchIcon size={14} />
+              <input
+                ref={searchInputRef}
+                id="aine-search"
+                name="aine-search"
+                type="search"
+                className="search-input-clean"
+                placeholder="Search..."
+                value={search}
+                onFocus={() => setSearchFocused(true)}
+                onChange={(e) => {
+                  onSearchChange(e.target.value);
+                  setSearchFocused(true);
+                }}
+                onKeyDown={(e) => {
+                  if (!showSearchDropdown) return;
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setSearchActiveIdx((i) => Math.min(searchResults.length - 1, i + 1));
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setSearchActiveIdx((i) => Math.max(0, i - 1));
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    const picked = searchResults[searchActiveIdx] ?? searchResults[0];
+                    if (picked && onSelectSearchResult) {
+                      onSelectSearchResult(picked);
+                      setSearchFocused(false);
+                    }
+                  } else if (e.key === "Escape") {
+                    setSearchFocused(false);
+                  }
+                }}
+              />
+              {!search && <span className="search-kbd">/</span>}
+            </div>
+
+            {showSearchDropdown && onSelectSearchResult && (
+              <div className="dropdown-menu dropdown-menu-left" style={{ minWidth: 260, maxHeight: 280, overflowY: "auto" }}>
+                <div className="dropdown-label">Matches ({searchResults.length})</div>
+                {searchResults.slice(0, 12).map((item, idx) => (
+                  <button
+                    key={`${item.kind}-${item.id}`}
+                    className={`dropdown-item ${idx === searchActiveIdx ? "dropdown-item-active" : ""}`}
+                    onMouseEnter={() => setSearchActiveIdx(idx)}
+                    onClick={() => {
+                      onSelectSearchResult(item);
+                      setSearchFocused(false);
+                    }}
+                  >
+                    <span className="truncate" style={{ maxWidth: 165 }}>
+                      {item.label}
+                    </span>
+                    <span className="dropdown-hint">{item.meta ?? item.kind}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {!isEmpty && !isBlankBoard && <div className="island-divider" />}
+
+        {!isBlankBoard && (
+          <div className="dropdown">
+            <button
+              className={`btn btn-sm ${liveRefresh ? "btn-live" : ""}`}
+              onClick={() => setOpenMenu((m) => (m === "sources" ? null : "sources"))}
+            >
+              {liveRefresh && <span className="live-dot live-dot-on" style={{ marginRight: 0 }} />}
+              <span>Sources</span>
+              <ChevronDownIcon size={12} />
+            </button>
+            {openMenu === "sources" && (
+              <div className="dropdown-menu">
+                <button
+                  className="dropdown-item"
+                  disabled={isBusy || !isAdmin}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onSeedDemo();
+                  }}
+                >
+                  <span>Load Demo Architecture</span>
+                  <span className="dropdown-hint">Seed</span>
+                </button>
+                <button
+                  className="dropdown-item"
+                  disabled={isBusy || !canEdit}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    fileInputRef.current?.click();
+                  }}
+                >
+                  <span>Import docker-compose.yml</span>
+                  <span className="dropdown-hint">YAML</span>
+                </button>
+                <button
+                  className="dropdown-item"
+                  disabled={isBusy || !canEdit}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    k8sInputRef.current?.click();
+                  }}
+                >
+                  <span>Import Kubernetes YAML</span>
+                  <span className="dropdown-hint">K8s</span>
+                </button>
+                <div className="dropdown-sep" />
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    onToggleLiveRefresh();
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>Live Auto-Refresh (5s)</span>
+                  <span className={`dropdown-pill ${liveRefresh ? "dropdown-pill-on" : ""}`}>
+                    {liveRefresh ? "ON" : "OFF"}
+                  </span>
+                </button>
+                {scrapeStatuses.length > 0 && (
+                  <>
+                    <div className="dropdown-sep" />
+                    <div className="dropdown-label">Pull Scrapers ({scrapeStatuses.length})</div>
+                    {scrapeStatuses.map((st) => (
+                      <div key={`${st.kind}-${st.name}`} className="dropdown-item" style={{ cursor: "default" }}>
+                        <span>{st.name}</span>
+                        <span className="dropdown-hint">
+                          {st.lastError ? "Error" : `${st.discoveredResources} res`}
+                        </span>
+                      </div>
+                    ))}
+                    <button
+                      className="dropdown-item"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onRunScrapers();
+                      }}
+                    >
+                      <span>Run Pull Scrapers Now</span>
+                      <span className="dropdown-hint">Sync</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {!isEmpty && !isBlankBoard && (
+          <>
+            <div className="dropdown">
+              <button
+                className={`btn btn-sm ${activeViewFilters > 0 ? "btn-findings-active" : ""}`}
+                onClick={() => setOpenMenu((m) => (m === "view" ? null : "view"))}
+                title="Display options: Activity window, Live Traffic Flow, Domains, and User Flows"
+              >
+                <span>
+                  {activeViewFilters > 0 ? `View · ${activeViewFilters}` : "View"}
+                </span>
+                <ChevronDownIcon size={12} />
+              </button>
+              {openMenu === "view" && (
+                <div className="dropdown-menu" style={{ minWidth: 244 }}>
+                  <div className="dropdown-label">Activity Window</div>
+                  <div style={{ display: "flex", gap: 4, padding: "4px 8px 8px" }}>
+                    {(["15m", "24h", "7d", "all"] as TimeWindow[]).map((w) => (
+                      <button
+                        key={w}
+                        className={`btn btn-sm ${timeWindow === w ? "btn-accent" : ""}`}
+                        style={{ flex: 1, justifyContent: "center" }}
+                        onClick={() => onTimeWindowChange(w)}
+                      >
+                        {w === "all" ? "All" : w}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="dropdown-sep" />
+                  <div className="dropdown-label">Network Links</div>
+                  <button
+                    className="dropdown-item"
+                    onClick={() => onToggleEdgeFlow()}
+                    title="Animate live network traffic edges colored by objective RED metrics (healthy / degraded / critical)"
+                  >
+                    <span>Live Traffic Flow</span>
+                    <span className={`dropdown-pill ${showEdgeFlow ? "dropdown-pill-on" : ""}`}>
+                      {showEdgeFlow ? "ON" : "OFF"}
+                    </span>
+                  </button>
+                  {domains.length > 0 && (
+                    <>
+                      <div className="dropdown-sep" />
+                      <div className="dropdown-label">Domains / Namespaces ({domains.length})</div>
+                      {activeDomain && (
+                        <button
+                          className="dropdown-item"
+                          onClick={() => {
+                            onSelectDomain(null);
+                            setOpenMenu(null);
+                          }}
+                        >
+                          <span>← All Domains</span>
+                          <span className="dropdown-hint">Reset</span>
+                        </button>
+                      )}
+                      {domains.map((d) => {
+                        const isCollapsed = collapsedDomains.has(d.name);
+                        const isActive = activeDomain === d.name;
+                        return (
+                          <div key={d.name} className="dropdown-item" style={{ gap: 6 }}>
+                            <button
+                              style={{
+                                flex: 1,
+                                textAlign: "left",
+                                background: "transparent",
+                                border: "none",
+                                color: "inherit",
+                                cursor: "pointer",
+                                padding: 0,
+                                fontWeight: isActive ? 700 : 500,
+                              }}
+                              onClick={() => {
+                                onSelectDomain(isActive ? null : d.name);
+                                setOpenMenu(null);
+                              }}
+                              title="Drill into this domain"
+                            >
+                              {d.name} <span className="muted">({d.serviceCount})</span>
+                            </button>
+                            {!activeDomain && d.serviceCount >= 1 && (
+                              <button
+                                className="btn btn-sm"
+                                style={{ padding: "2px 6px", fontSize: 10 }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleCollapseDomain(d.name);
+                                }}
+                                title={isCollapsed ? "Expand domain block" : "Collapse domain into single block"}
+                              >
+                                {isCollapsed ? "Expand" : "Fold"}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </>
+                  )}
+                  {flows.length > 0 && (
+                    <>
+                      <div className="dropdown-sep" />
+                      <div className="dropdown-label">User Flows ({flows.length})</div>
+                      {flows.map((f) => {
+                        const isPlaying = activeFlowId === f.id;
+                        return (
+                          <button
+                            key={f.id}
+                            className="dropdown-item"
+                            onClick={() => {
+                              onSelectFlow(isPlaying ? null : f.id);
+                              setOpenMenu(null);
+                            }}
+                          >
+                            <span style={{ fontWeight: isPlaying ? 700 : 500 }}>
+                              {isPlaying ? "▶ " : ""}
+                              {f.name}
+                            </span>
+                            <span className="dropdown-hint">{f.steps.length} steps</span>
+                          </button>
+                        );
+                      })}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <button
+              className={`btn btn-sm ${heuristicsEnabled ? "btn-findings-active" : ""}`}
+              onClick={onToggleHeuristics}
+              title="Toggle factual cross-service heuristics layer (shared tables, orphan topics, cycles, blast radius)"
+            >
+              <span>Findings</span>
+              {findingsCount > 0 && <span className="findings-count-badge">{findingsCount}</span>}
+            </button>
+
+            <div className="dropdown">
+              <button
+                className={`btn btn-sm ${activeDiffLabel ? "btn-findings-active" : ""}`}
+                onClick={() => setOpenMenu((m) => (m === "diff" ? null : "diff"))}
+                title="Save release snapshots and compare topology changes"
+              >
+                <span>{activeDiffLabel ? `Diff: ${activeDiffLabel}` : "Diff"}</span>
+                <ChevronDownIcon size={12} />
+              </button>
+              {openMenu === "diff" && (
+                <div className="dropdown-menu" style={{ minWidth: 250 }}>
+                  <div className="dropdown-label">Save Current Topology</div>
+                  <form
+                    style={{ display: "flex", gap: 6, padding: "4px 8px 8px" }}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const label = snapshotLabel.trim() || `v1.${releaseSnapshots.length}.0`;
+                      onCreateReleaseSnapshot(label);
+                      setSnapshotLabel("");
+                    }}
+                  >
+                    <input
+                      type="text"
+                      className="input input-sm"
+                      placeholder={`e.g. v1.${releaseSnapshots.length}.0`}
+                      value={snapshotLabel}
+                      onChange={(e) => setSnapshotLabel(e.target.value)}
+                      style={{ flex: 1, minWidth: 0 }}
+                    />
+                    <button type="submit" className="btn btn-sm btn-accent" disabled={isBusy}>
+                      Save
+                    </button>
+                  </form>
+
+                  <div className="dropdown-sep" />
+                  <div className="dropdown-label">Compare Release → Live ({releaseSnapshots.length})</div>
+                  {releaseSnapshots.length === 0 ? (
+                    <div className="dropdown-item" style={{ cursor: "default", opacity: 0.7 }}>
+                      <span>No saved snapshots yet</span>
+                    </div>
+                  ) : (
+                    releaseSnapshots.map((snap) => (
+                      <div key={snap.id} className="dropdown-board-row">
+                        <button
+                          className={`dropdown-item dropdown-board-btn ${activeDiffLabel === snap.label ? "dropdown-item-active" : ""}`}
+                          onClick={() => {
+                            onCompareReleaseSnapshot(snap.id);
+                            setOpenMenu(null);
+                          }}
+                        >
+                          <span>{snap.label}</span>
+                          <span className="dropdown-hint">
+                            {snap.servicesCount}s · {snap.edgesCount}e
+                          </span>
+                        </button>
+                        <button
+                          className="dropdown-delete-btn"
+                          title={`Delete snapshot ${snap.label}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteReleaseSnapshot(snap.id);
+                          }}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))
+                  )}
+
+                  {activeDiffLabel && (
+                    <>
+                      <div className="dropdown-sep" />
+                      <button
+                        className="dropdown-item"
+                        onClick={() => {
+                          onExitDiff();
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span>Exit Diff Mode</span>
+                        <span className="dropdown-hint">Esc</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".yml,.yaml"
+          style={{ display: "none" }}
+          onChange={handleFileChange}
+        />
+        <input
+          ref={k8sInputRef}
+          type="file"
+          accept=".yml,.yaml"
+          style={{ display: "none" }}
+          onChange={handleK8sFileChange}
+        />
+
+        {!isEmpty && (
+          <>
+            <div className="island-divider" />
+
+            <div className="dropdown">
+              <button
+                className="btn btn-sm"
+                onClick={() => setOpenMenu((m) => (m === "export" ? null : "export"))}
+              >
+                <DownloadIcon size={13} />
+                <span>Export</span>
+                <ChevronDownIcon size={12} />
+              </button>
+              {openMenu === "export" && (
+                <div className="dropdown-menu">
+                  <div className="dropdown-label">Export Image & Code</div>
+                  <button
+                    className="dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onExportPng();
+                    }}
+                  >
+                    <span>Image PNG (2x Retina)</span>
+                    <span className="dropdown-hint">.png</span>
+                  </button>
+                  <button
+                    className="dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onExportSvg();
+                    }}
+                  >
+                    <span>Vector SVG</span>
+                    <span className="dropdown-hint">.svg</span>
+                  </button>
+                  <button
+                    className="dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onExportMermaid();
+                    }}
+                  >
+                    <span>Copy Mermaid Code</span>
+                    <span className="dropdown-hint">.mmd</span>
+                  </button>
+                  <div className="dropdown-sep" />
+                  <div className="dropdown-label">Embed</div>
+                  <button
+                    className="dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onCopyEmbedSnippet();
+                    }}
+                  >
+                    <span>Copy Embed Widget (iframe / SVG)</span>
+                    <span className="dropdown-hint">Embed</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        <button
+          className="btn-icon-square"
+          onClick={onToggleTheme}
+          title={theme === "light" ? "Switch to Technical Blueprint Dark" : "Switch to Crisp Daylight Light"}
+        >
+          {theme === "light" ? <MoonIcon size={15} /> : <SunIcon size={15} />}
+        </button>
+      </div>
+    </header>
+  );
+};

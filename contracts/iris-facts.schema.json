@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aine.dev/contracts/iris-facts.schema.json",
+  "title": "Iris Service Architecture Facts",
+  "description": "Platform-independent architecture facts contract exported by Iris CLI (zero-dependency CI scanner) or Iris SDK and ingested by All In Eye via POST /api/services/{id}/snapshot.",
+  "type": "object",
+  "required": ["schemaVersion", "modules"],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "language": {
+      "type": "string",
+      "description": "Primary implementation language (e.g. go, csharp, typescript, java, python, rust)."
+    },
+    "modules": {
+      "type": "array",
+      "description": "Logical architectural modules/packages inside the service.",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "layer": {
+            "type": "string",
+            "description": "Optional architectural layer (e.g. api, application, domain, infrastructure)."
+          },
+          "files": { "type": "integer", "minimum": 0 },
+          "loc": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "description": "Directed dependencies between modules.",
+      "items": {
+        "type": "object",
+        "required": ["from", "to"],
+        "properties": {
+          "from": { "type": "string", "minLength": 1 },
+          "to": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string" }
+        }
+      }
+    },
+    "types": {
+      "type": "array",
+      "description": "Optional fine-grained types/classes/interfaces for Modules + Types drill-down.",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "moduleId"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "kind": {
+            "type": "string",
+            "enum": ["struct", "interface", "class", "record", "func", "type"]
+          },
+          "moduleId": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "typeEdges": {
+      "type": "array",
+      "description": "Optional directed dependencies between types.",
+      "items": {
+        "type": "object",
+        "required": ["from", "to"],
+        "properties": {
+          "from": { "type": "string", "minLength": 1 },
+          "to": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string" }
+        }
+      }
+    },
+    "resourceBindings": {
+      "type": "array",
+      "description": "Explicit links from infrastructure resources (topics, queues, tables, cache prefixes) to internal modules and source files.",
+      "items": {
+        "type": "object",
+        "required": ["resourceName", "moduleId"],
+        "properties": {
+          "resourceId": { "type": "string" },
+          "resourceName": { "type": "string", "minLength": 1 },
+          "moduleId": { "type": "string", "minLength": 1 },
+          "filePath": { "type": "string" },
+          "symbol": { "type": "string" },
+          "operation": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,58 @@
+# All In Eye (AINE) Example 03 — Target PR (To-Be Phase 1)
+# Extracts `billing-service` and `notification-worker` via Kafka.
+# Run `aine-pr` against `docker-compose.as-is.yml` to generate the PR Architecture Report.
+
+services:
+  web-storefront:
+    image: ghcr.io/migration-demo/web-storefront:5.0.0
+    environment:
+      MONOLITH_API_URL: http://shop-monolith:8080
+      BILLING_API_URL: http://billing-service:8082
+    depends_on:
+      - shop-monolith
+      - billing-service
+
+  admin-portal:
+    image: ghcr.io/migration-demo/admin-portal:2.5.0
+    environment:
+      MONOLITH_API_URL: http://shop-monolith:8080
+      BILLING_API_URL: http://billing-service:8082
+    depends_on:
+      - shop-monolith
+      - billing-service
+
+  shop-monolith:
+    image: ghcr.io/migration-demo/shop-monolith:10.0.0
+    environment:
+      POSTGRES_DSN: postgres://postgres:5432/shop_core
+      REDIS_URL: redis://redis:6379
+      KAFKA_BROKERS: kafka:9092
+    depends_on:
+      - postgres
+      - redis
+      - kafka
+
+  billing-service:
+    image: ghcr.io/migration-demo/billing-service:1.0.0
+    environment:
+      POSTGRES_DSN: postgres://postgres:5432/billing
+      KAFKA_BROKERS: kafka:9092
+    depends_on:
+      - postgres
+      - kafka
+
+  notification-worker:
+    image: ghcr.io/migration-demo/notification-worker:1.0.0
+    environment:
+      KAFKA_BROKERS: kafka:9092
+    depends_on:
+      - kafka
+
+  postgres:
+    image: postgres:15-alpine
+
+  redis:
+    image: redis:7-alpine
+
+  kafka:
+    image: bitnami/kafka:3.7

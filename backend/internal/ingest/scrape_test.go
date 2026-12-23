@@ -1,0 +1,234 @@
+package ingest
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
+)
+
+func TestRabbitMQScraper(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "guest" || pass != "secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.EscapedPath() {
+		case "/api/queues/%2F":
+			_, _ = w.Write([]byte(`[{"name":"orders.created","vhost":"/"},{"name":"amq.gen-123","vhost":"/"}]`))
+		case "/api/exchanges/%2F":
+			_, _ = w.Write([]byte(`[{"name":"orders.events","vhost":"/","type":"topic","internal":false},{"name":"amq.direct","vhost":"/","type":"direct","internal":false}]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	scraper := &RabbitMQScraper{
+		TargetName:    "RabbitMQ",
+		ManagementURL: srv.URL,
+		Username:      "guest",
+		Password:      "secret",
+		VHost:         "/",
+		Client:        srv.Client(),
+	}
+
+	batch, err := scraper.Scrape(context.Background())
+	if err != nil {
+		t.Fatalf("RabbitMQ scrape failed: %v", err)
+	}
+	if len(batch.Containers) != 1 || batch.Containers[0].Kind != domain.ContainerRabbitMQ {
+		t.Fatalf("expected 1 rabbitmq container, got %+v", batch.Containers)
+	}
+	if len(batch.Resources) != 2 {
+		t.Fatalf("expected 2 resources (1 queue + 1 exchange), got %+v", batch.Resources)
+	}
+}
+
+func TestDockerScraper(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/containers/json" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`[
+			{"Id":"1","Names":["/my-orders"],"Image":"orders-svc:latest","State":"running","Labels":{"com.docker.compose.service":"orders-service"}},
+			{"Id":"2","Names":["/pg"],"Image":"postgres:16-alpine","State":"running","Labels":{"com.docker.compose.service":"postgres"}}
+		]`))
+	}))
+	defer srv.Close()
+
+	scraper := &DockerScraper{
+		TargetName: "Local Docker",
+		Host:       srv.URL,
+		Client:     srv.Client(),
+	}
+
+	batch, err := scraper.Scrape(context.Background())
+	if err != nil {
+		t.Fatalf("Docker scrape failed: %v", err)
+	}
+	if len(batch.Services) != 1 || batch.Services[0].Name != "orders-service" {
+		t.Fatalf("expected 1 service orders-service, got %+v", batch.Services)
+	}
+	if len(batch.Containers) != 1 || batch.Containers[0].Kind != domain.ContainerPostgres {
+		t.Fatalf("expected 1 postgres container, got %+v", batch.Containers)
+	}
+}
+
+func TestKafkaScraper_WireProtocolV1(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		// Read incoming request frame
+		var reqLen int32
+		if err := binary.Read(conn, binary.BigEndian, &reqLen); err != nil {
+			return
+		}
+		reqBody := make([]byte, reqLen)
+		if _, err := io.ReadFull(conn, reqBody); err != nil {
+			return
+		}
+
+		// Build MetadataResponse v1 with 1 broker and 2 topics (1 normal + 1 internal)
+		var resp bytes.Buffer
+		_ = binary.Write(&resp, binary.BigEndian, int32(1)) // correlation_id
+		_ = binary.Write(&resp, binary.BigEndian, int32(1)) // 1 broker
+		_ = binary.Write(&resp, binary.BigEndian, int32(1)) // node_id
+		writeTestKafkaStr(&resp, "localhost")
+		_ = binary.Write(&resp, binary.BigEndian, int32(9092))
+		_ = binary.Write(&resp, binary.BigEndian, int16(-1)) // rack null
+		_ = binary.Write(&resp, binary.BigEndian, int32(1))  // controller_id
+
+		_ = binary.Write(&resp, binary.BigEndian, int32(2)) // 2 topics
+		// Topic 1: orders.v1 (not internal, 0 partitions)
+		_ = binary.Write(&resp, binary.BigEndian, int16(0))
+		writeTestKafkaStr(&resp, "orders.v1")
+		resp.WriteByte(0)
+		_ = binary.Write(&resp, binary.BigEndian, int32(0))
+		// Topic 2: __consumer_offsets (internal, 0 partitions)
+		_ = binary.Write(&resp, binary.BigEndian, int16(0))
+		writeTestKafkaStr(&resp, "__consumer_offsets")
+		resp.WriteByte(1)
+		_ = binary.Write(&resp, binary.BigEndian, int32(0))
+
+		var frame bytes.Buffer
+		_ = binary.Write(&frame, binary.BigEndian, int32(resp.Len()))
+		frame.Write(resp.Bytes())
+		_, _ = conn.Write(frame.Bytes())
+	}()
+
+	scraper := &KafkaScraper{
+		TargetName:      "Kafka",
+		Brokers:         []string{ln.Addr().String()},
+		ExcludeInternal: true,
+	}
+
+	batch, err := scraper.Scrape(context.Background())
+	if err != nil {
+		t.Fatalf("Kafka scrape failed: %v", err)
+	}
+	if len(batch.Resources) != 1 || batch.Resources[0].Name != "orders.v1" {
+		t.Fatalf("expected 1 non-internal topic orders.v1, got %+v", batch.Resources)
+	}
+}
+
+func writeTestKafkaStr(buf *bytes.Buffer, s string) {
+	_ = binary.Write(buf, binary.BigEndian, int16(len(s)))
+	buf.WriteString(s)
+}
+
+func TestPostgresScraper_WireProtocolV3(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		// Read StartupMessage
+		var startupLen int32
+		if err := binary.Read(conn, binary.BigEndian, &startupLen); err != nil {
+			return
+		}
+		startupBody := make([]byte, startupLen-4)
+		_, _ = io.ReadFull(conn, startupBody)
+
+		// Send AuthOK ('R' + len=8 + int32(0)) + ReadyForQuery ('Z' + len=5 + 'I')
+		_, _ = conn.Write([]byte{'R', 0, 0, 0, 8, 0, 0, 0, 0})
+		_, _ = conn.Write([]byte{'Z', 0, 0, 0, 5, 'I'})
+
+		// Read SimpleQuery ('Q')
+		_, _, err = readPGMessage(conn)
+		if err != nil {
+			return
+		}
+
+		// Send 2 DataRows: ("public", "orders"), ("public", "outbox_events")
+		writeTestPGDataRow(conn, "public", "orders")
+		writeTestPGDataRow(conn, "public", "outbox_events")
+		// Send ReadyForQuery
+		_, _ = conn.Write([]byte{'Z', 0, 0, 0, 5, 'I'})
+	}()
+
+	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+
+	scraper := &PostgresScraper{
+		TargetName: "PostgreSQL",
+		Host:       host,
+		Port:       port,
+		Database:   "app",
+		User:       "atlas",
+		Schemas:    []string{"public"},
+	}
+
+	batch, err := scraper.Scrape(context.Background())
+	if err != nil {
+		t.Fatalf("Postgres scrape failed: %v", err)
+	}
+	if len(batch.Resources) != 2 {
+		t.Fatalf("expected 2 tables, got %+v", batch.Resources)
+	}
+	if batch.Resources[0].Name != "orders" || batch.Resources[1].Name != "outbox_events" {
+		t.Fatalf("unexpected tables: %+v", batch.Resources)
+	}
+}
+
+func writeTestPGDataRow(w io.Writer, cols ...string) {
+	var body bytes.Buffer
+	_ = binary.Write(&body, binary.BigEndian, int16(len(cols)))
+	for _, c := range cols {
+		_ = binary.Write(&body, binary.BigEndian, int32(len(c)))
+		body.WriteString(c)
+	}
+	var frame bytes.Buffer
+	frame.WriteByte('D')
+	_ = binary.Write(&frame, binary.BigEndian, int32(body.Len()+4))
+	frame.Write(body.Bytes())
+	_, _ = w.Write(frame.Bytes())
+}

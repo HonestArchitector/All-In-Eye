@@ -1,0 +1,49 @@
+name: AINE PR Architecture Bot
+
+on:
+  pull_request:
+    paths:
+      - "docker-compose*.yml"
+      - "docker-compose*.yaml"
+      - "deploy/k8s/**"
+      - "k8s/**"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  architecture-impact:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: backend/go.sum
+
+      - name: Build aine-pr CLI
+        working-directory: backend
+        run: go build -o ../aine-pr ./cmd/aine-pr
+
+      - name: Run Architecture Diff & Post PR Comment
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_PR_NUMBER: ${{ github.event.pull_request.number }}
+          AINE_URL: ${{ vars.AINE_URL }}
+          AINE_TOKEN: ${{ secrets.AINE_TOKEN }}
+        run: |
+          BASE_COMPOSE=""
+          if git show origin/${{ github.base_ref }}:docker-compose.yml > /tmp/base-compose.yml 2>/dev/null; then
+            BASE_COMPOSE="-base-compose /tmp/base-compose.yml"
+          fi
+          ./aine-pr \
+            $BASE_COMPOSE \
+            -compose docker-compose.yml \
+            -github-repo "${{ github.repository }}" \
+            -github-pr "$GITHUB_PR_NUMBER"

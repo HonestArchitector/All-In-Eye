@@ -1,0 +1,130 @@
+package ingest
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
+)
+
+// DockerScraper inspects running containers via the read-only Docker Engine API
+// (unix:///var/run/docker.sock or http://host:2375).
+type DockerScraper struct {
+	TargetName string
+	Host       string
+	Client     *http.Client
+}
+
+func (s *DockerScraper) Name() string {
+	if s.TargetName != "" {
+		return s.TargetName
+	}
+	return "Docker"
+}
+
+func (s *DockerScraper) Kind() string { return "docker" }
+
+type dockerContainerSummary struct {
+	ID     string            `json:"Id"`
+	Names  []string          `json:"Names"`
+	Image  string            `json:"Image"`
+	State  string            `json:"State"`
+	Labels map[string]string `json:"Labels"`
+}
+
+func (s *DockerScraper) Scrape(ctx context.Context) (domain.IngestBatch, error) {
+	host := strings.TrimSpace(s.Host)
+	if host == "" {
+		host = "unix:///var/run/docker.sock"
+	}
+
+	client, baseURL := s.buildClient(host)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/containers/json", nil)
+	if err != nil {
+		return domain.IngestBatch{}, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return domain.IngestBatch{}, fmt.Errorf("docker list containers: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		return domain.IngestBatch{}, fmt.Errorf("docker API returned status %d", resp.StatusCode)
+	}
+
+	var containers []dockerContainerSummary
+	if err := json.NewDecoder(resp.Body).Decode(&containers); err != nil {
+		return domain.IngestBatch{}, fmt.Errorf("decode docker containers: %w", err)
+	}
+
+	now := time.Now().UTC()
+	var batch domain.IngestBatch
+
+	for _, c := range containers {
+		name := cleanDockerName(c)
+		if name == "" {
+			continue
+		}
+		if kind, ok := detectContainerKind(name, c.Image); ok {
+			batch.Containers = append(batch.Containers, domain.Container{
+				ID:   SlugifyID("container", name),
+				Name: formatDisplayName(name, kind),
+				Kind: kind,
+			})
+		} else {
+			health := "healthy"
+			if c.State != "" && !strings.EqualFold(c.State, "running") {
+				health = "degraded"
+			}
+			batch.Services = append(batch.Services, domain.Service{
+				ID:       SlugifyID("svc", name),
+				Name:     name,
+				Health:   health,
+				Source:   domain.SourceScrape,
+				LastSeen: now,
+			})
+		}
+	}
+
+	return batch, nil
+}
+
+func (s *DockerScraper) buildClient(host string) (*http.Client, string) {
+	if s.Client != nil {
+		base := strings.TrimRight(host, "/")
+		if strings.HasPrefix(base, "unix://") {
+			base = "http://docker"
+		}
+		return s.Client, base
+	}
+	if strings.HasPrefix(host, "unix://") {
+		sockPath := strings.TrimPrefix(host, "unix://")
+		tr := &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", sockPath)
+			},
+		}
+		return &http.Client{Transport: tr, Timeout: 8 * time.Second}, "http://docker"
+	}
+	base := strings.TrimRight(host, "/")
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		base = "http://" + base
+	}
+	return &http.Client{Timeout: 8 * time.Second}, base
+}
+
+func cleanDockerName(c dockerContainerSummary) string {
+	if svc := c.Labels["com.docker.compose.service"]; svc != "" {
+		return svc
+	}
+	if len(c.Names) > 0 {
+		return strings.TrimPrefix(c.Names[0], "/")
+	}
+	return ""
+}

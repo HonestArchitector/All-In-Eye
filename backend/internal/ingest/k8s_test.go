@@ -1,0 +1,124 @@
+package ingest
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
+)
+
+func TestParseKubernetesYAML(t *testing.T) {
+	manifest := `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders-api
+  namespace: commerce
+  labels:
+    team: checkout
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: orders-api
+          image: ghcr.io/acme/orders-api:1.4.0
+          env:
+            - name: DATABASE_URL
+              value: postgres://orders:pass@orders-postgres:5432/orders
+            - name: KAFKA_BROKERS
+              value: kafka-broker:9092
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: orders-postgres
+  namespace: commerce
+spec:
+  template:
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-broker
+  namespace: commerce
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: public-gw
+  namespace: commerce
+spec:
+  rules:
+    - host: api.acme.io
+      http:
+        paths:
+          - path: /orders
+            backend:
+              service:
+                name: orders-api
+`
+	batch, err := ParseKubernetesYAML([]byte(manifest))
+	if err != nil {
+		t.Fatalf("ParseKubernetesYAML failed: %v", err)
+	}
+	if len(batch.Services) < 2 {
+		t.Fatalf("expected orders-api and ingress services, got %+v", batch.Services)
+	}
+	if len(batch.Containers) != 2 {
+		t.Fatalf("expected PostgreSQL and Kafka containers, got %+v", batch.Containers)
+	}
+	if len(batch.Edges) < 3 {
+		t.Fatalf("expected at least 3 edges (ingress->orders, orders->postgres, orders->kafka), got %+v", batch.Edges)
+	}
+}
+
+func TestKubernetesScraperHTTP(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-sa-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/apis/apps/v1/namespaces/prod/deployments":
+			_, _ = w.Write([]byte(`{"kind":"DeploymentList","items":[{"metadata":{"name":"billing","namespace":"prod","labels":{"owner":"fintech"}},"spec":{"replicas":2,"template":{"spec":{"containers":[{"name":"app","image":"acme/billing:v2","env":[{"name":"REDIS_URL","value":"redis://redis-main:6379"}]}]}}},"status":{"readyReplicas":2}}]}`))
+		case "/apis/apps/v1/namespaces/prod/statefulsets":
+			_, _ = w.Write([]byte(`{"kind":"StatefulSetList","items":[{"metadata":{"name":"redis-main","namespace":"prod"},"spec":{"template":{"spec":{"containers":[{"name":"redis","image":"redis:7"}]}}}}]}`))
+		case "/api/v1/namespaces/prod/services":
+			_, _ = w.Write([]byte(`{"kind":"ServiceList","items":[]}`))
+		case "/apis/networking.k8s.io/v1/namespaces/prod/ingresses":
+			_, _ = w.Write([]byte(`{"kind":"IngressList","items":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	scraper := &KubernetesScraper{
+		TargetName: "prod-cluster",
+		APIServer:  ts.URL,
+		Token:      "test-sa-token",
+		Namespaces: []string{"prod"},
+		HTTPClient: ts.Client(),
+	}
+	batch, err := scraper.Scrape(context.Background())
+	if err != nil {
+		t.Fatalf("Scrape failed: %v", err)
+	}
+	if len(batch.Services) != 1 || batch.Services[0].Name != "billing" || batch.Services[0].Source != domain.SourceK8s {
+		t.Fatalf("unexpected services: %+v", batch.Services)
+	}
+	if len(batch.Containers) != 1 || batch.Containers[0].Kind != domain.ContainerRedis {
+		t.Fatalf("unexpected containers: %+v", batch.Containers)
+	}
+	if len(batch.Edges) != 1 || batch.Edges[0].Kind != domain.EdgeCache {
+		t.Fatalf("unexpected edges: %+v", batch.Edges)
+	}
+}

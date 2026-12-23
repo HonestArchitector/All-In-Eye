@@ -1,0 +1,26 @@
+# All In Eye (AINE) Example 02 — Production-style FinTech config
+# Demonstrates RBAC, Security headers/Rate Limiting, Retention TTL, and Webhook alerts.
+
+security:
+  cors_allowed_origins:
+    - "https://aine.fintech.example"
+  embed_allowed_origins:
+    - "https://backstage.fintech.example"
+    - "https://confluence.fintech.example"
+  rate_limit_rps: 50
+  rate_limit_burst: 100
+  otlp_rate_limit_rps: 500
+  otlp_rate_limit_burst: 1000
+
+retention:
+  node_ttl: "168h"      # 7 days
+  snapshot_ttl: "720h"  # 30 days
+  audit_ttl: "2160h"    # 90 days
+
+notifications:
+  webhooks:
+    - name: "sre-alerts"
+      url: "https://hooks.slack.com/services/T000/B000/DEMO_ONLY"
+      events:
+        - "drift.detected"
+        - "board.approved"

@@ -1,0 +1,15 @@
+apiVersion: v2
+name: aine
+description: All In Eye (AINE) — Interactive Architecture & Observability Map (Self-Hosted OSS & Enterprise)
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords:
+  - architecture
+  - topology
+  - opentelemetry
+  - observability
+  - microservices
+home: https://github.com/HonestArchitector/All-In-Eye
+sources:
+  - https://github.com/HonestArchitector/All-In-Eye

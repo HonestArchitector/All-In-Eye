@@ -1,0 +1,36 @@
+# Zero-code eBPF OpenTelemetry instrumentation via Grafana Beyla.
+# Discovers HTTP, gRPC, PostgreSQL, MySQL, Redis, and Kafka traffic at kernel level
+# and exports OTLP/HTTP JSON traces directly to All In Eye (AINE) (/v1/traces).
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: beyla-ebpf
+  namespace: observability
+  labels:
+    app: beyla-ebpf
+spec:
+  selector:
+    matchLabels:
+      app: beyla-ebpf
+  template:
+    metadata:
+      labels:
+        app: beyla-ebpf
+    spec:
+      hostPID: true
+      containers:
+        - name: beyla
+          image: grafana/beyla:1.9
+          securityContext:
+            privileged: true
+          env:
+            - name: BEYLA_OPEN_PORT
+              value: "80,443,3000-9999"
+            - name: BEYLA_KUBE_METADATA_ENABLE
+              value: "true"
+            - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+              value: "http://aine.observability.svc.cluster.local:8080/v1/traces"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "http/json"
+            - name: BEYLA_TRACE_PRINTER
+              value: "disabled"

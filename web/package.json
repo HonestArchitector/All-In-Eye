@@ -1,0 +1,24 @@
+{
+  "name": "all-in-eye-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "node --experimental-strip-types --test src/domain/folding.test.ts src/domain/mermaid.test.ts src/domain/focus.test.ts src/domain/serviceStatus.test.ts src/domain/edgeHealth.test.ts src/domain/blastRadius.test.ts src/domain/heuristics.test.ts src/domain/diff.test.ts src/domain/deeplink.test.ts src/domain/domains.test.ts src/domain/flows.test.ts src/domain/boardHistory.test.ts src/domain/boardTemplates.test.ts src/layout/drilldownLayout.test.ts src/layout/style2Layout.test.ts src/layout/connectors.test.ts src/layout/viewport.test.ts src/theme/tokens.test.ts"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.3.2",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

@@ -1,0 +1,23 @@
+# Binaries & build outputs
+backend/bin/
+backend/aine.exe
+backend/aine
+backend/aine-pr.exe
+backend/aine-pr
+backend/aine-mcp.exe
+backend/aine-mcp
+backend/internal/api/dist/*
+!backend/internal/api/dist/.gitkeep
+web/node_modules/
+web/dist/
+*.db
+*.db-wal
+*.db-shm
+
+# Local env & IDE
+.env
+.env.local
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

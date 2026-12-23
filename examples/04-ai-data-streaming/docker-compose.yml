@@ -1,0 +1,65 @@
+# All In Eye (AINE) Example 04 — Polyglot AI / RAG & Streaming Pipeline
+# Covers: RabbitMQ, MongoDB, PostgreSQL (pgvector), Redis, polyglot stack (Go/Python/Rust/TS),
+#         OTLP LLM latency & 429 errors, User Flow, Live Embed SVG, and MCP integration.
+
+services:
+  chat-gateway:
+    image: ghcr.io/ai-demo/chat-gateway:1.2.0
+    environment:
+      RAG_ORCHESTRATOR_URL: http://rag-orchestrator:8000
+      REDIS_URL: redis://redis:6379
+      MONGODB_URI: mongodb://mongodb:27017/chat_history
+    depends_on:
+      - rag-orchestrator
+      - redis
+      - mongodb
+
+  rag-orchestrator:
+    image: ghcr.io/ai-demo/rag-orchestrator:1.5.0
+    environment:
+      PGVECTOR_DSN: postgres://postgres:5432/vectors
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_URL: amqp://rabbitmq:5672
+      EVAL_SERVICE_URL: http://eval-service:3000
+    depends_on:
+      - postgres
+      - redis
+      - rabbitmq
+      - eval-service
+
+  stream-ingestor:
+    image: ghcr.io/ai-demo/stream-ingestor:0.9.0
+    environment:
+      RABBITMQ_URL: amqp://rabbitmq:5672
+      MONGODB_URI: mongodb://mongodb:27017/raw_docs
+    depends_on:
+      - rabbitmq
+      - mongodb
+
+  embedding-worker:
+    image: ghcr.io/ai-demo/embedding-worker:1.3.0
+    environment:
+      RABBITMQ_URL: amqp://rabbitmq:5672
+      PGVECTOR_DSN: postgres://postgres:5432/vectors
+    depends_on:
+      - rabbitmq
+      - postgres
+
+  eval-service:
+    image: ghcr.io/ai-demo/eval-service:1.0.0
+    environment:
+      MONGODB_URI: mongodb://mongodb:27017/eval_runs
+    depends_on:
+      - mongodb
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+
+  mongodb:
+    image: mongo:7
+
+  postgres:
+    image: pgvector/pgvector:pg16
+
+  redis:
+    image: redis:7-alpine

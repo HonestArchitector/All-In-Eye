@@ -1,0 +1,224 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/auth"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/notify"
+)
+
+// AtlasConfig defines optional pull-scraping sources, security, retention, OTLP, notifications, and Enterprise auth loaded from atlas.yaml.
+type AtlasConfig struct {
+	Auth          auth.Config         `yaml:"auth"`
+	Enterprise    EnterpriseConfig    `yaml:"enterprise"`
+	Security      SecurityConfig      `yaml:"security"`
+	Retention     RetentionConfig     `yaml:"retention"`
+	OTLP          OTLPConfig          `yaml:"otlp"`
+	Notifications NotificationsConfig `yaml:"notifications"`
+	Scrape        ScrapeConfig        `yaml:"scrape"`
+}
+
+// EnterpriseConfig configures offline Ed25519 license verification (zero phone-home).
+type EnterpriseConfig struct {
+	LicenseFile      string `yaml:"licenseFile"`
+	LicensePublicKey string `yaml:"licensePublicKey"`
+}
+
+// NotificationsConfig configures drift and board collaboration webhooks (Slack, MS Teams, Telegram, Generic).
+type NotificationsConfig struct {
+	Webhooks []notify.WebhookConfig `yaml:"webhooks"`
+}
+
+// SecurityConfig controls CORS, embed iframe allowlist, rate limiting, and secret file overrides.
+type SecurityConfig struct {
+	CORSAllowedOrigins  []string `yaml:"corsAllowedOrigins"`
+	EmbedAllowedOrigins []string `yaml:"embedAllowedOrigins"`
+	RateLimitRPS        float64  `yaml:"rateLimitRps"`
+	RateLimitBurst      int      `yaml:"rateLimitBurst"`
+	OTLPRateLimitRPS    float64  `yaml:"otlpRateLimitRps"`
+	OTLPRateLimitBurst  int      `yaml:"otlpRateLimitBurst"`
+	JWTSecretFile       string   `yaml:"jwtSecretFile"`
+}
+
+// RetentionConfig configures automatic TTL cleanup of stale nodes, snapshots, and audit logs.
+type RetentionConfig struct {
+	NodeTTL       string `yaml:"nodeTtl"`       // e.g. "168h" (7d); empty disables
+	SnapshotTTL   string `yaml:"snapshotTtl"`   // e.g. "720h" (30d); empty disables
+	AuditTTL      string `yaml:"auditTtl"`      // e.g. "2160h" (90d); empty disables
+	CleanupPeriod string `yaml:"cleanupPeriod"` // default "1h"
+}
+
+// OTLPConfig configures the OTLP/gRPC listener and in-memory batch aggregator.
+type OTLPConfig struct {
+	GRPCAddr      string `yaml:"grpcAddr"`      // e.g. ":4317" (empty disables gRPC listener)
+	FlushInterval string `yaml:"flushInterval"` // default "3s"
+	MaxPending    int    `yaml:"maxPending"`    // default 500
+}
+
+type ScrapeConfig struct {
+	Interval   string             `yaml:"interval"`
+	Kafka      []KafkaTarget      `yaml:"kafka"`
+	RabbitMQ   []RabbitMQTarget   `yaml:"rabbitmq"`
+	Postgres   []PostgresTarget   `yaml:"postgres"`
+	Docker     []DockerTarget     `yaml:"docker"`
+	Kubernetes []KubernetesTarget `yaml:"kubernetes"`
+	Cloud      []CloudTarget      `yaml:"cloud"`
+}
+
+type CloudTarget struct {
+	Name      string `yaml:"name"`
+	Provider  string `yaml:"provider"` // aws | gcp | azure
+	Endpoint  string `yaml:"endpoint"`
+	Token     string `yaml:"token"`
+	TokenFile string `yaml:"tokenFile"`
+}
+
+type KafkaTarget struct {
+	Name            string   `yaml:"name"`
+	Brokers         []string `yaml:"brokers"`
+	ExcludeInternal *bool    `yaml:"excludeInternal"`
+}
+
+type RabbitMQTarget struct {
+	Name          string `yaml:"name"`
+	ManagementURL string `yaml:"managementUrl"`
+	Username      string `yaml:"username"`
+	Password      string `yaml:"password"`
+	PasswordFile  string `yaml:"passwordFile"`
+	VHost         string `yaml:"vhost"`
+}
+
+type PostgresTarget struct {
+	Name         string   `yaml:"name"`
+	Host         string   `yaml:"host"`
+	Port         int      `yaml:"port"`
+	Database     string   `yaml:"database"`
+	User         string   `yaml:"user"`
+	Password     string   `yaml:"password"`
+	PasswordFile string   `yaml:"passwordFile"`
+	Schemas      []string `yaml:"schemas"`
+}
+
+type DockerTarget struct {
+	Name string `yaml:"name"`
+	Host string `yaml:"host"` // e.g. unix:///var/run/docker.sock or http://127.0.0.1:2375
+}
+
+type KubernetesTarget struct {
+	Name          string   `yaml:"name"`
+	APIServer     string   `yaml:"apiServer"`     // optional; defaults to in-cluster https://kubernetes.default.svc
+	Token         string   `yaml:"token"`         // optional; defaults to ServiceAccount token
+	TokenFile     string   `yaml:"tokenFile"`     // optional override for ServiceAccount token path
+	CAFile        string   `yaml:"caFile"`        // optional cluster CA cert path
+	InsecureSkip  bool     `yaml:"insecureSkip"`  // optional TLS skip for dev clusters
+	Namespaces    []string `yaml:"namespaces"`    // empty = ["default"]
+}
+
+// ParseInterval returns the configured scrape interval (defaults to 60s, minimum 5s).
+func (c ScrapeConfig) ParseInterval() time.Duration {
+	if strings.TrimSpace(c.Interval) == "" {
+		return 60 * time.Second
+	}
+	d, err := time.ParseDuration(c.Interval)
+	if err != nil || d < 5*time.Second {
+		return 60 * time.Second
+	}
+	return d
+}
+
+// HasTargets returns true if at least one pull scraper target is configured.
+func (c ScrapeConfig) HasTargets() bool {
+	return len(c.Kafka)+len(c.RabbitMQ)+len(c.Postgres)+len(c.Docker)+len(c.Kubernetes)+len(c.Cloud) > 0
+}
+
+// LoadFile reads and parses atlas.yaml with ${ENV_VAR} expansion.
+func LoadFile(path string) (AtlasConfig, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return AtlasConfig{}, fmt.Errorf("read config %s: %w", path, err)
+	}
+	return Parse(raw)
+}
+
+// Parse unmarshals YAML bytes into AtlasConfig with ${ENV_VAR} and *_file secret resolution.
+func Parse(data []byte) (AtlasConfig, error) {
+	expanded := os.ExpandEnv(string(data))
+	var cfg AtlasConfig
+	if err := yaml.Unmarshal([]byte(expanded), &cfg); err != nil {
+		return AtlasConfig{}, fmt.Errorf("parse atlas.yaml: %w", err)
+	}
+	if cfg.Security.JWTSecretFile != "" && cfg.Auth.JWTSecret == "" {
+		secret, err := readSecretFile(cfg.Security.JWTSecretFile)
+		if err != nil {
+			return AtlasConfig{}, fmt.Errorf("read security.jwtSecretFile: %w", err)
+		}
+		cfg.Auth.JWTSecret = secret
+	}
+	for i := range cfg.Scrape.RabbitMQ {
+		if cfg.Scrape.RabbitMQ[i].PasswordFile != "" && cfg.Scrape.RabbitMQ[i].Password == "" {
+			secret, err := readSecretFile(cfg.Scrape.RabbitMQ[i].PasswordFile)
+			if err != nil {
+				return AtlasConfig{}, fmt.Errorf("read rabbitmq[%d].passwordFile: %w", i, err)
+			}
+			cfg.Scrape.RabbitMQ[i].Password = secret
+		}
+	}
+	for i := range cfg.Scrape.Postgres {
+		if cfg.Scrape.Postgres[i].Port == 0 {
+			cfg.Scrape.Postgres[i].Port = 5432
+		}
+		if len(cfg.Scrape.Postgres[i].Schemas) == 0 {
+			cfg.Scrape.Postgres[i].Schemas = []string{"public"}
+		}
+		if cfg.Scrape.Postgres[i].PasswordFile != "" && cfg.Scrape.Postgres[i].Password == "" {
+			secret, err := readSecretFile(cfg.Scrape.Postgres[i].PasswordFile)
+			if err != nil {
+				return AtlasConfig{}, fmt.Errorf("read postgres[%d].passwordFile: %w", i, err)
+			}
+			cfg.Scrape.Postgres[i].Password = secret
+		}
+	}
+	return cfg, nil
+}
+
+// ParseRetentionPolicy converts string durations from RetentionConfig into a domain.RetentionPolicy.
+func (r RetentionConfig) ParseRetentionPolicy() domain.RetentionPolicy {
+	var p domain.RetentionPolicy
+	if d, err := time.ParseDuration(strings.TrimSpace(r.NodeTTL)); err == nil && d > 0 {
+		p.NodeTTL = d
+	}
+	if d, err := time.ParseDuration(strings.TrimSpace(r.SnapshotTTL)); err == nil && d > 0 {
+		p.SnapshotTTL = d
+	}
+	if d, err := time.ParseDuration(strings.TrimSpace(r.AuditTTL)); err == nil && d > 0 {
+		p.AuditTTL = d
+	}
+	if d, err := time.ParseDuration(strings.TrimSpace(r.CleanupPeriod)); err == nil && d >= time.Minute {
+		p.CleanupPeriod = d
+	} else {
+		p.CleanupPeriod = time.Hour
+	}
+	return p
+}
+
+// ParseFlushInterval returns the configured OTLP batch flush interval (default 3s).
+func (o OTLPConfig) ParseFlushInterval() time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(o.FlushInterval)); err == nil && d >= 100*time.Millisecond {
+		return d
+	}
+	return 3 * time.Second
+}
+
+func readSecretFile(path string) (string, error) {
+	raw, err := os.ReadFile(strings.TrimSpace(path))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(raw)), nil
+}

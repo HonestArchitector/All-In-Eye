@@ -1,0 +1,267 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "api-gateway" } },
+          { "key": "telemetry.sdk.language", "value": { "stringValue": "go" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "e1000000000000000000000000000001",
+              "spanId": "sp-ecom-001",
+              "name": "POST /api/v1/checkout",
+              "kind": 2,
+              "startTimeUnixNano": "1734700000000000000",
+              "endTimeUnixNano": "1734700000145000000",
+              "attributes": [
+                { "key": "http.request.method", "value": { "stringValue": "POST" } },
+                { "key": "http.route", "value": { "stringValue": "/api/v1/checkout" } },
+                { "key": "http.response.status_code", "value": { "intValue": "201" } }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "e1000000000000000000000000000001",
+              "spanId": "sp-ecom-002",
+              "parentSpanId": "sp-ecom-001",
+              "name": "REDIS GET session:cart",
+              "kind": 3,
+              "startTimeUnixNano": "1734700000005000000",
+              "endTimeUnixNano": "1734700000009000000",
+              "attributes": [
+                { "key": "db.system", "value": { "stringValue": "redis" } },
+                { "key": "db.operation", "value": { "stringValue": "GET" } },
+                { "key": "db.redis.key", "value": { "stringValue": "session:cart" } }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "e1000000000000000000000000000001",
+              "spanId": "sp-ecom-003",
+              "parentSpanId": "sp-ecom-001",
+              "name": "HTTP POST order-service",
+              "kind": 3,
+              "startTimeUnixNano": "1734700000010000000",
+              "endTimeUnixNano": "1734700000095000000",
+              "attributes": [
+                { "key": "peer.service", "value": { "stringValue": "order-service" } },
+                { "key": "http.request.method", "value": { "stringValue": "POST" } },
+                { "key": "http.response.status_code", "value": { "intValue": "201" } }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "e1000000000000000000000000000002",
+              "spanId": "sp-ecom-err-001",
+              "name": "POST /api/v1/checkout",
+              "kind": 2,
+              "startTimeUnixNano": "1734700060000000000",
+              "endTimeUnixNano": "1734700062520000000",
+              "attributes": [
+                { "key": "http.request.method", "value": { "stringValue": "POST" } },
+                { "key": "http.route", "value": { "stringValue": "/api/v1/checkout" } },
+                { "key": "http.response.status_code", "value": { "intValue": "504" } }
+              ],
+              "status": { "code": 2, "message": "upstream payment-service deadline exceeded" }
+            },
+            {
+              "traceId": "e1000000000000000000000000000002",
+              "spanId": "sp-ecom-err-002",
+              "parentSpanId": "sp-ecom-err-001",
+              "name": "HTTP POST payment-service",
+              "kind": 3,
+              "startTimeUnixNano": "1734700060015000000",
+              "endTimeUnixNano": "1734700062515000000",
+              "attributes": [
+                { "key": "peer.service", "value": { "stringValue": "payment-service" } },
+                { "key": "http.request.method", "value": { "stringValue": "POST" } },
+                { "key": "http.response.status_code", "value": { "intValue": "504" } },
+                { "key": "error.type", "value": { "stringValue": "PaymentGatewayTimeout" } }
+              ],
+              "status": { "code": 2, "message": "PSP acquirer timeout after 2500ms" }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "order-service" } },
+          { "key": "telemetry.sdk.language", "value": { "stringValue": "csharp" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "e1000000000000000000000000000001",
+              "spanId": "sp-ecom-004",
+              "parentSpanId": "sp-ecom-003",
+              "name": "INSERT transaction_outbox",
+              "kind": 3,
+              "startTimeUnixNano": "1734700000022000000",
+              "endTimeUnixNano": "1734700000048000000",
+              "attributes": [
+                { "key": "db.system", "value": { "stringValue": "postgresql" } },
+                { "key": "db.sql.table", "value": { "stringValue": "Transaction Outbox" } },
+                { "key": "db.operation", "value": { "stringValue": "INSERT" } }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "e1000000000000000000000000000001",
+              "spanId": "sp-ecom-005",
+              "parentSpanId": "sp-ecom-003",
+              "name": "PUBLISH orders.created",
+              "kind": 4,
+              "startTimeUnixNano": "1734700000050000000",
+              "endTimeUnixNano": "1734700000064000000",
+              "attributes": [
+                { "key": "messaging.system", "value": { "stringValue": "kafka" } },
+                { "key": "messaging.destination.name", "value": { "stringValue": "orders.created" } },
+                { "key": "messaging.operation", "value": { "stringValue": "publish" } }
+              ],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "payment-service" } },
+          { "key": "telemetry.sdk.language", "value": { "stringValue": "go" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "e1000000000000000000000000000001",
+              "spanId": "sp-ecom-006",
+              "parentSpanId": "sp-ecom-005",
+              "name": "CONSUME orders.created",
+              "kind": 5,
+              "startTimeUnixNano": "1734700000068000000",
+              "endTimeUnixNano": "1734700000084000000",
+              "attributes": [
+                { "key": "messaging.system", "value": { "stringValue": "kafka" } },
+                { "key": "messaging.destination.name", "value": { "stringValue": "orders.created" } },
+                { "key": "messaging.operation", "value": { "stringValue": "receive" } }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "e1000000000000000000000000000001",
+              "spanId": "sp-ecom-007",
+              "parentSpanId": "sp-ecom-006",
+              "name": "INSERT transaction_inbox",
+              "kind": 3,
+              "startTimeUnixNano": "1734700000085000000",
+              "endTimeUnixNano": "1734700000102000000",
+              "attributes": [
+                { "key": "db.system", "value": { "stringValue": "postgresql" } },
+                { "key": "db.sql.table", "value": { "stringValue": "Transaction Inbox" } },
+                { "key": "db.operation", "value": { "stringValue": "INSERT" } }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "e1000000000000000000000000000001",
+              "spanId": "sp-ecom-008",
+              "parentSpanId": "sp-ecom-007",
+              "name": "PUBLISH payments.settled",
+              "kind": 4,
+              "startTimeUnixNano": "1734700000104000000",
+              "endTimeUnixNano": "1734700000118000000",
+              "attributes": [
+                { "key": "messaging.system", "value": { "stringValue": "kafka" } },
+                { "key": "messaging.destination.name", "value": { "stringValue": "payments.settled" } },
+                { "key": "messaging.operation", "value": { "stringValue": "publish" } }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "e1000000000000000000000000000002",
+              "spanId": "sp-ecom-err-003",
+              "parentSpanId": "sp-ecom-err-002",
+              "name": "ChargeCard",
+              "kind": 2,
+              "startTimeUnixNano": "1734700060020000000",
+              "endTimeUnixNano": "1734700062510000000",
+              "attributes": [
+                { "key": "error.type", "value": { "stringValue": "PaymentGatewayTimeout" } },
+                { "key": "exception.message", "value": { "stringValue": "acquirer timeout on card charge for user alice@example.com" } }
+              ],
+              "status": { "code": 2, "message": "acquirer timeout after 2500ms" }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "inventory-service" } },
+          { "key": "telemetry.sdk.language", "value": { "stringValue": "typescript" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "e1000000000000000000000000000001",
+              "spanId": "sp-ecom-009",
+              "parentSpanId": "sp-ecom-008",
+              "name": "CONSUME payments.settled",
+              "kind": 5,
+              "startTimeUnixNano": "1734700000120000000",
+              "endTimeUnixNano": "1734700000138000000",
+              "attributes": [
+                { "key": "messaging.system", "value": { "stringValue": "kafka" } },
+                { "key": "messaging.destination.name", "value": { "stringValue": "payments.settled" } },
+                { "key": "messaging.operation", "value": { "stringValue": "receive" } }
+              ],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "notification-service" } },
+          { "key": "telemetry.sdk.language", "value": { "stringValue": "python" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "e1000000000000000000000000000001",
+              "spanId": "sp-ecom-010",
+              "parentSpanId": "sp-ecom-008",
+              "name": "CONSUME payments.settled",
+              "kind": 5,
+              "startTimeUnixNano": "1734700000122000000",
+              "endTimeUnixNano": "1734700000142000000",
+              "attributes": [
+                { "key": "messaging.system", "value": { "stringValue": "kafka" } },
+                { "key": "messaging.destination.name", "value": { "stringValue": "payments.settled" } },
+                { "key": "messaging.operation", "value": { "stringValue": "receive" } }
+              ],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

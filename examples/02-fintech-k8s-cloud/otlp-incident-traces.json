@@ -1,0 +1,103 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "transfer-gateway" } },
+          { "key": "telemetry.sdk.language", "value": { "stringValue": "go" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "f2000000000000000000000000000001",
+              "spanId": "sp-fin-001",
+              "name": "POST /v1/transfers",
+              "kind": 2,
+              "startTimeUnixNano": "1734701000000000000",
+              "endTimeUnixNano": "1734701001890000000",
+              "attributes": [
+                { "key": "http.request.method", "value": { "stringValue": "POST" } },
+                { "key": "http.route", "value": { "stringValue": "/v1/transfers" } },
+                { "key": "http.response.status_code", "value": { "intValue": "503" } }
+              ],
+              "status": { "code": 2, "message": "fraud-engine circuit breaker open" }
+            },
+            {
+              "traceId": "f2000000000000000000000000000001",
+              "spanId": "sp-fin-002",
+              "parentSpanId": "sp-fin-001",
+              "name": "gRPC ScoreTransaction",
+              "kind": 3,
+              "startTimeUnixNano": "1734701000010000000",
+              "endTimeUnixNano": "1734701001880000000",
+              "attributes": [
+                { "key": "peer.service", "value": { "stringValue": "fraud-engine" } },
+                { "key": "rpc.system", "value": { "stringValue": "grpc" } },
+                { "key": "error.type", "value": { "stringValue": "MLFeatureStoreTimeout" } }
+              ],
+              "status": { "code": 2, "message": "velocity feature lookup timed out after 1800ms" }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "fraud-engine" } },
+          { "key": "telemetry.sdk.language", "value": { "stringValue": "python" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "f2000000000000000000000000000001",
+              "spanId": "sp-fin-003",
+              "parentSpanId": "sp-fin-002",
+              "name": "ScoreTransaction",
+              "kind": 2,
+              "startTimeUnixNano": "1734701000015000000",
+              "endTimeUnixNano": "1734701001875000000",
+              "attributes": [
+                { "key": "error.type", "value": { "stringValue": "MLFeatureStoreTimeout" } },
+                { "key": "exception.message", "value": { "stringValue": "redis-cluster slot migration timeout on key velocity:acct:8812" } }
+              ],
+              "status": { "code": 2, "message": "redis-cluster timeout on velocity features" }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "ledger-core" } },
+          { "key": "telemetry.sdk.language", "value": { "stringValue": "java" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "f2000000000000000000000000000002",
+              "spanId": "sp-fin-010",
+              "name": "PostDoubleEntry",
+              "kind": 2,
+              "startTimeUnixNano": "1734701020000000000",
+              "endTimeUnixNano": "1734701020042000000",
+              "attributes": [
+                { "key": "db.system", "value": { "stringValue": "postgresql" } },
+                { "key": "db.sql.table", "value": { "stringValue": "ledger_entries" } },
+                { "key": "db.operation", "value": { "stringValue": "INSERT" } }
+              ],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

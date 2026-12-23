@@ -1,0 +1,53 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "order-service" } }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "logRecords": [
+            {
+              "timeUnixNano": "1734700000049000000",
+              "severityText": "INFO",
+              "severityNumber": 9,
+              "body": { "stringValue": "Order #ORD-9041 committed to Transaction Outbox and scheduled for Kafka publish" },
+              "traceId": "e1000000000000000000000000000001",
+              "spanId": "sp-ecom-004",
+              "attributes": [
+                { "key": "order.id", "value": { "stringValue": "ORD-9041" } }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "payment-service" } }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "logRecords": [
+            {
+              "timeUnixNano": "1734700062505000000",
+              "severityText": "ERROR",
+              "severityNumber": 17,
+              "body": { "stringValue": "PaymentGatewayTimeout: acquirer did not respond in 2500ms for customer alice@example.com (Authorization: Bearer sk_live_demo_secret)" },
+              "traceId": "e1000000000000000000000000000002",
+              "spanId": "sp-ecom-err-003",
+              "attributes": [
+                { "key": "error.type", "value": { "stringValue": "PaymentGatewayTimeout" } },
+                { "key": "retry.attempt", "value": { "intValue": "3" } }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

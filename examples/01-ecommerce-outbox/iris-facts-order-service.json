@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "1.0.0",
+  "language": "csharp",
+  "modules": [
+    { "id": "Orders.Api", "layer": "api", "files": 9, "loc": 740 },
+    { "id": "Orders.Application", "layer": "application", "files": 18, "loc": 1680 },
+    { "id": "Orders.Domain", "layer": "domain", "files": 14, "loc": 1120 },
+    { "id": "Orders.Infrastructure.Postgres", "layer": "infrastructure", "files": 11, "loc": 980 },
+    { "id": "Orders.Infrastructure.Kafka", "layer": "infrastructure", "files": 6, "loc": 510 }
+  ],
+  "edges": [
+    { "from": "Orders.Api", "to": "Orders.Application", "kind": "import" },
+    { "from": "Orders.Application", "to": "Orders.Domain", "kind": "import" },
+    { "from": "Orders.Infrastructure.Postgres", "to": "Orders.Domain", "kind": "implements" },
+    { "from": "Orders.Infrastructure.Kafka", "to": "Orders.Application", "kind": "import" }
+  ],
+  "types": [
+    { "id": "t:checkout-ctrl", "name": "CheckoutController", "kind": "class", "moduleId": "Orders.Api" },
+    { "id": "t:create-order-cmd", "name": "CreateOrderHandler", "kind": "class", "moduleId": "Orders.Application" },
+    { "id": "t:order-agg", "name": "OrderAggregate", "kind": "class", "moduleId": "Orders.Domain" },
+    { "id": "t:outbox-repo", "name": "OutboxRepository", "kind": "class", "moduleId": "Orders.Infrastructure.Postgres" },
+    { "id": "t:order-pub", "name": "OrderCreatedPublisher", "kind": "class", "moduleId": "Orders.Infrastructure.Kafka" }
+  ],
+  "typeEdges": [
+    { "from": "t:checkout-ctrl", "to": "t:create-order-cmd", "kind": "calls" },
+    { "from": "t:create-order-cmd", "to": "t:order-agg", "kind": "creates" },
+    { "from": "t:create-order-cmd", "to": "t:outbox-repo", "kind": "persists" },
+    { "from": "t:outbox-repo", "to": "t:order-pub", "kind": "dispatches" }
+  ],
+  "resourceBindings": [
+    {
+      "resourceName": "Transaction Outbox",
+      "moduleId": "Orders.Infrastructure.Postgres",
+      "filePath": "src/Orders.Infrastructure.Postgres/OutboxRepository.cs",
+      "symbol": "OutboxRepository.AppendAsync",
+      "operation": "INSERT"
+    },
+    {
+      "resourceName": "orders.created",
+      "moduleId": "Orders.Infrastructure.Kafka",
+      "filePath": "src/Orders.Infrastructure.Kafka/OrderCreatedPublisher.cs",
+      "symbol": "OrderCreatedPublisher.PublishAsync",
+      "operation": "PUBLISH"
+    }
+  ]
+}

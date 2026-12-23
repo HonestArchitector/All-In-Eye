@@ -1,0 +1,138 @@
+package ingest
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
+)
+
+// RabbitMQScraper inspects queues and exchanges via the read-only RabbitMQ Management HTTP API.
+type RabbitMQScraper struct {
+	TargetName    string
+	ManagementURL string
+	Username      string
+	Password      string
+	VHost         string
+	Client        *http.Client
+}
+
+func (s *RabbitMQScraper) Name() string {
+	if s.TargetName != "" {
+		return s.TargetName
+	}
+	return "RabbitMQ"
+}
+
+func (s *RabbitMQScraper) Kind() string { return "rabbitmq" }
+
+type rmqQueue struct {
+	Name  string `json:"name"`
+	VHost string `json:"vhost"`
+}
+
+type rmqExchange struct {
+	Name     string `json:"name"`
+	VHost    string `json:"vhost"`
+	Type     string `json:"type"`
+	Internal bool   `json:"internal"`
+}
+
+func (s *RabbitMQScraper) Scrape(ctx context.Context) (domain.IngestBatch, error) {
+	base := strings.TrimRight(strings.TrimSpace(s.ManagementURL), "/")
+	if base == "" {
+		return domain.IngestBatch{}, fmt.Errorf("rabbitmq managementUrl is empty")
+	}
+	client := s.Client
+	if client == nil {
+		client = &http.Client{Timeout: 8 * time.Second}
+	}
+
+	vhostSegment := ""
+	if s.VHost != "" {
+		vhostSegment = "/" + url.PathEscape(s.VHost)
+	}
+
+	var queues []rmqQueue
+	if err := s.getJSON(ctx, client, base+"/api/queues"+vhostSegment, &queues); err != nil {
+		return domain.IngestBatch{}, fmt.Errorf("rabbitmq list queues: %w", err)
+	}
+
+	var exchanges []rmqExchange
+	// Exchanges are best-effort; queues are the primary resource.
+	_ = s.getJSON(ctx, client, base+"/api/exchanges"+vhostSegment, &exchanges)
+
+	containerID := SlugifyID("container", s.Name())
+	batch := domain.IngestBatch{
+		Containers: []domain.Container{
+			{
+				ID:   containerID,
+				Name: s.Name(),
+				Kind: domain.ContainerRabbitMQ,
+			},
+		},
+	}
+
+	seen := make(map[string]bool)
+	for _, q := range queues {
+		name := strings.TrimSpace(q.Name)
+		if name == "" || strings.HasPrefix(name, "amq.") {
+			continue
+		}
+		resID := SlugifyID("res", containerID, "queue", name)
+		if seen[resID] {
+			continue
+		}
+		seen[resID] = true
+		batch.Resources = append(batch.Resources, domain.Resource{
+			ID:          resID,
+			ContainerID: containerID,
+			Name:        name,
+			Kind:        domain.ResourceQueue,
+		})
+	}
+
+	for _, ex := range exchanges {
+		name := strings.TrimSpace(ex.Name)
+		if name == "" || ex.Internal || strings.HasPrefix(name, "amq.") {
+			continue
+		}
+		resID := SlugifyID("res", containerID, "topic", name)
+		if seen[resID] {
+			continue
+		}
+		seen[resID] = true
+		batch.Resources = append(batch.Resources, domain.Resource{
+			ID:          resID,
+			ContainerID: containerID,
+			Name:        name,
+			Kind:        domain.ResourceTopic,
+		})
+	}
+
+	return batch, nil
+}
+
+func (s *RabbitMQScraper) getJSON(ctx context.Context, client *http.Client, endpoint string, target any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	if s.Username != "" {
+		req.SetBasicAuth(s.Username, s.Password)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("unexpected status %d from %s", resp.StatusCode, endpoint)
+	}
+	return json.NewDecoder(resp.Body).Decode(target)
+}

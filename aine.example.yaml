@@ -1,0 +1,64 @@
+# All In Eye (AINE) configuration (aine.yaml)
+# Pass via CLI flag: -config ./aine.yaml (or env AINE_CONFIG=./aine.yaml)
+# Environment variables like ${PG_PASSWORD} are expanded automatically.
+#
+# Storage backend:
+#   - Default (Docker MVP): -db ./data/aine.db (SQLite)
+#   - PostgreSQL HA: -db postgres://aine:${PG_PASSWORD}@postgres:5432/aine?sslmode=disable
+
+auth:
+  # Keep false for single-team local Docker mode (open access).
+  enabled: false
+  # HS256 secret for JWT Bearer tokens (optional).
+  jwtSecret: "${AINE_JWT_SECRET}"
+  # Trust reverse-proxy SSO headers (oauth2-proxy, Keycloak, Pomerium, Authelia, Cloudflare Access).
+  trustedProxyHeaders: true
+  defaultRole: viewer
+  adminGroups:
+    - platform-admins
+  editorGroups:
+    - architects
+    - backend-engineers
+  tokens:
+    - name: ci-ingestor
+      token: "${AINE_CI_TOKEN}"
+      role: editor
+      workspaces:
+        - default
+
+scrape:
+  interval: 60s
+
+  kafka:
+    - name: Kafka
+      brokers:
+        - localhost:9092
+      excludeInternal: true
+
+  rabbitmq:
+    - name: RabbitMQ
+      managementUrl: http://localhost:15672
+      username: guest
+      password: ${RABBITMQ_PASSWORD}
+      vhost: "/"
+
+  postgres:
+    - name: PostgreSQL
+      host: localhost
+      port: 5432
+      database: app
+      user: aine_readonly
+      password: ${POSTGRES_PASSWORD}
+      schemas:
+        - public
+
+  docker:
+    - name: Local Docker
+      host: unix:///var/run/docker.sock
+
+  kubernetes:
+    - name: In-Cluster K8s
+      # Omit apiServer and token when running inside Kubernetes with a ServiceAccount.
+      namespaces:
+        - default
+        - production

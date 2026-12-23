@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:aine:contracts:1.0.0:topology",
+  "title": "All In Eye Topology",
+  "description": "Shared contract between the Go backend and the TypeScript web UI. Represents services, infrastructure containers with sub-resources (topics, tables, cache prefixes), directed edges, and optional planning overlays.",
+  "type": "object",
+  "required": ["schemaVersion", "services", "containers", "edges"],
+  "properties": {
+    "schemaVersion": { "const": "1.0.0" },
+    "services": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "source"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "language": { "type": "string" },
+          "owner": { "type": "string" },
+          "domain": { "type": "string" },
+          "health": { "type": "string" },
+          "avgLatencyMs": { "type": "number" },
+          "throughput": { "type": "string" },
+          "catalog": {
+            "type": "object",
+            "properties": {
+              "description": { "type": "string" },
+              "tier": { "type": "string" },
+              "repoUrl": { "type": "string" },
+              "runbookUrl": { "type": "string" },
+              "dashboardUrl": { "type": "string" },
+              "onCall": { "type": "string" }
+            }
+          },
+          "source": { "enum": ["compose", "otlp", "beyla", "k8s", "snapshot", "scrape", "manual"] },
+          "hasSnapshot": { "type": "boolean" },
+          "snapshotVersion": { "type": "string" },
+          "lastSeen": { "type": "string", "format": "date-time" }
+        }
+      }
+    },
+    "containers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "kind", "resources"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "kind": { "enum": ["postgres", "mysql", "mongodb", "redis", "kafka", "rabbitmq", "http", "other"] },
+          "resources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "name", "kind"],
+              "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string" },
+                "kind": { "enum": ["table", "topic", "queue", "cache", "endpoint", "database"] },
+                "ownerServices": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "from", "to", "kind", "direction", "source"],
+        "properties": {
+          "id": { "type": "string" },
+          "from": { "type": "string" },
+          "to": { "type": "string" },
+          "kind": { "enum": ["db", "cache", "queue", "http", "depends_on"] },
+          "protocol": { "type": "string" },
+          "direction": { "enum": ["out", "in", "both"] },
+          "operations": { "type": "array", "items": { "type": "string" } },
+          "avgLatencyMs": { "type": "number" },
+          "p95LatencyMs": { "type": "number" },
+          "errorCount": { "type": "integer", "minimum": 0 },
+          "errorRate": { "type": "number", "minimum": 0, "maximum": 100 },
+          "rps": { "type": "number", "minimum": 0 },
+          "throughput": { "type": "string" },
+          "count": { "type": "integer", "minimum": 1 },
+          "source": { "enum": ["compose", "otlp", "beyla", "k8s", "scrape", "manual"] }
+        }
+      }
+    }
+  }
+}

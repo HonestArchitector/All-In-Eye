@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.0.0",
+  "language": "java",
+  "modules": [
+    { "id": "com.shop.web", "layer": "api", "files": 24, "loc": 3100 },
+    { "id": "com.shop.orders", "layer": "domain", "files": 32, "loc": 5400 },
+    { "id": "com.shop.billing", "layer": "domain", "files": 21, "loc": 3900 },
+    { "id": "com.shop.notifications", "layer": "application", "files": 11, "loc": 1450 },
+    { "id": "com.shop.persistence", "layer": "infrastructure", "files": 28, "loc": 4200 }
+  ],
+  "edges": [
+    { "from": "com.shop.web", "to": "com.shop.orders", "kind": "import" },
+    { "from": "com.shop.web", "to": "com.shop.billing", "kind": "import" },
+    { "from": "com.shop.orders", "to": "com.shop.billing", "kind": "import" },
+    { "from": "com.shop.billing", "to": "com.shop.orders", "kind": "import" },
+    { "from": "com.shop.orders", "to": "com.shop.notifications", "kind": "import" },
+    { "from": "com.shop.billing", "to": "com.shop.persistence", "kind": "import" },
+    { "from": "com.shop.orders", "to": "com.shop.persistence", "kind": "import" }
+  ],
+  "resourceBindings": [
+    {
+      "resourceName": "postgres",
+      "moduleId": "com.shop.persistence",
+      "filePath": "src/main/java/com/shop/persistence/InvoiceRepository.java",
+      "symbol": "InvoiceRepository.save",
+      "operation": "INSERT"
+    }
+  ]
+}

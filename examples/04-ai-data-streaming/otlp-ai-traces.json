@@ -1,0 +1,205 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "chat-gateway" } },
+          { "key": "telemetry.sdk.language", "value": { "stringValue": "go" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "a4000000000000000000000000000001",
+              "spanId": "sp-ai-001",
+              "name": "POST /v1/chat/completions",
+              "kind": 2,
+              "startTimeUnixNano": "1734702000000000000",
+              "endTimeUnixNano": "1734702001420000000",
+              "attributes": [
+                { "key": "http.request.method", "value": { "stringValue": "POST" } },
+                { "key": "http.route", "value": { "stringValue": "/v1/chat/completions" } },
+                { "key": "http.response.status_code", "value": { "intValue": "200" } }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "a4000000000000000000000000000001",
+              "spanId": "sp-ai-002",
+              "parentSpanId": "sp-ai-001",
+              "name": "HTTP POST rag-orchestrator",
+              "kind": 3,
+              "startTimeUnixNano": "1734702000015000000",
+              "endTimeUnixNano": "1734702001380000000",
+              "attributes": [
+                { "key": "peer.service", "value": { "stringValue": "rag-orchestrator" } },
+                { "key": "http.request.method", "value": { "stringValue": "POST" } },
+                { "key": "http.response.status_code", "value": { "intValue": "200" } }
+              ],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "rag-orchestrator" } },
+          { "key": "telemetry.sdk.language", "value": { "stringValue": "python" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "a4000000000000000000000000000001",
+              "spanId": "sp-ai-003",
+              "parentSpanId": "sp-ai-002",
+              "name": "SELECT doc_embeddings (pgvector)",
+              "kind": 3,
+              "startTimeUnixNano": "1734702000025000000",
+              "endTimeUnixNano": "1734702000110000000",
+              "attributes": [
+                { "key": "db.system", "value": { "stringValue": "postgresql" } },
+                { "key": "db.sql.table", "value": { "stringValue": "doc_embeddings" } },
+                { "key": "db.operation", "value": { "stringValue": "SELECT" } }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "a4000000000000000000000000000001",
+              "spanId": "sp-ai-004",
+              "parentSpanId": "sp-ai-002",
+              "name": "LLM GenerateAnswer",
+              "kind": 3,
+              "startTimeUnixNano": "1734702000115000000",
+              "endTimeUnixNano": "1734702001360000000",
+              "attributes": [
+                { "key": "llm.model", "value": { "stringValue": "gemini-2.5-pro" } },
+                { "key": "llm.tokens.total", "value": { "intValue": "1840" } }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "a4000000000000000000000000000002",
+              "spanId": "sp-ai-err-001",
+              "name": "LLM GenerateAnswer",
+              "kind": 3,
+              "startTimeUnixNano": "1734702050000000000",
+              "endTimeUnixNano": "1734702050320000000",
+              "attributes": [
+                { "key": "http.response.status_code", "value": { "intValue": "429" } },
+                { "key": "error.type", "value": { "stringValue": "LLMQuotaExceeded" } },
+                { "key": "exception.message", "value": { "stringValue": "429 Too Many Requests: tokens per minute limit reached" } }
+              ],
+              "status": { "code": 2, "message": "429 Too Many Requests from upstream LLM provider" }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "stream-ingestor" } },
+          { "key": "telemetry.sdk.language", "value": { "stringValue": "rust" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "a4000000000000000000000000000003",
+              "spanId": "sp-ai-010",
+              "name": "PUBLISH docs.chunk.queue",
+              "kind": 4,
+              "startTimeUnixNano": "1734702010000000000",
+              "endTimeUnixNano": "1734702010018000000",
+              "attributes": [
+                { "key": "messaging.system", "value": { "stringValue": "rabbitmq" } },
+                { "key": "messaging.destination.name", "value": { "stringValue": "docs.chunk.queue" } },
+                { "key": "messaging.operation", "value": { "stringValue": "publish" } }
+              ],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "embedding-worker" } },
+          { "key": "telemetry.sdk.language", "value": { "stringValue": "python" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "a4000000000000000000000000000003",
+              "spanId": "sp-ai-011",
+              "parentSpanId": "sp-ai-010",
+              "name": "CONSUME docs.chunk.queue",
+              "kind": 5,
+              "startTimeUnixNano": "1734702010022000000",
+              "endTimeUnixNano": "1734702010280000000",
+              "attributes": [
+                { "key": "messaging.system", "value": { "stringValue": "rabbitmq" } },
+                { "key": "messaging.destination.name", "value": { "stringValue": "docs.chunk.queue" } },
+                { "key": "messaging.operation", "value": { "stringValue": "receive" } }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "a4000000000000000000000000000003",
+              "spanId": "sp-ai-012",
+              "parentSpanId": "sp-ai-011",
+              "name": "UPSERT doc_embeddings",
+              "kind": 3,
+              "startTimeUnixNano": "1734702010285000000",
+              "endTimeUnixNano": "1734702010325000000",
+              "attributes": [
+                { "key": "db.system", "value": { "stringValue": "postgresql" } },
+                { "key": "db.sql.table", "value": { "stringValue": "doc_embeddings" } },
+                { "key": "db.operation", "value": { "stringValue": "INSERT" } }
+              ],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "eval-service" } },
+          { "key": "telemetry.sdk.language", "value": { "stringValue": "typescript" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "a4000000000000000000000000000001",
+              "spanId": "sp-ai-005",
+              "parentSpanId": "sp-ai-004",
+              "name": "INSERT eval_scores",
+              "kind": 3,
+              "startTimeUnixNano": "1734702001365000000",
+              "endTimeUnixNano": "1734702001405000000",
+              "attributes": [
+                { "key": "db.system", "value": { "stringValue": "mongodb" } },
+                { "key": "db.mongodb.collection", "value": { "stringValue": "eval_scores" } },
+                { "key": "db.operation", "value": { "stringValue": "insert" } }
+              ],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

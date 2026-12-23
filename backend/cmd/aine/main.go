@@ -1,0 +1,433 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"flag"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/api"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/auth"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/config"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/ingest"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/notify"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/store"
+)
+
+const leaderLockKey int64 = 7861746173 // "natas" deterministic advisory lock key for HA scrapers/retention
+
+func main() {
+	addr := flag.String("addr", firstEnv(":8080", "AINE_ADDR", "ATLAS_ADDR"), "HTTP listen address")
+	grpcAddr := flag.String("grpc-addr", firstEnv("", "AINE_GRPC_ADDR", "ATLAS_GRPC_ADDR"), "Optional OTLP/gRPC (h2c) listen address, e.g. :4317")
+	dbPath := flag.String("db", firstEnv("./data/aine.db", "AINE_DB", "ATLAS_DB"), "Database path (SQLite) or PostgreSQL DSN (postgres://...)")
+	composePath := flag.String("compose", firstEnv("", "AINE_COMPOSE", "ATLAS_COMPOSE"), "Optional docker-compose.yml to ingest on startup")
+	configPath := flag.String("config", firstEnv("", "AINE_CONFIG", "ATLAS_CONFIG"), "Optional aine.yaml config file for infrastructure pull scrapers & security")
+	demoEnv := firstEnv("", "AINE_DEMO", "ATLAS_DEMO")
+	seedDemo := flag.Bool("demo", demoEnv == "1" || demoEnv == "true", "Seed demo topology on startup if database is empty")
+	genOTLPTarget := flag.String("generate-demo-otlp", firstEnv("", "AINE_GENERATE_DEMO_OTLP", "ATLAS_GENERATE_DEMO_OTLP"), "Run as a demo OTLP/HTTP trace generator targeting the given /v1/traces URL")
+	genInterval := flag.Duration("generate-interval", 5*time.Second, "Interval between demo OTLP batches when -generate-demo-otlp is set")
+	flag.Parse()
+
+	logger := initLogger()
+
+	if *genOTLPTarget != "" {
+		runDemoOTLPGenerator(logger, *genOTLPTarget, *genInterval)
+		return
+	}
+
+	repo, err := store.Open(*dbPath)
+	if err != nil {
+		logger.Error("failed to open store", "error", err)
+		os.Exit(1)
+	}
+	defer func() { _ = repo.Close() }()
+
+	ctx := context.Background()
+
+	if *composePath != "" {
+		raw, err := os.ReadFile(*composePath)
+		if err != nil {
+			logger.Error("failed to read compose file", "path", *composePath, "error", err)
+			os.Exit(1)
+		}
+		batch, err := ingest.ParseCompose(raw)
+		if err != nil {
+			logger.Error("failed to parse compose file", "path", *composePath, "error", err)
+			os.Exit(1)
+		}
+		if err := repo.ApplyBatch(ctx, batch); err != nil {
+			logger.Error("failed to apply compose batch", "error", err)
+			os.Exit(1)
+		}
+		logger.Info("ingested docker-compose", "path", *composePath)
+	} else if *seedDemo {
+		topo, err := repo.GetTopology(ctx)
+		if err == nil && len(topo.Services) == 0 && len(topo.Containers) == 0 {
+			batch, snapshots := ingest.DemoSeed()
+			if err := repo.ApplyBatch(ctx, batch); err != nil {
+				logger.Error("failed to seed demo topology", "error", err)
+				os.Exit(1)
+			}
+			for _, snap := range snapshots {
+				if err := repo.SaveSnapshot(ctx, snap); err != nil {
+					logger.Error("failed to seed demo snapshot", "error", err)
+					os.Exit(1)
+				}
+			}
+			logger.Info("seeded demo topology", "services", len(batch.Services))
+		}
+	}
+
+	apiSrv := api.NewServer(repo)
+
+	if *seedDemo {
+		apiSrv.SeedDemoTelemetry(domain.DefaultWorkspaceID)
+	}
+
+	var cfg config.AtlasConfig
+	if *configPath != "" {
+		loaded, err := config.LoadFile(*configPath)
+		if err != nil {
+			logger.Error("failed to load config", "path", *configPath, "error", err)
+			os.Exit(1)
+		}
+		cfg = loaded
+		if cfg.Auth.Enabled {
+			apiSrv.SetAuthenticator(auth.NewAuthenticator(cfg.Auth))
+			logger.Info("RBAC/SSO authentication enabled",
+				"tokens", len(cfg.Auth.Tokens),
+				"jwt", cfg.Auth.JWTSecret != "",
+				"proxy_sso", cfg.Auth.TrustedProxyHeaders,
+				"trusted_proxy_cidrs", len(cfg.Auth.TrustedProxyCIDRs),
+			)
+		}
+	}
+
+	apiSrv.SetSecurityOptions(api.SecurityOptions{
+		CORSAllowedOrigins:  cfg.Security.CORSAllowedOrigins,
+		EmbedAllowedOrigins: cfg.Security.EmbedAllowedOrigins,
+		RateLimitRPS:        cfg.Security.RateLimitRPS,
+		RateLimitBurst:      cfg.Security.RateLimitBurst,
+		OTLPRateLimitRPS:    cfg.Security.OTLPRateLimitRPS,
+		OTLPRateLimitBurst:  cfg.Security.OTLPRateLimitBurst,
+		Logger:              logger,
+	})
+	if len(cfg.Notifications.Webhooks) > 0 {
+		apiSrv.SetNotifier(notify.NewDispatcher(cfg.Notifications.Webhooks))
+		logger.Info("configured notification webhooks", "count", len(cfg.Notifications.Webhooks))
+	}
+	configureEnterprise(apiSrv, cfg, logger)
+
+	// High-throughput OTLP Batch Aggregator (decouples span ingest from synchronous SQL writes).
+	agg := ingest.NewBatchAggregator(repo, ingest.AggregatorOptions{
+		FlushInterval: cfg.OTLP.ParseFlushInterval(),
+		MaxPending:    cfg.OTLP.MaxPending,
+		OnError: func(err error) {
+			logger.Error("otlp batch flush failed", "error", err)
+		},
+	})
+	apiSrv.SetBatchAggregator(agg)
+
+	bgCtx, cancelBg := context.WithCancel(context.Background())
+	defer cancelBg()
+
+	// Pull scrapers & Retention/TTL cleanup run under HA leader election (pg_try_advisory_lock on Postgres).
+	scrapers := buildScrapers(cfg)
+	var scrapeMgr *ingest.ScrapeManager
+	if len(scrapers) > 0 {
+		scrapeMgr = ingest.NewScrapeManager(repo, scrapers...)
+		apiSrv.SetScrapeManager(scrapeMgr)
+		logger.Info("configured pull scrapers", "count", len(scrapers), "interval", cfg.Scrape.ParseInterval().String())
+	}
+
+	retPolicy := cfg.Retention.ParseRetentionPolicy()
+	hasRetention := retPolicy.NodeTTL > 0 || retPolicy.SnapshotTTL > 0 || retPolicy.AuditTTL > 0
+
+	if scrapeMgr != nil || hasRetention {
+		go runLeaderLoops(bgCtx, logger, repo, scrapeMgr, cfg.Scrape.ParseInterval(), retPolicy, hasRetention)
+	}
+
+	// Optional OTLP/gRPC (h2c) server on :4317
+	effectiveGRPCAddr := strings.TrimSpace(*grpcAddr)
+	if effectiveGRPCAddr == "" {
+		effectiveGRPCAddr = strings.TrimSpace(cfg.OTLP.GRPCAddr)
+	}
+	var grpcSrv *http.Server
+	if effectiveGRPCAddr != "" {
+		grpcHandler := ingest.NewOTLPGRPCHandler(
+			apiSrv.AuthorizeOTLPGRPC,
+			func(_ context.Context, wsID string, batch domain.IngestBatch) error {
+				agg.Add(wsID, batch)
+				return nil
+			},
+		)
+		grpcSrv = ingest.NewOTLPGRPCServer(effectiveGRPCAddr, grpcHandler)
+		go func() {
+			logger.Info("OTLP/gRPC (h2c) listener started", "addr", effectiveGRPCAddr)
+			if err := grpcSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				logger.Error("OTLP/gRPC server error", "error", err)
+			}
+		}()
+	}
+
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           apiSrv,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		logger.Info("All In Eye (AINE) listening", "addr", *addr, "db", redactDSN(*dbPath))
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logger.Error("HTTP server error", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+
+	logger.Info("shutting down All In Eye (AINE)")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cancelBg()
+	_ = srv.Shutdown(shutdownCtx)
+	if grpcSrv != nil {
+		_ = grpcSrv.Shutdown(shutdownCtx)
+	}
+	if err := agg.Close(shutdownCtx); err != nil {
+		logger.Error("failed to flush OTLP aggregator on shutdown", "error", err)
+	}
+	logger.Info("All In Eye (AINE) stopped")
+}
+
+// runLeaderLoops acquires the HA leader lock before running pull scrapers and retention cleanup,
+// ensuring only one replica executes background jobs in a multi-replica PostgreSQL deployment.
+func runLeaderLoops(
+	ctx context.Context,
+	logger *slog.Logger,
+	repo store.Repository,
+	scrapeMgr *ingest.ScrapeManager,
+	scrapeInterval time.Duration,
+	retPolicy domain.RetentionPolicy,
+	hasRetention bool,
+) {
+	retryTicker := time.NewTicker(15 * time.Second)
+	defer retryTicker.Stop()
+
+	for {
+		acquired, release, err := repo.TryAcquireLeaderLock(ctx, leaderLockKey)
+		if err != nil {
+			logger.Warn("leader election check failed, will retry", "error", err)
+		} else if acquired {
+			logger.Info("acquired HA leader lock for background jobs")
+			executeLeaderWork(ctx, logger, repo, scrapeMgr, scrapeInterval, retPolicy, hasRetention)
+			release()
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-retryTicker.C:
+		}
+	}
+}
+
+func executeLeaderWork(
+	ctx context.Context,
+	logger *slog.Logger,
+	repo store.Repository,
+	scrapeMgr *ingest.ScrapeManager,
+	scrapeInterval time.Duration,
+	retPolicy domain.RetentionPolicy,
+	hasRetention bool,
+) {
+	var scrapeCh <-chan time.Time
+	if scrapeMgr != nil {
+		scrapeMgr.RunAll(ctx)
+		t := time.NewTicker(scrapeInterval)
+		defer t.Stop()
+		scrapeCh = t.C
+	}
+
+	var retCh <-chan time.Time
+	if hasRetention {
+		runRetentionOnce(ctx, logger, repo, retPolicy)
+		t := time.NewTicker(retPolicy.CleanupPeriod)
+		defer t.Stop()
+		retCh = t.C
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-scrapeCh:
+			scrapeMgr.RunAll(ctx)
+		case <-retCh:
+			runRetentionOnce(ctx, logger, repo, retPolicy)
+		}
+	}
+}
+
+func runRetentionOnce(ctx context.Context, logger *slog.Logger, repo store.Repository, policy domain.RetentionPolicy) {
+	res, err := repo.ApplyRetention(ctx, policy)
+	if err != nil {
+		logger.Error("retention cleanup failed", "error", err)
+		return
+	}
+	if res.DeletedServices > 0 || res.DeletedEdges > 0 || res.DeletedTopologySnapshots > 0 || res.DeletedAuditEvents > 0 {
+		logger.Info("retention cleanup completed",
+			"deleted_services", res.DeletedServices,
+			"deleted_edges", res.DeletedEdges,
+			"deleted_snapshots", res.DeletedTopologySnapshots,
+			"deleted_audit_events", res.DeletedAuditEvents,
+		)
+	}
+}
+
+func initLogger() *slog.Logger {
+	level := slog.LevelInfo
+	switch strings.ToLower(strings.TrimSpace(firstEnv("", "AINE_LOG_LEVEL", "ATLAS_LOG_LEVEL"))) {
+	case "debug":
+		level = slog.LevelDebug
+	case "warn", "warning":
+		level = slog.LevelWarn
+	case "error":
+		level = slog.LevelError
+	}
+	opts := &slog.HandlerOptions{Level: level}
+	var handler slog.Handler
+	if strings.EqualFold(strings.TrimSpace(firstEnv("", "AINE_LOG_FORMAT", "ATLAS_LOG_FORMAT")), "json") {
+		handler = slog.NewJSONHandler(os.Stdout, opts)
+	} else {
+		handler = slog.NewTextHandler(os.Stdout, opts)
+	}
+	logger := slog.New(handler)
+	slog.SetDefault(logger)
+	return logger
+}
+
+// redactDSN masks credentials in postgres://user:pass@host/db before writing to logs.
+func redactDSN(dsn string) string {
+	if !store.IsPostgresDSN(dsn) {
+		return dsn
+	}
+	schemeIdx := strings.Index(dsn, "://")
+	atIdx := strings.LastIndex(dsn, "@")
+	if schemeIdx > 0 && atIdx > schemeIdx+3 {
+		return dsn[:schemeIdx+3] + "***:***@" + dsn[atIdx+1:]
+	}
+	return dsn
+}
+
+func buildScrapers(cfg config.AtlasConfig) []ingest.Scraper {
+	var out []ingest.Scraper
+	for _, k := range cfg.Scrape.Kafka {
+		exclude := true
+		if k.ExcludeInternal != nil {
+			exclude = *k.ExcludeInternal
+		}
+		out = append(out, &ingest.KafkaScraper{
+			TargetName:      k.Name,
+			Brokers:         k.Brokers,
+			ExcludeInternal: exclude,
+		})
+	}
+	for _, r := range cfg.Scrape.RabbitMQ {
+		out = append(out, &ingest.RabbitMQScraper{
+			TargetName:    r.Name,
+			ManagementURL: r.ManagementURL,
+			Username:      r.Username,
+			Password:      r.Password,
+			VHost:         r.VHost,
+		})
+	}
+	for _, p := range cfg.Scrape.Postgres {
+		out = append(out, &ingest.PostgresScraper{
+			TargetName: p.Name,
+			Host:       p.Host,
+			Port:       p.Port,
+			Database:   p.Database,
+			User:       p.User,
+			Password:   p.Password,
+			Schemas:    p.Schemas,
+		})
+	}
+	for _, d := range cfg.Scrape.Docker {
+		out = append(out, &ingest.DockerScraper{
+			TargetName: d.Name,
+			Host:       d.Host,
+		})
+	}
+	for _, k := range cfg.Scrape.Kubernetes {
+		out = append(out, &ingest.KubernetesScraper{
+			TargetName:   k.Name,
+			APIServer:    k.APIServer,
+			Token:        k.Token,
+			TokenFile:    k.TokenFile,
+			CAFile:       k.CAFile,
+			InsecureSkip: k.InsecureSkip,
+			Namespaces:   k.Namespaces,
+		})
+	}
+	out = appendCloudScrapers(out, cfg)
+	return out
+}
+
+func firstEnv(fallback string, keys ...string) string {
+	for _, k := range keys {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+	}
+	return fallback
+}
+
+func runDemoOTLPGenerator(logger *slog.Logger, targetURL string, interval time.Duration) {
+	if interval < time.Second {
+		interval = time.Second
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	logger.Info("demo-otlp generator started", "target", targetURL, "interval", interval.String())
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	send := func(tick int) {
+		payload := ingest.BuildDemoOTLPPayload(tick)
+		resp, err := client.Post(targetURL, "application/json", bytes.NewReader(payload))
+		if err != nil {
+			logger.Warn("demo-otlp post failed", "error", err)
+			return
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			logger.Warn("demo-otlp unexpected status", "status", resp.StatusCode)
+		}
+	}
+
+	tick := 1
+	send(tick)
+	for {
+		select {
+		case <-stop:
+			logger.Info("demo-otlp generator stopped")
+			return
+		case <-ticker.C:
+			tick++
+			send(tick)
+		}
+	}
+}

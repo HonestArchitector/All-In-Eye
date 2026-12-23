@@ -1,0 +1,29 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "fraud-engine" } }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "logRecords": [
+            {
+              "timeUnixNano": "1734701001870000000",
+              "severityText": "ERROR",
+              "severityNumber": 17,
+              "body": { "stringValue": "MLFeatureStoreTimeout: redis-cluster slot migration exceeded 1800ms budget; opening circuit breaker for transfer-gateway and card-processor" },
+              "traceId": "f2000000000000000000000000000001",
+              "spanId": "sp-fin-003",
+              "attributes": [
+                { "key": "incident.severity", "value": { "stringValue": "SEV-1" } },
+                { "key": "domain", "value": { "stringValue": "risk-fraud" } }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

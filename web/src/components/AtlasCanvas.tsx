@@ -1,0 +1,1845 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { snapToGrid } from "../domain/boardTemplates";
+import type { DiffStatus } from "../domain/diff";
+import { domainNameFromNodeId, isCollapsedDomainNodeId } from "../domain/domains";
+import { getEdgeHealthStatus } from "../domain/edgeHealth";
+import { getServiceActivityStatus } from "../domain/serviceStatus";
+import type {
+  DraftContainer,
+  DraftContainerKind,
+  DraftNode,
+  DraftOverlay,
+  Edge,
+  NodePosition,
+  Resource,
+  Service,
+} from "../domain/types";
+import {
+  computeConnectorGeometry,
+  formatEdgeBadge,
+  shouldShowEdgeBadge,
+} from "../layout/connectors";
+import type { AtlasLayoutResult, Rect } from "../layout/style2Layout";
+import {
+  centerPointInSafeArea,
+  fitBoundsInSafeArea,
+  zoomAroundPoint,
+  type SafeAreaInsets,
+  type ViewportTransform,
+} from "../layout/viewport";
+import { ATLAS_THEME_TOKENS } from "../theme/tokens";
+import { BoardToolPalette, type BoardEditorTool } from "./BoardToolPalette";
+import { DraftToolbar } from "./DraftToolbar";
+import { FitScreenIcon, MinusIcon, PlusIcon, SvgContainerGlyph, SvgResourceGlyph } from "./Icons";
+import type { Selection } from "./InspectorPanel";
+
+interface AtlasCanvasProps {
+  svgRef: React.RefObject<SVGSVGElement | null>;
+  layout: AtlasLayoutResult;
+  layoutResetKey: string;
+  theme: "light" | "dark";
+  search: string;
+  selection: Selection;
+  readOnly: boolean;
+  showDraftOverlay?: boolean;
+  draft: DraftOverlay;
+  savingBoard: boolean;
+  onAddDraftEdge: (from: string, to: string, label: string) => void;
+  onSaveBoard: () => void;
+  onClearBoard: () => void;
+  onResetBoardPositions: () => void;
+  onShareBoard: () => void;
+  onRevokeShareBoard: () => void;
+  onBackgroundClick: () => void;
+  onSelect: (sel: Selection) => void;
+  onToggleExpandGroup: (groupId: string) => void;
+  onOpenDrilldown: (service: Service) => void;
+  onMoveNode: (id: string, pos: NodePosition) => void;
+  onMoveDraftNode: (id: string, pos: NodePosition) => void;
+  onMoveDraftNote: (id: string, pos: NodePosition) => void;
+  onMoveDraftContainer?: (id: string, pos: NodePosition) => void;
+  onAddDraftNodeAt?: (name: string, kind: DraftNode["kind"], x: number, y: number, containerId?: string) => void;
+  onAddDraftContainerAt?: (name: string, kind: DraftContainerKind, x: number, y: number) => void;
+  onAddDraftNoteAt?: (text: string, x: number, y: number) => void;
+  onRenameDraftNode?: (id: string, name: string) => void;
+  onRenameDraftContainer?: (id: string, name: string) => void;
+  onRenameDraftNote?: (id: string, text: string) => void;
+  onRenameDraftEdge?: (id: string, label: string) => void;
+  onRemoveDraftNode: (id: string) => void;
+  onRemoveDraftContainer?: (id: string) => void;
+  onRemoveDraftNote: (id: string) => void;
+  onRemoveDraftEdge?: (id: string) => void;
+  onDuplicateDraftNode?: (id: string) => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  onAutoLayoutBoard?: () => void;
+  onInsertTemplate?: (templateId: string) => void;
+  errorCountByService?: Record<string, number>;
+  highlightedNodeIds?: Set<string>;
+  highlightedEdgeIds?: Set<string>;
+  diffNodeStatus?: Record<string, DiffStatus>;
+  diffEdgeStatus?: Record<string, DiffStatus>;
+  staleServiceIds?: Set<string>;
+  showEdgeFlow?: boolean;
+  onDrillIntoDomain?: (domainName: string) => void;
+  safeInsets?: SafeAreaInsets;
+  explorerOpen?: boolean;
+  boardDirty?: boolean;
+  boardInfoOpen?: boolean;
+  onOpenBoardInfo?: () => void;
+  onCommitMove?: () => void;
+  onClickServiceErrors?: (service: Service) => void;
+  centerNodeRequest?: { id: string; seq: number } | null;
+}
+
+function formatMiniTelemetry(service: Service): string | null {
+  const parts: string[] = [];
+  if (service.avgLatencyMs && service.avgLatencyMs > 0) {
+    const ms = service.avgLatencyMs < 10 ? service.avgLatencyMs.toFixed(1) : Math.round(service.avgLatencyMs);
+    parts.push(`${ms} ms`);
+  }
+  if (service.throughput) {
+    parts.push(service.throughput);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
+  svgRef,
+  layout,
+  layoutResetKey,
+  theme,
+  search,
+  selection,
+  readOnly,
+  showDraftOverlay,
+  draft,
+  savingBoard,
+  onAddDraftEdge,
+  onSaveBoard,
+  onClearBoard,
+  onResetBoardPositions,
+  onShareBoard,
+  onRevokeShareBoard,
+  onBackgroundClick,
+  onSelect,
+  onToggleExpandGroup,
+  onOpenDrilldown,
+  onMoveNode,
+  onMoveDraftNode,
+  onMoveDraftNote,
+  onMoveDraftContainer,
+  onAddDraftNodeAt,
+  onAddDraftContainerAt,
+  onAddDraftNoteAt,
+  onRenameDraftNode,
+  onRenameDraftContainer,
+  onRenameDraftNote,
+  onRenameDraftEdge,
+  onRemoveDraftNode,
+  onRemoveDraftContainer,
+  onRemoveDraftNote,
+  onRemoveDraftEdge,
+  onDuplicateDraftNode,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
+  onAutoLayoutBoard,
+  onInsertTemplate,
+  errorCountByService,
+  highlightedNodeIds,
+  highlightedEdgeIds,
+  diffNodeStatus,
+  diffEdgeStatus,
+  staleServiceIds,
+  showEdgeFlow = true,
+  onDrillIntoDomain,
+  safeInsets = { top: 76, right: 24, bottom: 76, left: 24 },
+  explorerOpen = false,
+  boardDirty = false,
+  boardInfoOpen = false,
+  onOpenBoardInfo,
+  onCommitMove,
+  onClickServiceErrors,
+  centerNodeRequest,
+}) => {
+  const [viewport, setViewport] = useState<ViewportTransform>({ x: 0, y: 0, zoom: 1 });
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [activeTool, setActiveTool] = useState<BoardEditorTool>("select");
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [containerKind, setContainerKind] = useState<DraftContainerKind>("postgres");
+  const [resourceKind, setResourceKind] = useState<Exclude<DraftNode["kind"], "service">>("table");
+  const [selectedDraft, setSelectedDraft] = useState<{
+    kind: "node" | "container" | "edge" | "note";
+    id: string;
+  } | null>(null);
+  const [inlineEdit, setInlineEdit] = useState<{
+    kind: "node" | "container" | "edge" | "note";
+    id: string;
+    value: string;
+    x: number;
+    y: number;
+    w: number;
+  } | null>(null);
+  const [connectPreview, setConnectPreview] = useState<{
+    fromId: string;
+    fromX: number;
+    fromY: number;
+    currX: number;
+    currY: number;
+    hoverTargetId: string | null;
+  } | null>(null);
+  const [guides, setGuides] = useState<{ x?: number; y?: number }>({});
+  const lowDetail = viewport.zoom < 0.45;
+
+  const dragRef = useRef<{
+    kind: "pan" | "node" | "draftNode" | "draftNote" | "draftContainer" | "connect";
+    id?: string;
+    startClientX: number;
+    startClientY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+
+  // Reset tool when switching to Read-Only mode
+  useEffect(() => {
+    if (readOnly) {
+      setActiveTool("select");
+      setSelectedDraft(null);
+      setInlineEdit(null);
+      setConnectPreview(null);
+      setGuides({});
+    }
+  }, [readOnly]);
+
+  // Keyboard shortcuts for Board Editor 2.0
+  useEffect(() => {
+    if (readOnly) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        e.preventDefault();
+        onUndo?.();
+        return;
+      }
+      if ((mod && e.key.toLowerCase() === "z" && e.shiftKey) || (mod && e.key.toLowerCase() === "y")) {
+        e.preventDefault();
+        onRedo?.();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "d" && selectedDraft?.kind === "node") {
+        e.preventDefault();
+        onDuplicateDraftNode?.(selectedDraft.id);
+        return;
+      }
+      if ((e.key === "Delete" || e.key === "Backspace") && selectedDraft) {
+        e.preventDefault();
+        if (selectedDraft.kind === "node") onRemoveDraftNode(selectedDraft.id);
+        else if (selectedDraft.kind === "container") onRemoveDraftContainer?.(selectedDraft.id);
+        else if (selectedDraft.kind === "edge") onRemoveDraftEdge?.(selectedDraft.id);
+        else if (selectedDraft.kind === "note") onRemoveDraftNote(selectedDraft.id);
+        setSelectedDraft(null);
+        return;
+      }
+      if (e.key === "Escape") {
+        setActiveTool("select");
+        setTemplatesOpen(false);
+        setSelectedDraft(null);
+        setInlineEdit(null);
+        setConnectPreview(null);
+        return;
+      }
+      if (mod) return;
+      switch (e.key.toLowerCase()) {
+        case "v":
+          setActiveTool("select");
+          break;
+        case "s":
+          setActiveTool("service");
+          break;
+        case "g":
+          setActiveTool("container");
+          break;
+        case "r":
+          setActiveTool("resource");
+          break;
+        case "c":
+          setActiveTool("connect");
+          break;
+        case "n":
+          setActiveTool("note");
+          break;
+        case "t":
+          setTemplatesOpen((v) => !v);
+          break;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    readOnly,
+    selectedDraft,
+    onUndo,
+    onRedo,
+    onDuplicateDraftNode,
+    onRemoveDraftNode,
+    onRemoveDraftContainer,
+    onRemoveDraftEdge,
+    onRemoveDraftNote,
+  ]);
+
+  // Auto-center & fit view whenever focus target or topology structure changes.
+  useEffect(() => {
+    setViewport({ x: 0, y: 0, zoom: 1 });
+  }, [layoutResetKey]);
+
+  const removedEdges = new Set(draft.removedEdges);
+  const query = search.trim().toLowerCase();
+  const matchesSearch = (text: string) => !query || text.toLowerCase().includes(query);
+
+  const tokens = ATLAS_THEME_TOKENS[theme];
+  const palette = tokens.containers;
+  const serviceFill = tokens.serviceFill;
+  const serviceStroke = tokens.serviceStroke;
+  const tileFill = tokens.tileFill;
+  const tileStroke = tokens.tileStroke;
+  const pillFill = tokens.pillFill;
+  const pillStroke = tokens.pillStroke;
+  const textColor = tokens.text;
+  const mutedColor = tokens.muted;
+  const edgeColor = tokens.edge;
+  const edgeActiveColor = tokens.accent;
+
+  // Map each resource/folded item to its parent container id, so obstacle avoidance ignores
+  // the endpoint's own enclosing container while avoiding all sibling tiles and other containers.
+  const { resourceIdSet, parentContainerByItem } = useMemo(() => {
+    const ids = new Set<string>();
+    const parents = new Map<string, string>();
+    for (const c of layout.containers) {
+      for (const item of c.items) {
+        ids.add(item.id);
+        parents.set(item.id, c.container.id);
+      }
+    }
+    return { resourceIdSet: ids, parentContainerByItem: parents };
+  }, [layout.containers]);
+
+  const getObstaclesForEdge = (fromId: string, toId: string): Rect[] => {
+    const fromParent = parentContainerByItem.get(fromId);
+    const toParent = parentContainerByItem.get(toId);
+    const obstacles: Rect[] = [];
+
+    for (const s of layout.services) {
+      if (s.service.id !== fromId && s.service.id !== toId) {
+        obstacles.push(s.rect);
+      }
+    }
+    for (const c of layout.containers) {
+      const cid = c.container.id;
+      if (cid !== fromId && cid !== toId && cid !== fromParent && cid !== toParent) {
+        obstacles.push(c.rect);
+      }
+      for (const item of c.items) {
+        if (item.id !== fromId && item.id !== toId) {
+          obstacles.push(item.rect);
+        }
+      }
+    }
+    return obstacles;
+  };
+
+  // Combine live node rects with draft node rects so draft edges can connect to both.
+  const allRects = new Map<string, Rect>(layout.nodeRects);
+  for (const dn of draft.addedNodes) {
+    allRects.set(dn.id, { x: dn.x, y: dn.y, w: 164, h: 56 });
+  }
+
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      let focalX = layout.canvasWidth / 2;
+      let focalY = layout.canvasHeight / 2;
+      const ctm = el.getScreenCTM();
+      if (ctm) {
+        const pt = el.createSVGPoint();
+        pt.x = e.clientX;
+        pt.y = e.clientY;
+        const svgPt = pt.matrixTransform(ctm.inverse());
+        focalX = svgPt.x;
+        focalY = svgPt.y;
+      }
+      setViewport((prev) => zoomAroundPoint(prev, prev.zoom * factor, focalX, focalY, 0.4, 2.2));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [svgRef, layout.canvasWidth, layout.canvasHeight]);
+
+  const clientToWorld = (clientX: number, clientY: number): { x: number; y: number } => {
+    const el = svgRef.current;
+    if (!el) return { x: 120, y: 120 };
+    const ctm = el.getScreenCTM();
+    if (!ctm) return { x: 120, y: 120 };
+    const pt = el.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const svgPt = pt.matrixTransform(ctm.inverse());
+    return {
+      x: (svgPt.x - viewport.x) / viewport.zoom,
+      y: (svgPt.y - viewport.y) / viewport.zoom,
+    };
+  };
+
+  const findSnapWithGuides = (
+    movingId: string,
+    rawX: number,
+    rawY: number
+  ): { x: number; y: number; guideX?: number; guideY?: number } => {
+    let x = snapToGrid(rawX, 16);
+    let y = snapToGrid(rawY, 16);
+    let guideX: number | undefined;
+    let guideY: number | undefined;
+    const threshold = 7;
+
+    for (const [id, r] of allRects.entries()) {
+      if (id === movingId) continue;
+      if (guideX === undefined && Math.abs(rawX - r.x) <= threshold) {
+        x = r.x;
+        guideX = r.x;
+      }
+      if (guideY === undefined && Math.abs(rawY - r.y) <= threshold) {
+        y = r.y;
+        guideY = r.y;
+      }
+    }
+    return { x, y, guideX, guideY };
+  };
+
+  const placeItemAtWorld = (worldX: number, worldY: number, toolOverride?: BoardEditorTool) => {
+    const tool = toolOverride ?? activeTool;
+    const sx = snapToGrid(worldX - 82, 16);
+    const sy = snapToGrid(worldY - 28, 16);
+    if (tool === "service") {
+      onAddDraftNodeAt?.("New Service", "service", sx, sy);
+      setActiveTool("select");
+    } else if (tool === "resource") {
+      const containerHit = (draft.addedContainers ?? []).find(
+        (c) => worldX >= c.x && worldX <= c.x + c.w && worldY >= c.y && worldY <= c.y + c.h
+      );
+      const label = resourceKind === "topic" ? "new.topic" : resourceKind === "cache" ? "cache:key" : "new_table";
+      onAddDraftNodeAt?.(label, resourceKind, sx, sy, containerHit?.id);
+      setActiveTool("select");
+    } else if (tool === "container") {
+      const names: Record<DraftContainerKind, string> = {
+        postgres: "PostgreSQL",
+        kafka: "Kafka",
+        redis: "Redis",
+        rabbitmq: "RabbitMQ",
+        mysql: "MySQL",
+        mongodb: "MongoDB",
+        http: "HTTP Gateway",
+        other: "Group",
+        domain: "Domain",
+      };
+      onAddDraftContainerAt?.(names[containerKind], containerKind, snapToGrid(worldX - 112, 16), snapToGrid(worldY - 56, 16));
+      setActiveTool("select");
+    } else if (tool === "note") {
+      onAddDraftNoteAt?.("Architectural note...", sx, sy);
+      setActiveTool("select");
+    }
+  };
+
+  const handlePointerDownBg = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (!readOnly && activeTool !== "select" && activeTool !== "connect") {
+      const world = clientToWorld(e.clientX, e.clientY);
+      placeItemAtWorld(world.x, world.y);
+      return;
+    }
+    dragRef.current = {
+      kind: "pan",
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      originX: viewport.x,
+      originY: viewport.y,
+      moved: false,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleDoubleClickBg = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (readOnly || e.target !== e.currentTarget) return;
+    const world = clientToWorld(e.clientX, e.clientY);
+    placeItemAtWorld(world.x, world.y, "service");
+  };
+
+  const startDrag = (
+    e: React.PointerEvent,
+    kind: "node" | "draftNode" | "draftNote" | "draftContainer",
+    id: string,
+    originX: number,
+    originY: number
+  ) => {
+    if (readOnly) return;
+    e.stopPropagation();
+    if (activeTool === "connect" && (kind === "node" || kind === "draftNode")) {
+      startConnect(e, id, originX + 82, originY + 28);
+      return;
+    }
+    dragRef.current = {
+      kind,
+      id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      originX,
+      originY,
+      moved: false,
+    };
+    svgRef.current?.setPointerCapture(e.pointerId);
+  };
+
+  const startConnect = (e: React.PointerEvent, fromId: string, fromX: number, fromY: number) => {
+    if (readOnly) return;
+    e.stopPropagation();
+    dragRef.current = {
+      kind: "connect",
+      id: fromId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      originX: fromX,
+      originY: fromY,
+      moved: true,
+    };
+    setConnectPreview({ fromId, fromX, fromY, currX: fromX, currY: fromY, hoverTargetId: null });
+    svgRef.current?.setPointerCapture(e.pointerId);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const rawDx = e.clientX - d.startClientX;
+    const rawDy = e.clientY - d.startClientY;
+    if (Math.abs(rawDx) > 3 || Math.abs(rawDy) > 3) {
+      d.moved = true;
+    }
+
+    if (d.kind === "connect" && d.id) {
+      const world = clientToWorld(e.clientX, e.clientY);
+      let hoverTargetId: string | null = null;
+      for (const [id, r] of allRects.entries()) {
+        if (id === d.id) continue;
+        if (world.x >= r.x - 8 && world.x <= r.x + r.w + 8 && world.y >= r.y - 8 && world.y <= r.y + r.h + 8) {
+          hoverTargetId = id;
+          break;
+        }
+      }
+      setConnectPreview({
+        fromId: d.id,
+        fromX: d.originX,
+        fromY: d.originY,
+        currX: world.x,
+        currY: world.y,
+        hoverTargetId,
+      });
+      return;
+    }
+
+    const ctm = svgRef.current?.getScreenCTM();
+    const svgScaleX = ctm && ctm.a ? ctm.a : 1;
+    const svgScaleY = ctm && ctm.d ? ctm.d : 1;
+    const svgDx = rawDx / svgScaleX;
+    const svgDy = rawDy / svgScaleY;
+    const dx = svgDx / viewport.zoom;
+    const dy = svgDy / viewport.zoom;
+
+    if (d.kind === "pan") {
+      setViewport((prev) => ({ ...prev, x: d.originX + svgDx, y: d.originY + svgDy }));
+    } else if (d.kind === "node" && d.id) {
+      const snapped = findSnapWithGuides(d.id, d.originX + dx, d.originY + dy);
+      setGuides({ x: snapped.guideX, y: snapped.guideY });
+      onMoveNode(d.id, { x: snapped.x, y: snapped.y });
+    } else if (d.kind === "draftNode" && d.id) {
+      const snapped = findSnapWithGuides(d.id, d.originX + dx, d.originY + dy);
+      setGuides({ x: snapped.guideX, y: snapped.guideY });
+      onMoveDraftNode(d.id, { x: snapped.x, y: snapped.y });
+    } else if (d.kind === "draftContainer" && d.id) {
+      const x = snapToGrid(d.originX + dx, 16);
+      const y = snapToGrid(d.originY + dy, 16);
+      onMoveDraftContainer?.(d.id, { x, y });
+    } else if (d.kind === "draftNote" && d.id) {
+      onMoveDraftNote(d.id, { x: snapToGrid(d.originX + dx, 16), y: snapToGrid(d.originY + dy, 16) });
+    }
+  };
+
+  const handlePointerUp = () => {
+    const d = dragRef.current;
+    if (d && d.kind === "connect" && connectPreview?.hoverTargetId) {
+      onAddDraftEdge(connectPreview.fromId, connectPreview.hoverTargetId, "");
+      if (activeTool === "connect") setActiveTool("select");
+    } else if (d && d.kind === "pan" && !d.moved) {
+      setSelectedDraft(null);
+      setInlineEdit(null);
+      onBackgroundClick();
+    } else if (
+      d &&
+      d.moved &&
+      (d.kind === "node" || d.kind === "draftNode" || d.kind === "draftContainer" || d.kind === "draftNote")
+    ) {
+      onCommitMove?.();
+    }
+    setConnectPreview(null);
+    setGuides({});
+    dragRef.current = null;
+  };
+
+  const renderDraftLayer = showDraftOverlay ?? !readOnly;
+  const isSelected = (id: string) => {
+    if (!selection) return false;
+    if (selection.type === "service") return selection.service.id === id;
+    if (selection.type === "resource") return selection.resource.id === id;
+    if (selection.type === "edge") return selection.edge.id === id;
+    return false;
+  };
+
+  const handleEdgeClick = (edge: Edge) => {
+    onSelect({ type: "edge", edge });
+  };
+
+  const computeSafeFit = () => {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const r of allRects.values()) {
+      if (r.x < minX) minX = r.x;
+      if (r.y < minY) minY = r.y;
+      if (r.x + r.w > maxX) maxX = r.x + r.w;
+      if (r.y + r.h > maxY) maxY = r.y + r.h;
+    }
+    if (!Number.isFinite(minX)) {
+      return { x: 0, y: 0, zoom: 1 };
+    }
+    const svgBox = svgRef.current?.getBoundingClientRect();
+    const screenW = svgBox?.width || window.innerWidth;
+    const screenH = svgBox?.height || window.innerHeight;
+    return fitBoundsInSafeArea(
+      { minX, minY, maxX, maxY },
+      layout.canvasWidth,
+      layout.canvasHeight,
+      screenW,
+      screenH,
+      safeInsets
+    );
+  };
+
+  const handleFitView = () => {
+    setViewport(computeSafeFit());
+  };
+
+  const handleResetZoom100 = () => {
+    setViewport((prev) =>
+      zoomAroundPoint(prev, 1, layout.canvasWidth / 2, layout.canvasHeight / 2, 0.4, 2.2)
+    );
+  };
+
+  useEffect(() => {
+    if (!centerNodeRequest) return;
+    const r = allRects.get(centerNodeRequest.id);
+    if (!r) return;
+    const svgBox = svgRef.current?.getBoundingClientRect();
+    const screenW = svgBox?.width || window.innerWidth;
+    const screenH = svgBox?.height || window.innerHeight;
+    setViewport((prev) =>
+      centerPointInSafeArea(
+        r.x + r.w / 2,
+        r.y + r.h / 2,
+        Math.max(prev.zoom, 0.95),
+        layout.canvasWidth,
+        layout.canvasHeight,
+        screenW,
+        screenH,
+        safeInsets
+      )
+    );
+  }, [centerNodeRequest]);
+
+  const handleStepZoom = (delta: number) => {
+    setViewport((prev) =>
+      zoomAroundPoint(prev, prev.zoom + delta, layout.canvasWidth / 2, layout.canvasHeight / 2, 0.4, 2.2)
+    );
+  };
+
+  return (
+    <div className="canvas-wrap">
+      {/* Clean floating bottom-center dock: navigation + contextual board lifecycle controls */}
+      <div className="dock-wrap">
+        <div className="canvas-dock">
+          <div className="dock-zoom-group">
+            <button
+              className="btn-icon-mini"
+              onClick={() => handleStepZoom(-0.15)}
+              title="Zoom out"
+              style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+            >
+              <MinusIcon size={13} />
+            </button>
+            <button
+              className="dock-zoom-label"
+              onClick={handleResetZoom100}
+              title="Reset zoom to 100%"
+            >
+              {Math.round(viewport.zoom * 100)}%
+            </button>
+            <button
+              className="btn-icon-mini"
+              onClick={() => handleStepZoom(0.15)}
+              title="Zoom in"
+              style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+            >
+              <PlusIcon size={13} />
+            </button>
+          </div>
+
+          <button
+            className="btn-icon-mini"
+            onClick={handleFitView}
+            title="Fit architecture inside unobstructed canvas"
+            style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+          >
+            <FitScreenIcon size={14} />
+          </button>
+
+          {!readOnly && (
+            <>
+              <div className="island-divider" />
+              <DraftToolbar
+                draft={draft}
+                isDirty={boardDirty}
+                onSaveDraft={onSaveBoard}
+                onClearDraft={onClearBoard}
+                onResetPositions={onResetBoardPositions}
+                onShareDraft={onShareBoard}
+                onRevokeShare={onRevokeShareBoard}
+                onOpenBoardInfo={onOpenBoardInfo}
+                boardInfoOpen={boardInfoOpen}
+                saving={savingBoard}
+              />
+            </>
+          )}
+        </div>
+      </div>
+
+      {!readOnly && (
+        <BoardToolPalette
+          activeTool={activeTool}
+          onSelectTool={setActiveTool}
+          containerKind={containerKind}
+          onContainerKindChange={setContainerKind}
+          resourceKind={resourceKind}
+          onResourceKindChange={setResourceKind}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          onUndo={() => onUndo?.()}
+          onRedo={() => onRedo?.()}
+          onAutoLayout={() => onAutoLayoutBoard?.()}
+          onInsertTemplate={(tplId) => onInsertTemplate?.(tplId)}
+          templatesOpen={templatesOpen}
+          onToggleTemplates={() => setTemplatesOpen((v) => !v)}
+          shifted={explorerOpen}
+        />
+      )}
+
+      <svg
+        ref={svgRef}
+        className="atlas-svg"
+        style={{
+          cursor:
+            !readOnly && activeTool !== "select"
+              ? "crosshair"
+              : connectPreview
+                ? "crosshair"
+                : undefined,
+        }}
+        viewBox={`0 0 ${layout.canvasWidth} ${layout.canvasHeight}`}
+        preserveAspectRatio="xMidYMid meet"
+        onPointerDown={handlePointerDownBg}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onDoubleClick={handleDoubleClickBg}
+      >
+        <defs>
+          <pattern id="atlas-dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+            <circle
+              cx="1"
+              cy="1"
+              r="1"
+              fill={theme === "light" ? "rgba(100, 116, 139, 0.24)" : "rgba(148, 163, 184, 0.14)"}
+            />
+          </pattern>
+          <filter id="card-shadow" x="-12%" y="-12%" width="130%" height="140%">
+            <feDropShadow
+              dx="0"
+              dy="3"
+              stdDeviation="5"
+              floodColor={tokens.shadowColor}
+              floodOpacity={String(tokens.shadowOpacity)}
+            />
+          </filter>
+
+          <marker id="arrow-end" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={edgeColor} />
+          </marker>
+          <marker id="arrow-start" viewBox="0 0 10 10" refX="1.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 9 1.5 L 0 5 L 9 8.5 z" fill={edgeColor} />
+          </marker>
+          <marker id="arrow-active-end" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={edgeActiveColor} />
+          </marker>
+          <marker id="arrow-active-start" viewBox="0 0 10 10" refX="1.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 9 1.5 L 0 5 L 9 8.5 z" fill={edgeActiveColor} />
+          </marker>
+          <marker id="arrow-removed" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#ef4444" />
+          </marker>
+          <marker id="arrow-added" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#10b981" />
+          </marker>
+          <marker id="arrow-healthy-end" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={tokens.edgeHealth.healthy} />
+          </marker>
+          <marker id="arrow-healthy-start" viewBox="0 0 10 10" refX="1.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 9 1.5 L 0 5 L 9 8.5 z" fill={tokens.edgeHealth.healthy} />
+          </marker>
+          <marker id="arrow-degraded-end" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={tokens.edgeHealth.degraded} />
+          </marker>
+          <marker id="arrow-degraded-start" viewBox="0 0 10 10" refX="1.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 9 1.5 L 0 5 L 9 8.5 z" fill={tokens.edgeHealth.degraded} />
+          </marker>
+          <marker id="arrow-critical-end" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={tokens.edgeHealth.critical} />
+          </marker>
+          <marker id="arrow-critical-start" viewBox="0 0 10 10" refX="1.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 9 1.5 L 0 5 L 9 8.5 z" fill={tokens.edgeHealth.critical} />
+          </marker>
+        </defs>
+
+        <g data-atlas-viewport transform={`translate(${viewport.x}, ${viewport.y}) scale(${viewport.zoom})`}>
+          <rect
+            x={-4000}
+            y={-4000}
+            width={12000}
+            height={12000}
+            fill="url(#atlas-dot-grid)"
+            pointerEvents="none"
+          />
+          {/* 1. Infrastructure Container Zones */}
+          {layout.containers.map(({ container, rect, items }) => {
+            const cStyle = palette[container.kind] ?? palette.other;
+            const dimmed = query.length > 0 && !matchesSearch(container.name) && !items.some((i) => matchesSearch(i.label));
+            const hasFolded = items.some((i) => i.kind === "folded");
+            const showCount = container.resources.length >= 4 || hasFolded;
+
+            return (
+              <g key={container.id} opacity={dimmed ? 0.25 : 1}>
+                <rect
+                  x={rect.x}
+                  y={rect.y}
+                  width={rect.w}
+                  height={rect.h}
+                  rx={tokens.radii.container}
+                  fill={cStyle.fill}
+                  stroke={cStyle.stroke}
+                  strokeWidth={1.4}
+                  style={{ cursor: readOnly ? "default" : "grab" }}
+                  onPointerDown={(e) => startDrag(e, "node", container.id, rect.x, rect.y)}
+                />
+                {/* Container icon + title (+ count only when dense/folded) */}
+                <SvgContainerGlyph kind={container.kind} x={rect.x + 16} y={rect.y + 15.5} color={cStyle.accent} />
+                <text
+                  x={rect.x + 39}
+                  y={rect.y + 27.5}
+                  fontSize="13.5"
+                  fontWeight="600"
+                  fill={cStyle.title}
+                  pointerEvents="none"
+                >
+                  {(() => {
+                    const maxContChars = Math.max(10, Math.floor((rect.w - (showCount ? 130 : 54)) / 7.6));
+                    return container.name.length > maxContChars
+                      ? `${container.name.slice(0, maxContChars - 1)}…`
+                      : container.name;
+                  })()}
+                </text>
+                {showCount && (
+                  <text
+                    x={rect.x + rect.w - 18}
+                    y={rect.y + 27.5}
+                    textAnchor="end"
+                    fontSize="11"
+                    fontWeight="500"
+                    fill={mutedColor}
+                    pointerEvents="none"
+                  >
+                    {container.resources.length} resources
+                  </text>
+                )}
+              </g>
+            );
+          })}
+
+          {/* 2. Live Topology Edges + adaptive operation pills */}
+          {layout.edges.map(({ edge, fromId, toId, fromRect, toRect }) => {
+            const fromIsResource = resourceIdSet.has(fromId);
+            const obstacles = getObstaclesForEdge(fromId, toId);
+            const geom = computeConnectorGeometry(fromRect, toRect, fromIsResource, obstacles);
+            const diffStatus = diffEdgeStatus?.[edge.id];
+            const isDiffAdded = diffStatus === "added";
+            const isDiffRemoved = diffStatus === "removed";
+            const isDiffUnchanged = Boolean(diffEdgeStatus) && diffStatus === "unchanged";
+            const removed = (!readOnly && removedEdges.has(edge.id)) || isDiffRemoved;
+            const selected = isSelected(edge.id);
+            const isHovered = hoveredNodeId !== null && (fromId === hoveredNodeId || toId === hoveredNodeId);
+            const isFindingHighlighted = highlightedEdgeIds?.has(edge.id) ?? false;
+            const highlighted = selected || isHovered;
+            const dimmed = (hoveredNodeId !== null && !isHovered && !selected) || (isDiffUnchanged && !highlighted);
+
+            const findingColor = theme === "light" ? "#d97706" : "#fbbf24";
+            const edgeHealth = getEdgeHealthStatus(edge);
+            const liveFlowActive =
+              readOnly &&
+              showEdgeFlow &&
+              edgeHealth.isLive &&
+              !removed &&
+              !isDiffAdded &&
+              !isFindingHighlighted;
+            const liveStatusColor =
+              edgeHealth.status === "critical"
+                ? tokens.edgeHealth.critical
+                : edgeHealth.status === "degraded"
+                  ? tokens.edgeHealth.degraded
+                  : tokens.edgeHealth.healthy;
+
+            const stroke = removed
+              ? "#ef4444"
+              : isDiffAdded
+                ? "#10b981"
+                : isFindingHighlighted
+                  ? findingColor
+                  : liveFlowActive
+                    ? highlighted && edgeHealth.status === "healthy"
+                      ? edgeActiveColor
+                      : liveStatusColor
+                    : highlighted
+                      ? edgeActiveColor
+                      : edgeColor;
+            const markerEnd = removed
+              ? "url(#arrow-removed)"
+              : isDiffAdded
+                ? "url(#arrow-added)"
+                : liveFlowActive
+                  ? highlighted && edgeHealth.status === "healthy"
+                    ? "url(#arrow-active-end)"
+                    : `url(#arrow-${edgeHealth.status}-end)`
+                  : highlighted
+                    ? "url(#arrow-active-end)"
+                    : "url(#arrow-end)";
+            const markerStart =
+              edge.direction === "both" && !removed
+                ? liveFlowActive
+                  ? highlighted && edgeHealth.status === "healthy"
+                    ? "url(#arrow-active-start)"
+                    : `url(#arrow-${edgeHealth.status}-start)`
+                  : highlighted
+                    ? "url(#arrow-active-start)"
+                    : "url(#arrow-start)"
+                : undefined;
+
+            const flowClassName =
+              liveFlowActive && !lowDetail ? `edge-flow-${edgeHealth.status}` : undefined;
+            const edgeStrokeWidth = highlighted || isFindingHighlighted
+              ? 2.4
+              : liveFlowActive && edgeHealth.status === "critical"
+                ? 2.1
+                : liveFlowActive
+                  ? 1.75
+                  : 1.6;
+            const edgeDashArray = removed
+              ? "6 4"
+              : isFindingHighlighted
+                ? "7 4"
+                : liveFlowActive
+                  ? "6 5"
+                  : undefined;
+
+            const badge = formatEdgeBadge(edge);
+            const showBadge =
+              !lowDetail &&
+              badge !== null &&
+              shouldShowEdgeBadge(layout.edges.length, highlighted, dimmed);
+            const badgeW = badge ? Math.max(40, badge.length * 6.5 + 14) : 0;
+
+            return (
+              <g
+                key={edge.id}
+                style={{ cursor: "pointer" }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleEdgeClick(edge);
+                }}
+              >
+                <title>{edgeHealth.reason}</title>
+                <path d={geom.d} fill="none" stroke="transparent" strokeWidth={14} />
+                <path
+                  d={geom.d}
+                  className={flowClassName}
+                  fill="none"
+                  stroke={stroke}
+                  strokeWidth={edgeStrokeWidth}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeDasharray={edgeDashArray}
+                  opacity={removed ? 0.75 : dimmed ? 0.25 : 0.92}
+                  markerEnd={markerEnd}
+                  markerStart={markerStart}
+                />
+                {showBadge && badge && (
+                  <g pointerEvents="none" opacity={removed ? 0.6 : 0.96}>
+                    <rect
+                      x={geom.labelX - badgeW / 2}
+                      y={geom.labelY - 10}
+                      width={badgeW}
+                      height={19}
+                      rx={9.5}
+                      fill={pillFill}
+                      stroke={highlighted ? edgeActiveColor : pillStroke}
+                      strokeWidth={1}
+                    />
+                    <text
+                      x={geom.labelX}
+                      y={geom.labelY + 3}
+                      textAnchor="middle"
+                      fontSize="10"
+                      fontWeight="600"
+                      fontFamily="var(--font-mono)"
+                      style={{ fontVariantNumeric: "tabular-nums" }}
+                      fill={highlighted ? edgeActiveColor : mutedColor}
+                    >
+                      {badge}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
+          {/* 3. Resource Tiles inside Infrastructure Containers */}
+          {layout.containers.map(({ container, items }) => {
+            const cStyle = palette[container.kind] ?? palette.other;
+            return (
+              <g key={`${container.id}-items`}>
+                {items.map((item) => {
+                  const selected = isSelected(item.id);
+                  const isTopic = item.resource?.kind === "topic";
+                  const rx = item.kind === "folded" ? 20 : isTopic ? tokens.radii.topic : tokens.radii.resource;
+                  const itemDimmed = query.length > 0 && !matchesSearch(item.label) && !matchesSearch(container.name);
+                  const isHovered = hoveredNodeId === item.id;
+                  const isFindingHit = highlightedNodeIds?.has(item.id) ?? false;
+                  const findingColor = theme === "light" ? "#d97706" : "#fbbf24";
+                  const itemDiff = diffNodeStatus?.[item.id];
+                  const isDiffAdded = itemDiff === "added";
+                  const isDiffRemoved = itemDiff === "removed";
+                  const isDiffMuted = Boolean(diffNodeStatus) && itemDiff === "unchanged";
+                  const resStroke = selected || isHovered
+                    ? edgeActiveColor
+                    : isDiffAdded
+                      ? "#10b981"
+                      : isDiffRemoved
+                        ? "#ef4444"
+                        : isFindingHit
+                          ? findingColor
+                          : tileStroke;
+                  return (
+                    <g
+                      key={item.id}
+                      opacity={itemDimmed ? 0.3 : isDiffMuted && !isHovered && !selected ? 0.48 : 1}
+                      style={{ cursor: "pointer" }}
+                      filter="url(#card-shadow)"
+                      onMouseEnter={() => setHoveredNodeId(item.id)}
+                      onMouseLeave={() => setHoveredNodeId(null)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (item.kind === "folded" && item.foldedGroup) {
+                          onToggleExpandGroup(item.foldedGroup.id);
+                        } else if (item.resource) {
+                          onSelect({
+                            type: "resource",
+                            resource: item.resource as Resource,
+                            containerName: container.name,
+                          });
+                        }
+                      }}
+                    >
+                      <rect
+                        x={item.rect.x}
+                        y={item.rect.y}
+                        width={item.rect.w}
+                        height={item.rect.h}
+                        rx={rx}
+                        fill={tileFill}
+                        stroke={resStroke}
+                        strokeWidth={selected || isDiffAdded || isDiffRemoved ? 2.2 : isHovered || isFindingHit ? 2 : 1.2}
+                        strokeDasharray={item.kind === "folded" || isDiffRemoved ? "5 3" : isFindingHit ? "6 3" : undefined}
+                      />
+                      {(isDiffAdded || isDiffRemoved) && (
+                        <g pointerEvents="none">
+                          <circle
+                            cx={item.rect.x + item.rect.w - 11}
+                            cy={item.rect.y + 11}
+                            r={7.5}
+                            fill={isDiffAdded ? "#10b981" : "#ef4444"}
+                          />
+                          <text
+                            x={item.rect.x + item.rect.w - 11}
+                            y={item.rect.y + 14.5}
+                            textAnchor="middle"
+                            fontSize="11"
+                            fontWeight="700"
+                            fill="#ffffff"
+                          >
+                            {isDiffAdded ? "+" : "−"}
+                          </text>
+                        </g>
+                      )}
+                      <title>{item.label}</title>
+                      <SvgResourceGlyph
+                        kind={item.resource?.kind}
+                        x={item.rect.x + 12}
+                        y={item.rect.y + item.rect.h / 2 - 7}
+                        color={cStyle.accent}
+                      />
+                      <text
+                        x={item.rect.x + 31}
+                        y={item.rect.y + item.rect.h / 2 + 4.5}
+                        fontSize="12.5"
+                        fontWeight="500"
+                        fill={textColor}
+                        pointerEvents="none"
+                      >
+                        {(() => {
+                          const maxResChars = Math.max(
+                            10,
+                            Math.floor((item.rect.w - (isDiffAdded || isDiffRemoved ? 56 : 43)) / 7.2)
+                          );
+                          return item.label.length > maxResChars
+                            ? `${item.label.slice(0, maxResChars - 1)}…`
+                            : item.label;
+                        })()}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          })}
+
+          {/* 4. Custom Services */}
+          {layout.services.map(({ service, rect }) => {
+            const selected = isSelected(service.id);
+            const isHovered = hoveredNodeId === service.id;
+            const dimmed = query.length > 0 && !matchesSearch(service.name);
+            const activity = getServiceActivityStatus(service);
+            const statusColor = activity.isActive ? tokens.activeStatus : tokens.staleStatus;
+            const isFindingHit = highlightedNodeIds?.has(service.id) ?? false;
+            const findingColor = theme === "light" ? "#d97706" : "#fbbf24";
+            const telemetryLine = formatMiniTelemetry(service);
+            const svcDiff = diffNodeStatus?.[service.id];
+            const isDiffAdded = svcDiff === "added";
+            const isDiffRemoved = svcDiff === "removed";
+            const isDiffMuted = Boolean(diffNodeStatus) && svcDiff === "unchanged";
+            const isStaleGhost = staleServiceIds?.has(service.id) ?? false;
+            const isDomainGroup = isCollapsedDomainNodeId(service.id);
+            const svcStroke = selected || isHovered
+              ? edgeActiveColor
+              : isDiffAdded
+                ? "#10b981"
+                : isDiffRemoved
+                  ? "#ef4444"
+                  : isFindingHit
+                    ? findingColor
+                    : serviceStroke;
+
+            return (
+              <g
+                key={service.id}
+                opacity={
+                  dimmed
+                    ? 0.25
+                    : isStaleGhost && !isHovered && !selected
+                      ? 0.42
+                      : isDiffMuted && !isHovered && !selected
+                        ? 0.48
+                        : 1
+                }
+                style={{ cursor: readOnly ? "pointer" : "grab" }}
+                filter="url(#card-shadow)"
+                onMouseEnter={() => setHoveredNodeId(service.id)}
+                onMouseLeave={() => setHoveredNodeId(null)}
+                onPointerDown={(e) => startDrag(e, "node", service.id, rect.x, rect.y)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelect({ type: "service", service });
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  if (isDomainGroup && onDrillIntoDomain) {
+                    onDrillIntoDomain(domainNameFromNodeId(service.id));
+                    return;
+                  }
+                  if (service.hasSnapshot) {
+                    onOpenDrilldown(service);
+                  }
+                }}
+              >
+                <title>
+                  {isDomainGroup
+                    ? `${service.name} — Double-click to drill into domain`
+                    : service.hasSnapshot
+                      ? `${service.name} — Double-click to open internal architecture`
+                      : service.name}
+                </title>
+                <rect
+                  x={rect.x}
+                  y={rect.y}
+                  width={rect.w}
+                  height={rect.h}
+                  rx={tokens.radii.service}
+                  fill={serviceFill}
+                  stroke={svcStroke}
+                  strokeWidth={selected || isDiffAdded || isDiffRemoved ? 2.2 : isHovered || isFindingHit ? 2 : 1.2}
+                  strokeDasharray={
+                    isDiffRemoved || isFindingHit ? "6 3" : isStaleGhost || isDomainGroup ? "4 3" : undefined
+                  }
+                />
+                {(isDiffAdded || isDiffRemoved) && (
+                  <g pointerEvents="none">
+                    <circle
+                      cx={rect.x + 4}
+                      cy={rect.y + 4}
+                      r={8}
+                      fill={isDiffAdded ? "#10b981" : "#ef4444"}
+                    />
+                    <text
+                      x={rect.x + 4}
+                      y={rect.y + 8}
+                      textAnchor="middle"
+                      fontSize="12"
+                      fontWeight="700"
+                      fill="#ffffff"
+                    >
+                      {isDiffAdded ? "+" : "−"}
+                    </text>
+                  </g>
+                )}
+                {(() => {
+                  const errCount = errorCountByService?.[service.id] ?? 0;
+                  const hasErr = errCount > 0;
+                  const errText = errCount > 99 ? "99+ err" : `${errCount} err`;
+                  const errW = hasErr ? Math.max(38, Math.round(errText.length * 5.8 + 10)) : 0;
+                  const hasSnap = Boolean(service.hasSnapshot && !isDomainGroup);
+                  const snapW = hasSnap ? 24 : 0;
+                  const rightReserve = 14 + (hasErr ? errW + 6 : 0) + (hasSnap ? snapW + 6 : 0);
+                  const maxNameChars = Math.max(8, Math.floor((rect.w - 16 - rightReserve) / 8.2));
+                  const displayName =
+                    service.name.length > maxNameChars
+                      ? `${service.name.slice(0, maxNameChars - 1)}…`
+                      : service.name;
+
+                  const rawSubtitle = isDomainGroup
+                    ? "Double-click to open domain"
+                    : [service.domain, service.language, service.snapshotVersion].filter(Boolean).join(" · ") || "service";
+                  const maxSubChars = Math.max(12, Math.floor((rect.w - 30) / 6.2));
+                  const displaySub =
+                    rawSubtitle.length > maxSubChars
+                      ? `${rawSubtitle.slice(0, maxSubChars - 1)}…`
+                      : rawSubtitle;
+
+                  const statusLabel = isStaleGhost ? "Stale" : activity.label;
+                  const statusW = statusLabel.length * 6.0 + 2;
+                  const dotCx = rect.x + rect.w - 14 - statusW - 6;
+                  const maxTelChars = Math.max(8, Math.floor((dotCx - 10 - (rect.x + 16)) / 6.3));
+                  const displayTel =
+                    telemetryLine && telemetryLine.length > maxTelChars
+                      ? `${telemetryLine.slice(0, maxTelChars - 1)}…`
+                      : telemetryLine;
+
+                  return (
+                    <>
+                      <text
+                        x={rect.x + 16}
+                        y={rect.y + 28}
+                        fontSize="14.5"
+                        fontWeight="600"
+                        fill={textColor}
+                        pointerEvents="none"
+                      >
+                        {displayName}
+                      </text>
+                      {!lowDetail && (
+                        <g pointerEvents="none">
+                          {hasSnap && (
+                            <g
+                              pointerEvents="auto"
+                              opacity={isHovered || selected ? 1 : 0.5}
+                              style={{ cursor: "pointer", transition: "opacity 0.14s ease" }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenDrilldown(service);
+                              }}
+                            >
+                              <title>Open Internal Code Architecture (Iris facts.json)</title>
+                              <rect
+                                x={rect.x + rect.w - 12 - (hasErr ? errW + 5 : 0) - snapW}
+                                y={rect.y + 13}
+                                width={snapW}
+                                height={16}
+                                rx={4}
+                                fill="transparent"
+                                stroke={isHovered || selected ? tokens.accent : tileStroke}
+                                strokeWidth={0.9}
+                              />
+                              <text
+                                x={rect.x + rect.w - 12 - (hasErr ? errW + 5 : 0) - snapW / 2}
+                                y={rect.y + 21}
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fontSize="8.5"
+                                fontWeight="600"
+                                fontFamily="var(--font-mono)"
+                                fill={isHovered || selected ? tokens.accent : mutedColor}
+                              >
+                                {"</>"}
+                              </text>
+                            </g>
+                          )}
+                          {hasErr && (
+                            <g
+                              pointerEvents="auto"
+                              style={{ cursor: "pointer" }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (onClickServiceErrors) {
+                                  onClickServiceErrors(service);
+                                } else {
+                                  onSelect({ type: "service", service });
+                                }
+                              }}
+                            >
+                              <title>View recent errors in Observability Hub</title>
+                              <rect
+                                x={rect.x + rect.w - 12 - errW}
+                                y={rect.y + 13}
+                                width={errW}
+                                height={16}
+                                rx={4}
+                                fill={theme === "light" ? "rgba(239, 68, 68, 0.12)" : "rgba(239, 68, 68, 0.18)"}
+                                stroke="rgba(239, 68, 68, 0.42)"
+                                strokeWidth={0.9}
+                              />
+                              <text
+                                x={rect.x + rect.w - 12 - errW / 2}
+                                y={rect.y + 21}
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fontSize="9.5"
+                                fontWeight="700"
+                                fill={theme === "light" ? "#dc2626" : "#f87171"}
+                              >
+                                {errText}
+                              </text>
+                            </g>
+                          )}
+                          <text x={rect.x + 16} y={rect.y + 49} fontSize="11.5" fontWeight="500" fill={mutedColor}>
+                            {displaySub}
+                          </text>
+                          {displayTel && (
+                            <text
+                              x={rect.x + 16}
+                              y={rect.y + 70}
+                              fontSize="10.5"
+                              fontWeight="500"
+                              fontFamily="var(--font-mono)"
+                              style={{ fontVariantNumeric: "tabular-nums" }}
+                              fill={mutedColor}
+                              opacity={0.9}
+                            >
+                              {displayTel}
+                            </text>
+                          )}
+                          {/* Active / Stale status indicator with dynamic 5px dot-to-text gap */}
+                          <circle
+                            cx={dotCx}
+                            cy={rect.y + 66.5}
+                            r={3}
+                            fill={isStaleGhost ? tokens.staleStatus : statusColor}
+                          />
+                          <text
+                            x={rect.x + rect.w - 14}
+                            y={rect.y + 70}
+                            textAnchor="end"
+                            fontSize="11"
+                            fontWeight="600"
+                            fill={isStaleGhost ? tokens.staleStatus : statusColor}
+                          >
+                            {statusLabel}
+                          </text>
+                        </g>
+                      )}
+                    </>
+                  );
+                })()}
+                {/* 4 Drag-to-Connect ports on hover in Board Edit mode */}
+                {!readOnly && (isHovered || connectPreview?.hoverTargetId === service.id || activeTool === "connect") && (
+                  <g>
+                    {[
+                      { px: rect.x + rect.w / 2, py: rect.y },
+                      { px: rect.x + rect.w / 2, py: rect.y + rect.h },
+                      { px: rect.x, py: rect.y + rect.h / 2 },
+                      { px: rect.x + rect.w, py: rect.y + rect.h / 2 },
+                    ].map((p, idx) => (
+                      <circle
+                        key={idx}
+                        cx={p.px}
+                        cy={p.py}
+                        r={5}
+                        fill={connectPreview?.hoverTargetId === service.id ? "#10b981" : tokens.accent}
+                        stroke={serviceFill}
+                        strokeWidth={2}
+                        style={{ cursor: "crosshair" }}
+                        onPointerDown={(e) => startConnect(e, service.id, p.px, p.py)}
+                      />
+                    ))}
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
+          {/* 4.5. Board Added Containers (PostgreSQL / Kafka / Redis / RabbitMQ / Domain) */}
+          {renderDraftLayer &&
+            (draft.addedContainers ?? []).map((dc: DraftContainer) => {
+              const isContSelected = selectedDraft?.kind === "container" && selectedDraft.id === dc.id;
+              const style =
+                dc.kind === "domain"
+                  ? { fill: theme === "light" ? "rgba(37,99,235,0.05)" : "rgba(59,130,246,0.08)", stroke: tokens.accent, title: tokens.accent }
+                  : palette[dc.kind] ?? palette.postgres;
+              return (
+                <g
+                  key={dc.id}
+                  style={{ cursor: readOnly ? "default" : "grab" }}
+                  onPointerDown={readOnly ? undefined : (e) => startDrag(e, "draftContainer", dc.id, dc.x, dc.y)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!readOnly) setSelectedDraft({ kind: "container", id: dc.id });
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (!readOnly) {
+                      setInlineEdit({ kind: "container", id: dc.id, value: dc.name, x: dc.x + 12, y: dc.y + 8, w: 150 });
+                    }
+                  }}
+                >
+                  <rect
+                    x={dc.x}
+                    y={dc.y}
+                    width={dc.w}
+                    height={dc.h}
+                    rx={14}
+                    fill={style.fill}
+                    stroke={isContSelected ? tokens.accent : style.stroke}
+                    strokeWidth={isContSelected ? 2.2 : 1.5}
+                    strokeDasharray="6 3"
+                  />
+                  <text
+                    x={dc.x + 14}
+                    y={dc.y + 24}
+                    fontSize="12.5"
+                    fontWeight="700"
+                    fill={style.title}
+                    pointerEvents="none"
+                  >
+                    {dc.name}
+                  </text>
+                  {!readOnly && (
+                    <text
+                      x={dc.x + dc.w - 14}
+                      y={dc.y + 20}
+                      fontSize="14"
+                      fill="#ef4444"
+                      style={{ cursor: "pointer" }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveDraftContainer?.(dc.id);
+                      }}
+                    >
+                      ×
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+
+          {/* 5. Board Added Nodes */}
+          {renderDraftLayer &&
+            draft.addedNodes.map((dn) => {
+              const isNodeSelected = selectedDraft?.kind === "node" && selectedDraft.id === dn.id;
+              const isConnectHover = connectPreview?.hoverTargetId === dn.id;
+              const isNodeHovered = hoveredNodeId === dn.id;
+              return (
+                <g
+                  key={dn.id}
+                  style={{ cursor: readOnly ? "default" : activeTool === "connect" ? "crosshair" : "grab" }}
+                  filter="url(#card-shadow)"
+                  onMouseEnter={() => setHoveredNodeId(dn.id)}
+                  onMouseLeave={() => setHoveredNodeId(null)}
+                  onPointerDown={readOnly ? undefined : (e) => startDrag(e, "draftNode", dn.id, dn.x, dn.y)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!readOnly) setSelectedDraft({ kind: "node", id: dn.id });
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (!readOnly) {
+                      setInlineEdit({ kind: "node", id: dn.id, value: dn.name, x: dn.x + 10, y: dn.y + 18, w: 144 });
+                    }
+                  }}
+                >
+                  <rect
+                    x={dn.x}
+                    y={dn.y}
+                    width={164}
+                    height={56}
+                    rx={10}
+                    fill={theme === "light" ? "#ecfdf5" : "#0f2e24"}
+                    stroke={isConnectHover ? tokens.accent : isNodeSelected ? tokens.accent : "#10b981"}
+                    strokeWidth={isNodeSelected || isConnectHover ? 2.4 : 1.8}
+                    strokeDasharray={dn.kind === "service" ? undefined : "6 3"}
+                  />
+                  <text
+                    x={dn.x + 82}
+                    y={dn.y + 21}
+                    textAnchor="middle"
+                    fontSize="10"
+                    fontWeight="700"
+                    fill="#10b981"
+                    pointerEvents="none"
+                  >
+                    {dn.kind.toUpperCase()}
+                  </text>
+                  <text
+                    x={dn.x + 82}
+                    y={dn.y + 41}
+                    textAnchor="middle"
+                    fontSize="13"
+                    fontWeight="600"
+                    fill={textColor}
+                    pointerEvents="none"
+                  >
+                    {dn.name}
+                  </text>
+                  {!readOnly && (
+                    <text
+                      x={dn.x + 150}
+                      y={dn.y + 16}
+                      fontSize="13"
+                      fill="#ef4444"
+                      style={{ cursor: "pointer" }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveDraftNode(dn.id);
+                      }}
+                    >
+                      ×
+                    </text>
+                  )}
+                  {!readOnly && (isNodeHovered || isNodeSelected || isConnectHover || activeTool === "connect") && (
+                    <g>
+                      {[
+                        { px: dn.x + 82, py: dn.y },
+                        { px: dn.x + 82, py: dn.y + 56 },
+                        { px: dn.x, py: dn.y + 28 },
+                        { px: dn.x + 164, py: dn.y + 28 },
+                      ].map((p, idx) => (
+                        <circle
+                          key={idx}
+                          cx={p.px}
+                          cy={p.py}
+                          r={5}
+                          fill={isConnectHover ? "#10b981" : tokens.accent}
+                          stroke={serviceFill}
+                          strokeWidth={2}
+                          style={{ cursor: "crosshair" }}
+                          onPointerDown={(e) => startConnect(e, dn.id, p.px, p.py)}
+                        />
+                      ))}
+                    </g>
+                  )}
+                </g>
+              );
+            })}
+
+          {/* 6. Board Added Edges */}
+          {renderDraftLayer &&
+            draft.addedEdges.map((de) => {
+              const fromRect = allRects.get(de.from);
+              const toRect = allRects.get(de.to);
+              if (!fromRect || !toRect) return null;
+              const obstacles = getObstaclesForEdge(de.from, de.to);
+              const geom = computeConnectorGeometry(
+                fromRect,
+                toRect,
+                resourceIdSet.has(de.from),
+                obstacles
+              );
+              const isEdgeSel = selectedDraft?.kind === "edge" && selectedDraft.id === de.id;
+              return (
+                <g
+                  key={de.id}
+                  style={{ cursor: readOnly ? "default" : "pointer" }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!readOnly) setSelectedDraft({ kind: "edge", id: de.id });
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (!readOnly) {
+                      setInlineEdit({
+                        kind: "edge",
+                        id: de.id,
+                        value: de.label ?? "",
+                        x: geom.labelX - 55,
+                        y: geom.labelY - 22,
+                        w: 110,
+                      });
+                    }
+                  }}
+                >
+                  {/* Wide transparent hit area for easy edge clicking */}
+                  <path d={geom.d} fill="none" stroke="transparent" strokeWidth={14} />
+                  <path
+                    d={geom.d}
+                    fill="none"
+                    stroke={isEdgeSel ? tokens.accent : "#10b981"}
+                    strokeWidth={isEdgeSel ? 2.8 : 2}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeDasharray="6 4"
+                    markerEnd="url(#arrow-added)"
+                  />
+                  {(de.label || isEdgeSel) && (() => {
+                    const pillLabel = de.label || "double-click";
+                    const pillW = Math.max(76, Math.round(pillLabel.length * 6.4 + 16));
+                    return (
+                      <>
+                        <g>
+                          <rect
+                            x={geom.labelX - pillW / 2}
+                            y={geom.labelY - 19}
+                            width={pillW}
+                            height={18}
+                            rx={6}
+                            fill={pillFill}
+                            stroke={isEdgeSel ? tokens.accent : "#10b981"}
+                            strokeWidth={1}
+                          />
+                          <text
+                            x={geom.labelX}
+                            y={geom.labelY - 10}
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fontSize="10.5"
+                            fontWeight="600"
+                            fill={isEdgeSel ? tokens.accent : "#10b981"}
+                          >
+                            {pillLabel}
+                          </text>
+                        </g>
+                        {!readOnly && isEdgeSel && (
+                          <g
+                            style={{ cursor: "pointer" }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRemoveDraftEdge?.(de.id);
+                              setSelectedDraft(null);
+                            }}
+                          >
+                            <circle cx={geom.labelX + pillW / 2 + 10} cy={geom.labelY - 10} r={8} fill="#ef4444" />
+                            <text
+                              x={geom.labelX + pillW / 2 + 10}
+                              y={geom.labelY - 10}
+                              textAnchor="middle"
+                              dominantBaseline="central"
+                              fontSize="11"
+                              fontWeight="700"
+                              fill="#fff"
+                            >
+                              ×
+                            </text>
+                          </g>
+                        )}
+                      </>
+                    );
+                  })()}
+                </g>
+              );
+            })}
+
+          {/* 6.5. Smart Alignment Guides & Live Drag-to-Connect Preview */}
+          {guides.x !== undefined && (
+            <line
+              x1={guides.x}
+              y1={-2000}
+              x2={guides.x}
+              y2={4000}
+              stroke={tokens.accent}
+              strokeWidth={1}
+              strokeDasharray="4 4"
+              opacity={0.65}
+              pointerEvents="none"
+            />
+          )}
+          {guides.y !== undefined && (
+            <line
+              x1={-2000}
+              y1={guides.y}
+              x2={4000}
+              y2={guides.y}
+              stroke={tokens.accent}
+              strokeWidth={1}
+              strokeDasharray="4 4"
+              opacity={0.65}
+              pointerEvents="none"
+            />
+          )}
+          {connectPreview && (
+            <line
+              x1={connectPreview.fromX}
+              y1={connectPreview.fromY}
+              x2={connectPreview.currX}
+              y2={connectPreview.currY}
+              stroke={connectPreview.hoverTargetId ? "#10b981" : tokens.accent}
+              strokeWidth={2.2}
+              strokeDasharray="5 4"
+              markerEnd="url(#arrow-added)"
+              pointerEvents="none"
+            />
+          )}
+
+          {/* 7. Board Sticky Notes */}
+          {renderDraftLayer &&
+            draft.notes.map((note) => (
+              <g
+                key={note.id}
+                style={{ cursor: readOnly ? "default" : "grab" }}
+                filter="url(#card-shadow)"
+                onPointerDown={readOnly ? undefined : (e) => startDrag(e, "draftNote", note.id, note.x, note.y)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!readOnly) setSelectedDraft({ kind: "note", id: note.id });
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  if (!readOnly) {
+                    setInlineEdit({ kind: "note", id: note.id, value: note.text, x: note.x + 8, y: note.y + 22, w: 170 });
+                  }
+                }}
+              >
+                <rect
+                  x={note.x}
+                  y={note.y}
+                  width={186}
+                  height={56}
+                  rx={10}
+                  fill={theme === "light" ? "#fef9c3" : "#3a3212"}
+                  stroke="#eab308"
+                  strokeWidth={1.3}
+                />
+                <text
+                  x={note.x + 12}
+                  y={note.y + 22}
+                  fontSize="10.5"
+                  fontWeight="700"
+                  fill="#ca8a04"
+                  pointerEvents="none"
+                >
+                  NOTE
+                </text>
+                <text
+                  x={note.x + 12}
+                  y={note.y + 41}
+                  fontSize="12"
+                  fill={textColor}
+                  pointerEvents="none"
+                >
+                  {note.text.length > 25 ? note.text.slice(0, 25) + "…" : note.text}
+                </text>
+                {!readOnly && (
+                  <text
+                    x={note.x + 172}
+                    y={note.y + 16}
+                    fontSize="13"
+                    fill="#ef4444"
+                    style={{ cursor: "pointer" }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRemoveDraftNote(note.id);
+                    }}
+                  >
+                    ×
+                  </text>
+                )}
+              </g>
+            ))}
+
+          {/* 8. Inline text editor for nodes, containers, edges & notes */}
+          {inlineEdit && !readOnly && (
+            <foreignObject x={inlineEdit.x} y={inlineEdit.y} width={inlineEdit.w} height={32}>
+              <input
+                autoFocus
+                className="canvas-inline-input"
+                value={inlineEdit.value}
+                onChange={(e) => setInlineEdit({ ...inlineEdit, value: e.target.value })}
+                onBlur={() => {
+                  const val = inlineEdit.value.trim();
+                  if (inlineEdit.kind === "node" && val) onRenameDraftNode?.(inlineEdit.id, val);
+                  else if (inlineEdit.kind === "container" && val) onRenameDraftContainer?.(inlineEdit.id, val);
+                  else if (inlineEdit.kind === "note" && val) onRenameDraftNote?.(inlineEdit.id, val);
+                  else if (inlineEdit.kind === "edge") onRenameDraftEdge?.(inlineEdit.id, val);
+                  setInlineEdit(null);
+                }}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter") {
+                    (e.currentTarget as HTMLInputElement).blur();
+                  } else if (e.key === "Escape") {
+                    setInlineEdit(null);
+                  }
+                }}
+              />
+            </foreignObject>
+          )}
+        </g>
+      </svg>
+    </div>
+  );
+};

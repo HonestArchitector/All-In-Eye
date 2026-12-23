@@ -1,0 +1,32 @@
+services:
+  aine:
+    image: aine:demo
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+      - "4317:4317"
+    environment:
+      - AINE_ADDR=:8080
+      - AINE_DB=/data/aine.db
+      - AINE_DEMO=1
+    volumes:
+      - aine_data:/data
+
+  otlp-demo-generator:
+    image: aine:demo
+    depends_on:
+      aine:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    command:
+      - "-generate-demo-otlp"
+      - "http://aine:8080/v1/traces"
+      - "-generate-interval"
+      - "5s"
+    restart: unless-stopped
+
+volumes:
+  aine_data:

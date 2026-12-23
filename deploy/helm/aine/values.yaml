@@ -1,0 +1,67 @@
+replicaCount: 2
+
+image:
+  repository: ghcr.io/honestarchitector/aine
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+serviceAccount:
+  create: true
+  name: aine
+  rbacReadCluster: true
+
+service:
+  type: ClusterIP
+  httpPort: 8080
+  otlpGrpcPort: 4317
+
+ingress:
+  enabled: false
+  className: ""
+  hosts:
+    - host: aine.company.internal
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+env:
+  logFormat: "json"
+  logLevel: "info"
+
+database:
+  # Secret containing `postgres-dsn` key for multi-replica HA deployments.
+  existingSecret: "aine-secrets"
+  existingSecretKey: "postgres-dsn"
+
+enterprise:
+  # Optional Kubernetes Secret containing offline Ed25519 license.json (zero phone-home).
+  licenseSecret: ""
+  licensePublicKey: ""
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+# Inline aine.yaml mounted into /etc/aine/aine.yaml
+aineConfig: |
+  security:
+    corsAllowedOrigins: []
+    embedAllowedOrigins: []
+    rateLimitRps: 50
+    rateLimitBurst: 100
+  retention:
+    nodeTtl: "168h"
+    snapshotTtl: "720h"
+    auditTtl: "2160h"
+  otlp:
+    grpcAddr: ":4317"
+    flushInterval: "3s"

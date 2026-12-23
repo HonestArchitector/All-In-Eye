@@ -1,0 +1,691 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/auth"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/ingest"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/notify"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/store"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/telemetry"
+)
+
+const maxBodyBytes = 10 << 20 // 10 MiB
+
+type Server struct {
+	repo       store.Repository
+	scraper    *ingest.ScrapeManager
+	aggregator *ingest.BatchAggregator
+	telemetry  *telemetry.RingBuffer
+	notifier   *notify.Dispatcher
+	enterpriseState
+	auth       *auth.Authenticator
+	sec        SecurityOptions
+	apiLimiter *rateLimiter
+	otlpLimit  *rateLimiter
+	metrics    *Metrics
+	logger     *slog.Logger
+	mux        *http.ServeMux
+}
+
+func NewServer(repo store.Repository) *Server {
+	a := auth.NewAuthenticator(auth.Config{Enabled: false})
+	s := &Server{
+		repo:            repo,
+		telemetry:       telemetry.NewRingBuffer(telemetry.Options{}),
+		enterpriseState: newEnterpriseState(),
+		auth:            a,
+		metrics:   newMetrics(),
+		logger:    slog.Default(),
+		mux:       http.NewServeMux(),
+	}
+	a.SetTokenVerifier(s.verifyDBToken)
+	s.registerRoutes()
+	return s
+}
+
+// SeedDemoTelemetry populates the live telemetry ring buffer with realistic demo traces, logs, and errors.
+func (s *Server) SeedDemoTelemetry(workspaceID string) {
+	spans, logs := ingest.DemoTelemetrySeed(time.Now().UTC())
+	s.telemetry.RecordSpans(workspaceID, spans)
+	s.telemetry.RecordLogs(workspaceID, logs)
+}
+
+func (s *Server) SetScrapeManager(m *ingest.ScrapeManager) {
+	s.scraper = m
+}
+
+// SetBatchAggregator attaches an in-memory OTLP BatchAggregator to decouple HTTP ingest from SQL writes.
+func (s *Server) SetBatchAggregator(agg *ingest.BatchAggregator) {
+	s.aggregator = agg
+}
+
+// SetSecurityOptions updates CORS allowlist, rate limiting, and structured logger settings.
+func (s *Server) SetSecurityOptions(opts SecurityOptions) {
+	s.sec = opts
+	if opts.Logger != nil {
+		s.logger = opts.Logger
+	}
+	s.apiLimiter = newRateLimiter(opts.RateLimitRPS, opts.RateLimitBurst)
+	if opts.OTLPRateLimitRPS > 0 {
+		s.otlpLimit = newRateLimiter(opts.OTLPRateLimitRPS, opts.OTLPRateLimitBurst)
+	} else {
+		s.otlpLimit = s.apiLimiter
+	}
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	reqID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
+	if reqID == "" {
+		reqID = generateRequestID()
+	}
+	w.Header().Set("X-Request-ID", reqID)
+	s.applySecurityHeaders(w, r)
+	s.applyCORS(w, r)
+
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	// Rate limiting (skip liveness/readiness probes so orchestrators never get 429).
+	if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && r.URL.Path != "/api/health" {
+		limiter := s.apiLimiter
+		if r.URL.Path == "/v1/traces" {
+			limiter = s.otlpLimit
+		}
+		if limiter != nil && !limiter.Allow(s.clientIP(r)) {
+			s.metrics.rateLimitedTotal.Add(1)
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
+			return
+		}
+	}
+
+	cw := &statusCaptureWriter{ResponseWriter: w, status: http.StatusOK}
+	ctx := context.WithValue(r.Context(), requestIDContextKey{}, reqID)
+	s.mux.ServeHTTP(cw, r.WithContext(ctx))
+
+	s.metrics.httpRequestsTotal.Add(1)
+	if cw.status >= 500 {
+		s.metrics.httpErrorsTotal.Add(1)
+	}
+	if s.logger != nil && strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/v1/traces" {
+		s.logger.Debug("http request",
+			"request_id", reqID,
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", cw.status,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+	}
+}
+
+func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
+	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
+	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/auth/me", s.handleAuthMe)
+	s.mux.HandleFunc("GET /api/share/{token}", s.handleGetSharedDraft)
+
+	s.mux.HandleFunc("GET /api/tokens", s.withRole(auth.RoleAdmin, s.handleListAPITokens))
+	s.mux.HandleFunc("POST /api/tokens", s.withRole(auth.RoleAdmin, s.handleCreateAPIToken))
+	s.mux.HandleFunc("DELETE /api/tokens/{id}", s.withRole(auth.RoleAdmin, s.handleRevokeAPIToken))
+	s.mux.HandleFunc("GET /api/audit", s.withRole(auth.RoleAdmin, s.handleListAuditEvents))
+
+	s.mux.HandleFunc("GET /api/workspaces", s.handleListWorkspaces)
+	s.mux.HandleFunc("POST /api/workspaces", s.withRole(auth.RoleAdmin, s.handleCreateWorkspace))
+	s.mux.HandleFunc("DELETE /api/workspaces/{id}", s.withRole(auth.RoleAdmin, s.handleDeleteWorkspace))
+
+	s.mux.HandleFunc("GET /api/topology", s.withRole(auth.RoleViewer, s.handleGetTopology))
+	s.mux.HandleFunc("DELETE /api/topology", s.withRole(auth.RoleAdmin, s.handleResetTopology))
+
+	s.mux.HandleFunc("POST /api/demo/seed", s.withRole(auth.RoleAdmin, s.handleDemoSeed))
+	s.mux.HandleFunc("POST /api/ingest/compose", s.withRole(auth.RoleEditor, s.handleIngestCompose))
+	s.mux.HandleFunc("POST /api/ingest/k8s", s.withRole(auth.RoleEditor, s.handleIngestKubernetes))
+	s.mux.HandleFunc("POST /v1/traces", s.withRole(auth.RoleEditor, s.handleIngestOTLP))
+
+	s.mux.HandleFunc("POST /api/services/{id}/snapshot", s.withRole(auth.RoleEditor, s.handleSaveSnapshot))
+	s.mux.HandleFunc("GET /api/services/{id}/snapshot", s.withRole(auth.RoleViewer, s.handleGetSnapshot))
+
+	s.mux.HandleFunc("GET /api/layout", s.withRole(auth.RoleViewer, s.handleGetLayout))
+	s.mux.HandleFunc("PUT /api/layout", s.withRole(auth.RoleEditor, s.handleSaveLayout))
+
+	s.mux.HandleFunc("GET /api/heuristics", s.withRole(auth.RoleViewer, s.handleGetHeuristics))
+	s.mux.HandleFunc("GET /api/bindings", s.withRole(auth.RoleViewer, s.handleGetBindings))
+	s.mux.HandleFunc("GET /api/scrape/status", s.withRole(auth.RoleViewer, s.handleScrapeStatus))
+	s.mux.HandleFunc("POST /api/scrape/run", s.withRole(auth.RoleAdmin, s.handleScrapeRun))
+
+	s.mux.HandleFunc("GET /api/drafts", s.withRole(auth.RoleViewer, s.handleListDrafts))
+	s.mux.HandleFunc("PUT /api/drafts/{id}", s.withRole(auth.RoleEditor, s.handleSaveDraft))
+	s.mux.HandleFunc("DELETE /api/drafts/{id}", s.withRole(auth.RoleEditor, s.handleDeleteDraft))
+	s.mux.HandleFunc("POST /api/drafts/{id}/share", s.withRole(auth.RoleEditor, s.handleShareDraft))
+	s.mux.HandleFunc("DELETE /api/drafts/{id}/share", s.withRole(auth.RoleEditor, s.handleRevokeDraftShare))
+	s.mux.HandleFunc("POST /api/drafts/{id}/status", s.withRole(auth.RoleEditor, s.handleUpdateDraftStatus))
+	s.mux.HandleFunc("POST /api/drafts/{id}/comments", s.withRole(auth.RoleViewer, s.handleAddDraftComment))
+	s.mux.HandleFunc("PATCH /api/drafts/{id}/comments/{commentId}", s.withRole(auth.RoleEditor, s.handleResolveDraftComment))
+	s.mux.HandleFunc("GET /api/drafts/{id}/versions", s.withRole(auth.RoleViewer, s.handleListDraftVersions))
+	s.mux.HandleFunc("POST /api/drafts/{id}/versions/{versionId}/restore", s.withRole(auth.RoleEditor, s.handleRestoreDraftVersion))
+
+	s.mux.HandleFunc("GET /api/flows", s.withRole(auth.RoleViewer, s.handleListUserFlows))
+	s.mux.HandleFunc("PUT /api/flows/{id}", s.withRole(auth.RoleEditor, s.handleSaveUserFlow))
+	s.mux.HandleFunc("DELETE /api/flows/{id}", s.withRole(auth.RoleEditor, s.handleDeleteUserFlow))
+
+	s.mux.HandleFunc("GET /api/embed/svg", s.handleEmbedSVG)
+	s.mux.HandleFunc("POST /api/notifications/test", s.withRole(auth.RoleAdmin, s.handleTestNotifications))
+
+	s.registerEnterpriseRoutes()
+
+	s.mux.HandleFunc("GET /api/snapshots", s.withRole(auth.RoleViewer, s.handleListTopologySnapshots))
+	s.mux.HandleFunc("POST /api/snapshots", s.withRole(auth.RoleEditor, s.handleCreateTopologySnapshot))
+	s.mux.HandleFunc("DELETE /api/snapshots/{id}", s.withRole(auth.RoleEditor, s.handleDeleteTopologySnapshot))
+	s.mux.HandleFunc("GET /api/diff", s.withRole(auth.RoleViewer, s.handleTopologyDiff))
+
+	s.registerTelemetryRoutes()
+
+	s.mux.HandleFunc("/", s.handleStaticWeb)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status":        "ok",
+		"schemaVersion": domain.SchemaVersion,
+	})
+}
+
+func (s *Server) handleResetTopology(w http.ResponseWriter, r *http.Request) {
+	if err := s.repo.ResetTopology(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.recordAudit(r, "topology.reset", store.WorkspaceFromContext(r.Context()), http.StatusOK)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "reset"})
+}
+
+func (s *Server) handleDemoSeed(w http.ResponseWriter, r *http.Request) {
+	if err := s.repo.ResetTopology(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	batch, snapshots := ingest.DemoSeed()
+	if err := s.repo.ApplyBatch(r.Context(), batch); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for _, snap := range snapshots {
+		if err := s.repo.SaveSnapshot(r.Context(), snap); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	_ = s.repo.SaveUserFlow(r.Context(), domain.UserFlow{
+		ID:          "flow-order-checkout",
+		Name:        "Order Checkout Flow",
+		Description: "End-to-end Transactional Outbox -> Kafka -> Inbox fulfillment path.",
+		Steps: []domain.UserFlowStep{
+			{Order: 1, NodeID: "svc:service-a", EdgeID: "edge:svc:service-a:res:container:postgres:transaction-outbox", Title: "Create Order & Write Outbox", Note: "Service A persists order + outbox event in PostgreSQL."},
+			{Order: 2, NodeID: "res:container:postgres:transaction-outbox", EdgeID: "edge:svc:service-a:res:container:kafka:order-1", Title: "Relay Outbox to Kafka", Note: "OutboxRelay publishes event to Order 1 topic."},
+			{Order: 3, NodeID: "res:container:kafka:order-1", EdgeID: "edge:res:container:kafka:order-1:svc:service-b", Title: "Consume in Fulfillment", Note: "Service B consumes Order 1 from Kafka."},
+			{Order: 4, NodeID: "svc:service-b", EdgeID: "edge:svc:service-b:res:container:postgres:transaction-inbox", Title: "Idempotent Inbox Write", Note: "Service B records message in Transaction Inbox."},
+		},
+		UpdatedAt: time.Now().UTC(),
+	})
+	s.SeedDemoTelemetry(store.WorkspaceFromContext(r.Context()))
+	topo, err := s.repo.GetTopology(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, topo)
+}
+
+func (s *Server) handleIngestCompose(w http.ResponseWriter, r *http.Request) {
+	body, err := readLimitedBody(w, r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	batch, err := ingest.ParseCompose(body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.repo.ApplyBatch(r.Context(), batch); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.SeedDemoTelemetry(store.WorkspaceFromContext(r.Context()))
+	topo, err := s.repo.GetTopology(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, topo)
+}
+
+func (s *Server) handleIngestOTLP(w http.ResponseWriter, r *http.Request) {
+	body, err := readLimitedBody(w, r)
+	if err != nil {
+		s.metrics.otlpErrorsTotal.Add(1)
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	batch, isProto, err := ingest.ParseOTLPTracesAuto(r.Header.Get("Content-Type"), r.Header.Get("Content-Encoding"), body)
+	if err != nil {
+		s.metrics.otlpErrorsTotal.Add(1)
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	wsID := store.WorkspaceFromContext(r.Context())
+	if !isProto {
+		if spans, spanErr := ingest.ExtractOTLPTraceSpans(body); spanErr == nil && len(spans) > 0 {
+			s.telemetry.RecordSpans(wsID, spans)
+		}
+	}
+	if s.aggregator != nil {
+		s.aggregator.Add(wsID, batch)
+	} else {
+		if err := s.repo.ApplyBatch(r.Context(), batch); err != nil {
+			s.metrics.otlpErrorsTotal.Add(1)
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	s.metrics.otlpBatchesTotal.Add(1)
+	if isProto {
+		// Standard OTLP/HTTP Protobuf empty ExportTraceServiceResponse.
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	// Standard OTLP/HTTP JSON success response.
+	writeJSON(w, http.StatusOK, map[string]any{"partialSuccess": map[string]any{}})
+}
+
+func (s *Server) handleSaveSnapshot(w http.ResponseWriter, r *http.Request) {
+	serviceID := r.PathValue("id")
+	if serviceID == "" {
+		writeError(w, http.StatusBadRequest, "missing service id")
+		return
+	}
+	body, err := readLimitedBody(w, r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !json.Valid(body) {
+		writeError(w, http.StatusBadRequest, "snapshot body must be valid JSON")
+		return
+	}
+	var envelope struct {
+		Language string          `json:"language"`
+		Version  string          `json:"version"`
+		Facts    json.RawMessage `json:"facts"`
+	}
+	_ = json.Unmarshal(body, &envelope)
+
+	factsJSON := body
+	if trimmed := strings.TrimSpace(string(envelope.Facts)); trimmed != "" && trimmed != "null" {
+		factsJSON = envelope.Facts
+		if envelope.Language == "" {
+			var inner struct {
+				Language string `json:"language"`
+			}
+			_ = json.Unmarshal(envelope.Facts, &inner)
+			envelope.Language = inner.Language
+		}
+	}
+
+	version := r.URL.Query().Get("version")
+	if version == "" {
+		version = envelope.Version
+	}
+	if version == "" {
+		version = "latest"
+	}
+
+	snap := domain.ServiceSnapshot{
+		ServiceID: serviceID,
+		Version:   version,
+		Language:  envelope.Language,
+		FactsJSON: factsJSON,
+		UpdatedAt: time.Now().UTC(),
+	}
+	if err := s.repo.SaveSnapshot(r.Context(), snap); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"serviceId": serviceID,
+		"version":   version,
+	})
+}
+
+func (s *Server) handleGetSnapshot(w http.ResponseWriter, r *http.Request) {
+	serviceID := r.PathValue("id")
+	snap, err := s.repo.GetSnapshot(r.Context(), serviceID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "snapshot not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"serviceId": snap.ServiceID,
+		"version":   snap.Version,
+		"language":  snap.Language,
+		"updatedAt": snap.UpdatedAt,
+		"facts":     json.RawMessage(snap.FactsJSON),
+	})
+}
+
+func (s *Server) handleGetLayout(w http.ResponseWriter, r *http.Request) {
+	layout, err := s.repo.GetLayout(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, layout)
+}
+
+func (s *Server) handleSaveLayout(w http.ResponseWriter, r *http.Request) {
+	body, err := readLimitedBody(w, r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var positions map[string]domain.NodePosition
+	if err := json.Unmarshal(body, &positions); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid layout json: "+err.Error())
+		return
+	}
+	if err := s.repo.SaveLayout(r.Context(), positions); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
+}
+
+func (s *Server) handleListDrafts(w http.ResponseWriter, r *http.Request) {
+	drafts, err := s.repo.ListDrafts(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, drafts)
+}
+
+func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "missing draft id")
+		return
+	}
+	body, err := readLimitedBody(w, r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var draft domain.DraftOverlay
+	if err := json.Unmarshal(body, &draft); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid draft json: "+err.Error())
+		return
+	}
+	draft.ID = id
+	if draft.Name == "" {
+		draft.Name = "Architecture Plan"
+	}
+	if draft.Status == "" {
+		draft.Status = domain.BoardStatusDraft
+	}
+	draft.UpdatedAt = time.Now().UTC()
+	if err := s.repo.SaveDraft(r.Context(), draft); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	p, _ := r.Context().Value(principalContextKey{}).(auth.Principal)
+	_, _ = s.repo.SaveDraftVersion(r.Context(), domain.DraftVersion{
+		DraftID:  id,
+		Author:   p.Subject,
+		Summary:  "Saved board snapshot",
+		Status:   draft.Status,
+		Snapshot: draft,
+	})
+	s.recordAudit(r, "draft.save", id, http.StatusOK)
+	writeJSON(w, http.StatusOK, draft)
+}
+
+func (s *Server) handleGetHeuristics(w http.ResponseWriter, r *http.Request) {
+	s.SeedDemoTelemetry(store.WorkspaceFromContext(r.Context()))
+	topo, err := s.repo.GetTopology(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	findings := domain.AnalyzeHeuristics(topo)
+	if findings == nil {
+		findings = []domain.HeuristicFinding{}
+	}
+	writeJSON(w, http.StatusOK, findings)
+}
+
+func (s *Server) handleGetBindings(w http.ResponseWriter, r *http.Request) {
+	s.SeedDemoTelemetry(store.WorkspaceFromContext(r.Context()))
+	topo, err := s.repo.GetTopology(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	snaps, err := s.repo.ListSnapshots(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	bindings := domain.ExtractResourceBindings(topo, snaps)
+	if bindings == nil {
+		bindings = []domain.ResourceBinding{}
+	}
+	writeJSON(w, http.StatusOK, bindings)
+}
+
+func (s *Server) handleScrapeStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.scraper.Status())
+}
+
+func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
+	statuses := s.scraper.RunAll(r.Context())
+	s.SeedDemoTelemetry(store.WorkspaceFromContext(r.Context()))
+	topo, err := s.repo.GetTopology(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"statuses": statuses,
+		"topology": topo,
+	})
+}
+
+func (s *Server) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.repo.DeleteDraft(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "draft not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.recordAudit(r, "draft.delete", id, http.StatusOK)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleListTopologySnapshots(w http.ResponseWriter, r *http.Request) {
+	list, err := s.repo.ListTopologySnapshots(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"snapshots": list})
+}
+
+func (s *Server) handleCreateTopologySnapshot(w http.ResponseWriter, r *http.Request) {
+	raw, err := readLimitedBody(w, r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "failed to read request body")
+		return
+	}
+	var req struct {
+		ID    string `json:"id"`
+		Label string `json:"label"`
+	}
+	if len(strings.TrimSpace(string(raw))) > 0 {
+		if err := json.Unmarshal(raw, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON payload")
+			return
+		}
+	}
+	now := time.Now().UTC()
+	label := strings.TrimSpace(req.Label)
+	if label == "" {
+		label = "snapshot-" + now.Format("20060102-150405")
+	}
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		id = "snap-" + now.Format("20060102150405.000000000")
+	}
+	s.SeedDemoTelemetry(store.WorkspaceFromContext(r.Context()))
+	topo, err := s.repo.GetTopology(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	snap := domain.TopologySnapshot{
+		TopologySnapshotMeta: domain.BuildSnapshotMeta(id, label, now, topo),
+		Topology:             topo,
+	}
+	if err := s.repo.SaveTopologySnapshot(r.Context(), snap); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, snap.TopologySnapshotMeta)
+}
+
+func (s *Server) handleDeleteTopologySnapshot(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := s.repo.DeleteTopologySnapshot(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "snapshot not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.recordAudit(r, "draft.delete", id, http.StatusOK)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleTopologyDiff(w http.ResponseWriter, r *http.Request) {
+	fromID := strings.TrimSpace(r.URL.Query().Get("from"))
+	toID := strings.TrimSpace(r.URL.Query().Get("to"))
+	if fromID == "" {
+		writeError(w, http.StatusBadRequest, "missing 'from' snapshot id")
+		return
+	}
+	if toID == "" {
+		toID = "live"
+	}
+
+	resolve := func(ref string) (domain.TopologyDiffRef, domain.Topology, int, error) {
+		if ref == "live" {
+			s.SeedDemoTelemetry(store.WorkspaceFromContext(r.Context()))
+	topo, err := s.repo.GetTopology(r.Context())
+			if err != nil {
+				return domain.TopologyDiffRef{}, domain.Topology{}, http.StatusInternalServerError, err
+			}
+			return domain.TopologyDiffRef{ID: "live", Label: "Live"}, topo, http.StatusOK, nil
+		}
+		snap, err := s.repo.GetTopologySnapshot(r.Context(), ref)
+		if errors.Is(err, store.ErrNotFound) {
+			return domain.TopologyDiffRef{}, domain.Topology{}, http.StatusNotFound, errors.New("snapshot not found: " + ref)
+		}
+		if err != nil {
+			return domain.TopologyDiffRef{}, domain.Topology{}, http.StatusInternalServerError, err
+		}
+		return domain.TopologyDiffRef{ID: snap.ID, Label: snap.Label}, snap.Topology, http.StatusOK, nil
+	}
+
+	fromRef, baseTopo, status, err := resolve(fromID)
+	if err != nil {
+		writeError(w, status, err.Error())
+		return
+	}
+	toRef, targetTopo, status, err := resolve(toID)
+	if err != nil {
+		writeError(w, status, err.Error())
+		return
+	}
+
+	diff := domain.DiffTopologies(fromRef, toRef, baseTopo, targetTopo)
+	writeJSON(w, http.StatusOK, diff)
+}
+
+func (s *Server) handleStaticWeb(w http.ResponseWriter, r *http.Request) {
+	sub, err := webFS()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "web assets unavailable")
+		return
+	}
+
+	reqPath := strings.TrimPrefix(r.URL.Path, "/")
+	if reqPath == "" {
+		reqPath = "index.html"
+	}
+
+	if f, err := sub.Open(reqPath); err == nil {
+		_ = f.Close()
+		http.FileServer(http.FS(sub)).ServeHTTP(w, r)
+		return
+	}
+
+	// SPA fallback to index.html if built.
+	if indexBytes, err := fs.ReadFile(sub, "index.html"); err == nil {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(indexBytes)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("All In Eye API is running. Build web/ to serve the UI from this binary.\n"))
+}
+
+func readLimitedBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	defer func() { _ = r.Body.Close() }()
+	return io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
