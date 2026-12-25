@@ -234,10 +234,27 @@ cd ../backend && go build -o aine ./cmd/aine
 
 ---
 
+## GitHub Action (PR Architecture Impact)
+
+Review architectural diffs, 2-hop blast radius, affected teams (`CODEOWNERS` / Backstage `catalog-info.yaml`), and new structural findings directly on every Pull Request — with zero server required in offline git-baseline mode:
+
+```yaml
+permissions: { contents: read, pull-requests: write }
+steps:
+  - uses: actions/checkout@v4
+    with: { fetch-depth: 0, persist-credentials: false }
+  - uses: HonestArchitector/All-In-Eye@v1
+```
+
+See the **[GitHub Action Guide (`docs/GITHUB_ACTION.md`)](./docs/GITHUB_ACTION.md)** for full inputs, outputs, live baseline mode, CI quality gates (`fail-on-findings`), security hardening, and GitLab CI support.
+
+---
+
 ## Documentation Map
 
 | Guide | What You'll Learn |
 | :--- | :--- |
+| **[GitHub Action (PR Architecture Bot)](./docs/GITHUB_ACTION.md)** | Copy-paste workflow for Mermaid PR diffs, 2-hop blast radius, affected teams, ownership enrichment, CI quality gates (`fail-on-findings`), standalone `aine-pr` CLI, and GitLab CI. |
 | **[Connecting Services & Infrastructure](./docs/CONNECTING_SERVICES.md)** | **Start here to connect your stack:** Decision tree + copy-paste configs for OTLP/Beyla, Docker Compose, Kubernetes YAML, Read-Only Pull Scrapers (`Kafka`, `RabbitMQ`, `PostgreSQL`, `Docker`, `K8s`), Redis/MySQL/MongoDB discovery, Iris `facts.json`, and Editable Boards. |
 | **[User Guide & Deployment Plan](./docs/USER_AND_DEPLOY_GUIDE.md)** | Day-to-day UI walkthrough, Docker MVP → PostgreSQL HA → Kubernetes Helm deployment, `aine-pr` CI Bot, and `aine-mcp` setup. |
 | **[Kubernetes & Grafana Beyla Setup](./docs/KUBERNETES_BEYLA.md)** | Zero-code eBPF service discovery in Kubernetes clusters using Grafana Beyla DaemonSets streaming OTLP into AINE. |

@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { atlasApi, setApiWorkspace } from "./api/client";
 import { AtlasCanvas } from "./components/AtlasCanvas";
+import { CommandPalette } from "./components/CommandPalette";
 import { DropzoneView } from "./components/DropzoneView";
 import { ExplorerSidebar } from "./components/ExplorerSidebar";
 import { FlowPlayerBar } from "./components/FlowPlayerBar";
 import { InspectorPanel, type Selection } from "./components/InspectorPanel";
 import { ServiceDrilldown } from "./components/ServiceDrilldown";
-import { TelemetryDrawer, type TelemetryTab } from "./components/TelemetryDrawer";
-import { TopBar, type SearchResultItem } from "./components/TopBar";
-import { autoLayoutDraftOverlay, BOARD_TEMPLATES } from "./domain/boardTemplates";
+import { TelemetryDrawer } from "./components/TelemetryDrawer";
+import { TopBar } from "./components/TopBar";
+import type { CommandPaletteItem } from "./domain/commandPalette";
 import { parseDeepLink } from "./domain/deeplink";
 import { buildMergedDiffView } from "./domain/diff";
 import {
@@ -23,13 +24,8 @@ import { getFindingHighlightSets } from "./domain/heuristics";
 import { exportToMermaid } from "./domain/mermaid";
 import type {
   AuthMe,
-  BoardStatus,
-  DraftContainerKind,
-  DraftNode,
   DraftOverlay,
-  DraftVersion,
   HeuristicFinding,
-  NodePosition,
   ResourceBinding,
   ScrapeTargetStatus,
   Service,
@@ -42,8 +38,11 @@ import type {
   UserFlow,
   Workspace,
 } from "./domain/types";
-import { downloadPng2x, downloadSvg } from "./export/canvasExport";
 import { isDropzoneDisabled } from "./dropzone/runDropzoneWorker";
+import { downloadPng2x, downloadSvg } from "./export/canvasExport";
+import { useBoardState } from "./hooks/useBoardState";
+import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { useTelemetryState } from "./hooks/useTelemetryState";
 import { computeStyle2Layout } from "./layout/style2Layout";
 import { ATLAS_THEME_TOKENS } from "./theme/tokens";
 
@@ -78,12 +77,12 @@ function loadInitialTheme(): "light" | "dark" {
 
 export const App: React.FC = () => {
   const [topology, setTopology] = useState<Topology>(EMPTY_TOPOLOGY);
-  const [boards, setBoards] = useState<DraftOverlay[]>([]);
-  const [activeBoardId, setActiveBoardId] = useState<string | null>(null); // null = Live System (Read-Only)
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [selection, setSelection] = useState<Selection>(null);
 
   const [search, setSearch] = useState("");
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [hasSelectedDraft, setHasSelectedDraft] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">(loadInitialTheme);
   const [liveRefresh, setLiveRefresh] = useState(false);
   const [showEdgeFlow, setShowEdgeFlow] = useState<boolean>(() => {
@@ -117,13 +116,13 @@ export const App: React.FC = () => {
   const [flows, setFlows] = useState<UserFlow[]>([]);
   const [activeFlowId, setActiveFlowId] = useState<string | null>(null);
   const [flowStepIndex, setFlowStepIndex] = useState(0);
-  const [boardVersions, setBoardVersions] = useState<DraftVersion[]>([]);
   const embedMode = useMemo(() => Boolean(parseDeepLink(window.location.search).embed), []);
   const dropzoneDisabled = isDropzoneDisabled(window.location.search);
   const [dropzoneMode, setDropzoneMode] = useState<boolean>(() => {
     const link = parseDeepLink(window.location.search);
     return Boolean(link.dropzone);
   });
+
   const deepLinkAppliedRef = useRef(false);
   const initialDemoRedirectRef = useRef(false);
   const activeWorkspaceIdRef = useRef(activeWorkspaceId);
@@ -136,11 +135,12 @@ export const App: React.FC = () => {
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
 
   const [isBusy, setIsBusy] = useState(false);
-  const [savingBoard, setSavingBoard] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [centerNodeRequest, setCenterNodeRequest] = useState<{ id: string; seq: number } | null>(null);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const onboardingComposeRef = useRef<HTMLInputElement | null>(null);
+  const onboardingK8sRef = useRef<HTMLInputElement | null>(null);
   const loadGenRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -154,6 +154,19 @@ export const App: React.FC = () => {
       toastTimerRef.current = null;
     }, 2600);
   }, []);
+
+  const clearDiff = useCallback(() => setActiveDiff(null), []);
+  const clearFocus = useCallback(() => setFocusTarget(null), []);
+  const clearSelection = useCallback(() => setSelection(null), []);
+
+  const telemetry = useTelemetryState();
+  const board = useBoardState({
+    dropzoneMode,
+    showToast,
+    onClearDiff: clearDiff,
+    onClearFocus: clearFocus,
+    onClearSelection: clearSelection,
+  });
 
   useEffect(() => {
     return () => {
@@ -182,9 +195,9 @@ export const App: React.FC = () => {
         if (gen !== loadGenRef.current) return;
         setSharedView(view);
         setTopology(view.topology);
-        setBoards([]);
-        setActiveBoardId(null);
-        setTelemetrySummary(null);
+        board.setBoards([]);
+        board.setActiveBoardId(null);
+        telemetry.setTelemetrySummary(null);
         return;
       } catch (err) {
         if (gen !== loadGenRef.current) return;
@@ -226,7 +239,7 @@ export const App: React.FC = () => {
         }
       }
       setTopology(topo);
-      setBoards(drafts);
+      board.setBoards(drafts);
       setFindings(heuristics);
       setBindings(codeBindings);
       setScrapeStatuses(scrapers);
@@ -234,26 +247,27 @@ export const App: React.FC = () => {
       setWorkspaces(wsList);
       setAuthMe(me);
       setFlows(flowList);
-      setTelemetrySummary(teleSummary);
+      telemetry.setTelemetrySummary(teleSummary);
     } catch (err) {
       if (gen !== loadGenRef.current) return;
       showToast(`Failed to load topology: ${(err as Error).message}`);
     }
-  }, [dropzoneMode, showToast]);
+  }, [dropzoneMode, showToast, board.setActiveBoardId, board.setBoards, telemetry.setTelemetrySummary]);
 
   const enterDropzoneMode = useCallback(() => {
     if (isDropzoneDisabled(window.location.search)) {
       showToast("Local Dropzone is disabled by configuration (?dropzone=0).");
       return;
     }
-    setActiveBoardId(null);
+    board.setActiveBoardId(null);
     setLiveRefresh(false);
+    setCommandPaletteOpen(false);
     setDropzoneMode(true);
     const url = new URL(window.location.href);
     url.searchParams.set("dropzone", "1");
     url.searchParams.delete("mode");
     window.history.replaceState(null, "", url.pathname + url.search + url.hash);
-  }, [showToast]);
+  }, [board.setActiveBoardId, showToast]);
 
   const exitDropzoneMode = useCallback(() => {
     setDropzoneMode(false);
@@ -270,6 +284,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!liveRefresh || dropzoneMode) return;
+    let cancelled = false;
     const id = window.setInterval(() => {
       const gen = loadGenRef.current;
       void Promise.all([
@@ -279,216 +294,71 @@ export const App: React.FC = () => {
         atlasApi.getTelemetrySummary().catch(() => null as TelemetrySummary | null),
       ])
         .then(([topo, heuristics, codeBindings, teleSummary]) => {
-          if (gen !== loadGenRef.current) return;
+          if (cancelled || gen !== loadGenRef.current) return;
           setTopology(topo);
           setFindings(heuristics);
           setBindings(codeBindings);
-          if (teleSummary) setTelemetrySummary(teleSummary);
+          if (teleSummary) telemetry.setTelemetrySummary(teleSummary);
         })
         .catch(() => {});
     }, 5000);
-    return () => window.clearInterval(id);
-  }, [dropzoneMode, liveRefresh]);
-
-  useEffect(() => {
-    if (dropzoneMode) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const inInput =
-        target?.tagName === "INPUT" ||
-        target?.tagName === "TEXTAREA" ||
-        target?.tagName === "SELECT" ||
-        Boolean(target?.isContentEditable);
-
-      if (e.key === "/" && !inInput && !drilldownService) {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-        return;
-      }
-
-      if (e.key === "Escape") {
-        if (drilldownService || inInput) return;
-        if (activeDiff) {
-          setActiveDiff(null);
-          return;
-        }
-        if (focusTarget) {
-          setFocusTarget(null);
-          return;
-        }
-        if (selection) {
-          setSelection(null);
-          if (!heuristicsEnabled) {
-            setInspectorOpen(false);
-          }
-        }
-        return;
-      }
-
-      if (
-        (e.key === "Delete" || e.key === "Backspace") &&
-        !inInput &&
-        activeBoardId !== null &&
-        selection?.type === "edge"
-      ) {
-        e.preventDefault();
-        const edgeId = selection.edge.id;
-        setBoards((prev) =>
-          prev.map((b) => {
-            if (b.id !== activeBoardId) return b;
-            const exists = b.removedEdges.includes(edgeId);
-            return {
-              ...b,
-              removedEdges: exists
-                ? b.removedEdges.filter((id) => id !== edgeId)
-                : [...b.removedEdges, edgeId],
-            };
-          })
-        );
-      }
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dropzoneMode, activeDiff, focusTarget, selection, heuristicsEnabled, drilldownService, activeBoardId]);
+  }, [dropzoneMode, liveRefresh, telemetry.setTelemetrySummary]);
 
-  const activeBoard = useMemo(
-    () => boards.find((b) => b.id === activeBoardId) ?? null,
-    [boards, activeBoardId]
-  );
+  const isReadOnly =
+    board.activeBoard === null || activeDiff !== null || sharedView !== null || embedMode;
+  const currentDraft = sharedView ? sharedView.draft : (board.activeBoard ?? EMPTY_BOARD);
+  const showDraftOverlay = !isReadOnly || sharedView !== null;
+
+  const canEdit = !authMe || authMe.role === "editor" || authMe.role === "admin";
+  const isAdmin = !authMe || authMe.role === "admin";
+
+  useKeyboardShortcuts({
+    disabled: dropzoneMode,
+    isDrilldown: Boolean(drilldownService),
+    embedMode,
+    commandPaletteOpen,
+    onToggleCommandPalette: () => setCommandPaletteOpen((v) => !v),
+    onOpenCommandPalette: () => setCommandPaletteOpen(true),
+    onCloseCommandPalette: () => setCommandPaletteOpen(false),
+    onEscape: () => {
+      if (activeFlowId) {
+        setActiveFlowId(null);
+        return;
+      }
+      if (activeDiff) {
+        setActiveDiff(null);
+        return;
+      }
+      if (focusTarget) {
+        setFocusTarget(null);
+        return;
+      }
+      if (selection) {
+        setSelection(null);
+        if (!heuristicsEnabled) {
+          setInspectorOpen(false);
+        }
+      }
+    },
+    canEditBoard: !isReadOnly,
+    onUndo: board.handleUndoBoard,
+    onRedo: board.handleRedoBoard,
+    canDeleteSelectedEdge: !isReadOnly && !hasSelectedDraft && selection?.type === "edge",
+    onDeleteSelectedEdge: () => {
+      if (selection?.type === "edge") {
+        board.handleToggleRemoveEdge(selection.edge.id);
+      }
+    },
+  });
 
   const mergedDiffView = useMemo(
     () => (activeDiff ? buildMergedDiffView(activeDiff) : null),
     [activeDiff]
   );
-
-  const [telemetryOpen, setTelemetryOpen] = useState(false);
-  const [viewportHeight, setViewportHeight] = useState<number>(() =>
-    typeof window !== "undefined" ? window.innerHeight : 900
-  );
-  const clampTelemetryHeight = useCallback((raw: number, vh?: number) => {
-    const h = vh ?? (typeof window !== "undefined" ? window.innerHeight : 900);
-    const maxH = Math.max(260, Math.min(h - 92, Math.round(h * 0.82)));
-    return Math.max(220, Math.min(maxH, Math.round(raw)));
-  }, []);
-  const [telemetryHeight, setTelemetryHeight] = useState<number>(() => {
-    try {
-      const saved = Number(localStorage.getItem("aine.telemetryHeight"));
-      if (Number.isFinite(saved) && saved >= 220) {
-        const h = typeof window !== "undefined" ? window.innerHeight : 900;
-        const maxH = Math.max(260, Math.min(h - 92, Math.round(h * 0.82)));
-        return Math.max(220, Math.min(maxH, Math.round(saved)));
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return 360;
-  });
-  const handleTelemetryHeightChange = useCallback(
-    (next: number) => {
-      const clamped = clampTelemetryHeight(next);
-      setTelemetryHeight(clamped);
-      try {
-        localStorage.setItem("aine.telemetryHeight", String(clamped));
-      } catch {
-        // ignore storage errors
-      }
-    },
-    [clampTelemetryHeight]
-  );
-  useEffect(() => {
-    const onWinResize = () => {
-      const vh = window.innerHeight;
-      setViewportHeight(vh);
-      setTelemetryHeight((prev) => clampTelemetryHeight(prev, vh));
-    };
-    window.addEventListener("resize", onWinResize);
-    return () => window.removeEventListener("resize", onWinResize);
-  }, [clampTelemetryHeight]);
-  const [telemetryTab, setTelemetryTab] = useState<TelemetryTab>("traces");
-  const [telemetrySummary, setTelemetrySummary] = useState<TelemetrySummary | null>(null);
-  const [highlightedTraceId, setHighlightedTraceId] = useState<string | null>(null);
-  const [highlightedTraceNodes, setHighlightedTraceNodes] = useState<string[]>([]);
-
-  const [boardPast, setBoardPast] = useState<DraftOverlay[]>([]);
-  const [boardFuture, setBoardFuture] = useState<DraftOverlay[]>([]);
-  const [boardDirty, setBoardDirty] = useState(false);
-  const [centerNodeRequest, setCenterNodeRequest] = useState<{ id: string; seq: number } | null>(null);
-  const dragStartBoardRef = useRef<DraftOverlay | null>(null);
-  const onboardingComposeRef = useRef<HTMLInputElement | null>(null);
-  const onboardingK8sRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    setBoardPast([]);
-    setBoardFuture([]);
-    setBoardDirty(false);
-    dragStartBoardRef.current = null;
-  }, [activeBoardId]);
-
-  const confirmLeaveDirtyBoard = useCallback(() => {
-    if (!activeBoardId || !boardDirty) return true;
-    return window.confirm("You have unsaved changes on this board. Leave without saving?");
-  }, [activeBoardId, boardDirty]);
-
-  const isReadOnly = activeBoard === null || activeDiff !== null || sharedView !== null || embedMode;
-  const currentDraft = sharedView ? sharedView.draft : (activeBoard ?? EMPTY_BOARD);
-  const showDraftOverlay = !isReadOnly || sharedView !== null;
-
-  const updateActiveBoard = useCallback(
-    (updater: (board: DraftOverlay) => DraftOverlay, recordHistory = true) => {
-      if (!activeBoardId) return;
-      setBoards((prev) =>
-        prev.map((b) => {
-          if (b.id !== activeBoardId) return b;
-          const next = updater(b);
-          if (next !== b) {
-            setBoardDirty(true);
-            if (recordHistory) {
-              setBoardPast((p) => (p.length >= 50 ? [...p.slice(1), b] : [...p, b]));
-              setBoardFuture([]);
-            } else if (!dragStartBoardRef.current) {
-              dragStartBoardRef.current = b;
-            }
-          }
-          return next;
-        })
-      );
-    },
-    [activeBoardId]
-  );
-
-  const handleCommitMove = useCallback(() => {
-    const start = dragStartBoardRef.current;
-    if (!start) return;
-    dragStartBoardRef.current = null;
-    setBoardPast((p) => (p.length >= 50 ? [...p.slice(1), start] : [...p, start]));
-    setBoardFuture([]);
-  }, []);
-
-  const handleUndoBoard = useCallback(() => {
-    if (!activeBoardId || boardPast.length === 0) return;
-    const previous = boardPast[boardPast.length - 1];
-    setBoardPast((p) => p.slice(0, -1));
-    setBoards((prev) =>
-      prev.map((b) => {
-        if (b.id !== activeBoardId) return b;
-        setBoardFuture((f) => [b, ...f]);
-        return previous;
-      })
-    );
-  }, [activeBoardId, boardPast]);
-
-  const handleRedoBoard = useCallback(() => {
-    if (!activeBoardId || boardFuture.length === 0) return;
-    const next = boardFuture[0];
-    setBoardFuture((f) => f.slice(1));
-    setBoards((prev) =>
-      prev.map((b) => {
-        if (b.id !== activeBoardId) return b;
-        setBoardPast((p) => [...p, b]);
-        return next;
-      })
-    );
-  }, [activeBoardId, boardFuture]);
 
   const effectiveTopology =
     currentDraft.mode === "blank"
@@ -529,28 +399,20 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  // Live System always uses automatic clean layout (zero drift from accidental drags).
-  // Editable Boards and Shared Plans use their own isolated `positions` map.
   const activePositions = useMemo(
-    () => (sharedView?.draft.positions ? sharedView.draft.positions : activeBoard?.positions ? activeBoard.positions : {}),
-    [activeBoard, sharedView]
+    () =>
+      sharedView?.draft.positions
+        ? sharedView.draft.positions
+        : board.activeBoard?.positions
+          ? board.activeBoard.positions
+          : {},
+    [board.activeBoard, sharedView]
   );
 
   const layout = useMemo(
     () => computeStyle2Layout(visibleTopology, activePositions, expandedGroups),
     [visibleTopology, activePositions, expandedGroups]
   );
-
-  useEffect(() => {
-    if (dropzoneMode || !activeBoardId) {
-      setBoardVersions([]);
-      return;
-    }
-    void atlasApi
-      .listDraftVersions(activeBoardId)
-      .then(setBoardVersions)
-      .catch(() => setBoardVersions([]));
-  }, [activeBoardId, dropzoneMode]);
 
   const activeFlow = useMemo(
     () => flows.find((f) => f.id === activeFlowId) ?? null,
@@ -570,101 +432,15 @@ export const App: React.FC = () => {
   const combinedHighlightedNodes = useMemo(() => {
     const out = new Set<string>(findingHighlights.nodeIds);
     for (const id of flowHighlights.nodeIds) out.add(id);
-    for (const id of highlightedTraceNodes) out.add(id);
+    for (const id of telemetry.highlightedTraceNodes) out.add(id);
     return out;
-  }, [findingHighlights.nodeIds, flowHighlights.nodeIds, highlightedTraceNodes]);
+  }, [findingHighlights.nodeIds, flowHighlights.nodeIds, telemetry.highlightedTraceNodes]);
 
   const combinedHighlightedEdges = useMemo(() => {
     const out = new Set<string>(findingHighlights.edgeIds);
     for (const id of flowHighlights.edgeIds) out.add(id);
     return out;
   }, [findingHighlights.edgeIds, flowHighlights.edgeIds]);
-
-  const handleCreateBlankBoard = async () => {
-    const nextIndex = boards.length + 1;
-    const newBoard: DraftOverlay = {
-      id: `board-${Date.now()}`,
-      name: `Blank Board ${nextIndex}`,
-      mode: "blank",
-      removedEdges: [],
-      addedContainers: [],
-      addedNodes: [],
-      addedEdges: [],
-      notes: [],
-      positions: {},
-    };
-    setBoards((prev) => [...prev, newBoard]);
-    setActiveBoardId(newBoard.id);
-    setActiveDiff(null);
-    setFocusTarget(null);
-    setSelection(null);
-    try {
-      const saved = await atlasApi.saveDraft(newBoard);
-      setBoards((prev) => prev.map((b) => (b.id === newBoard.id ? saved : b)));
-      showToast(`Created blank board: ${saved.name} — double-click or use left palette`);
-    } catch (err) {
-      showToast(`Created locally (save failed: ${(err as Error).message})`);
-    }
-  };
-
-  const handleDuplicateLive = async () => {
-    const nextIndex = boards.length + 1;
-    const newBoard: DraftOverlay = {
-      id: `board-${Date.now()}`,
-      name: `Board ${nextIndex}`,
-      removedEdges: [],
-      addedNodes: [],
-      addedEdges: [],
-      notes: [],
-      positions: {},
-    };
-    setBoards((prev) => [...prev, newBoard]);
-    setActiveBoardId(newBoard.id);
-    try {
-      const saved = await atlasApi.saveDraft(newBoard);
-      setBoards((prev) => prev.map((b) => (b.id === newBoard.id ? saved : b)));
-      showToast(`Created editable duplicate: ${saved.name}`);
-    } catch (err) {
-      showToast(`Created locally (save failed: ${(err as Error).message})`);
-    }
-  };
-
-  const handleDeleteBoard = async (boardId: string) => {
-    setBoards((prev) => prev.filter((b) => b.id !== boardId));
-    if (activeBoardId === boardId) {
-      setActiveBoardId(null);
-    }
-    try {
-      await atlasApi.deleteDraft(boardId);
-      showToast("Board deleted");
-    } catch {
-      // ignore if board was never persisted
-    }
-  };
-
-  const handleMoveNode = useCallback(
-    (id: string, pos: NodePosition) => {
-      updateActiveBoard(
-        (b) => ({
-          ...b,
-          positions: { ...(b.positions ?? {}), [id]: pos },
-        }),
-        false
-      );
-    },
-    [updateActiveBoard]
-  );
-
-  const handleRenameBoard = (boardId: string, nextName: string) => {
-    if (boardId !== activeBoardId) return;
-    updateActiveBoard((b) => ({ ...b, name: nextName }));
-    showToast(`Renamed board to "${nextName}"`);
-  };
-
-  const handleResetBoardPositions = () => {
-    updateActiveBoard((b) => ({ ...b, positions: {} }));
-    showToast("Reset node positions on this board");
-  };
 
   const refreshDerived = useCallback(async () => {
     const [heuristics, codeBindings] = await Promise.all([
@@ -675,7 +451,7 @@ export const App: React.FC = () => {
     setBindings(codeBindings);
   }, []);
 
-  const handleSeedDemo = async () => {
+  const handleSeedDemo = useCallback(async () => {
     if (
       (topology.services.length > 0 || topology.containers.length > 0) &&
       !window.confirm(
@@ -691,16 +467,16 @@ export const App: React.FC = () => {
       await refreshDerived();
       setSelection(null);
       setFocusTarget(null);
-      setActiveBoardId(null);
+      board.setActiveBoardId(null);
       showToast("Loaded demo architecture (Service A, Service B, Redis, Kafka, PostgreSQL)");
     } catch (err) {
       showToast(`Error: ${(err as Error).message}`);
     } finally {
       setIsBusy(false);
     }
-  };
+  }, [board.setActiveBoardId, refreshDerived, showToast, topology.containers.length, topology.services.length]);
 
-  const handleResetWorkspace = async () => {
+  const handleResetWorkspace = useCallback(async () => {
     if (
       !window.confirm(
         "Reset workspace? This will permanently clear all services, containers, edges, and live telemetry in the current workspace."
@@ -714,10 +490,9 @@ export const App: React.FC = () => {
       setTopology(EMPTY_TOPOLOGY);
       setSelection(null);
       setFocusTarget(null);
-      setActiveBoardId(null);
-      setTelemetrySummary(null);
-      setHighlightedTraceId(null);
-      setHighlightedTraceNodes([]);
+      board.setActiveBoardId(null);
+      telemetry.setTelemetrySummary(null);
+      telemetry.clearTraceHighlight();
       await refreshDerived();
       showToast("Workspace cleared");
     } catch (err) {
@@ -725,7 +500,7 @@ export const App: React.FC = () => {
     } finally {
       setIsBusy(false);
     }
-  };
+  }, [board.setActiveBoardId, refreshDerived, showToast, telemetry.clearTraceHighlight, telemetry.setTelemetrySummary]);
 
   const handleUploadCompose = async (yamlContent: string) => {
     setIsBusy(true);
@@ -735,7 +510,7 @@ export const App: React.FC = () => {
       await refreshDerived();
       setSelection(null);
       setFocusTarget(null);
-      setActiveBoardId(null);
+      board.setActiveBoardId(null);
       showToast("Imported docker-compose.yml topology");
     } catch (err) {
       showToast(`Import failed: ${(err as Error).message}`);
@@ -752,7 +527,7 @@ export const App: React.FC = () => {
       await refreshDerived();
       setSelection(null);
       setFocusTarget(null);
-      setActiveBoardId(null);
+      board.setActiveBoardId(null);
       showToast("Imported Kubernetes YAML topology");
     } catch (err) {
       showToast(`Kubernetes import failed: ${(err as Error).message}`);
@@ -837,11 +612,11 @@ export const App: React.FC = () => {
     setApiWorkspace(workspaceId);
     activeWorkspaceIdRef.current = workspaceId;
     setActiveWorkspaceId(workspaceId);
-    setActiveBoardId(null);
+    board.setActiveBoardId(null);
     setActiveDiff(null);
     setFocusTarget(null);
     setSelection(null);
-    setTelemetrySummary(null);
+    telemetry.setTelemetrySummary(null);
     await loadAll();
     showToast(`Switched workspace: ${workspaceId}`);
   };
@@ -854,54 +629,17 @@ export const App: React.FC = () => {
       setApiWorkspace(created.id);
       activeWorkspaceIdRef.current = created.id;
       setActiveWorkspaceId(created.id);
-      setActiveBoardId(null);
+      board.setActiveBoardId(null);
       setActiveDiff(null);
       setFocusTarget(null);
       setSelection(null);
-      setTelemetrySummary(null);
+      telemetry.setTelemetrySummary(null);
       await loadAll();
       showToast(`Created workspace: ${created.name}`);
     } catch (err) {
       showToast(`Workspace creation failed: ${(err as Error).message}`);
     } finally {
       setIsBusy(false);
-    }
-  };
-
-  const handleShareBoard = async () => {
-    if (!activeBoard) return;
-    setSavingBoard(true);
-    try {
-      const { shareToken: _st, isShared: _is, ...cleanBoard } = activeBoard;
-      await atlasApi.saveDraft(cleanBoard);
-      const res = await atlasApi.shareDraft(activeBoard.id);
-      const boardWithOneTimeToken: DraftOverlay = {
-        ...res.draft,
-        isShared: true,
-        shareToken: res.shareToken,
-      };
-      setBoards((prev) => prev.map((b) => (b.id === boardWithOneTimeToken.id ? boardWithOneTimeToken : b)));
-      const fullUrl = `${window.location.origin}${res.shareUrl}`;
-      void navigator.clipboard?.writeText(fullUrl).catch(() => {});
-      showToast("Read-only share link created & copied");
-    } catch (err) {
-      showToast(`Share failed: ${(err as Error).message}`);
-    } finally {
-      setSavingBoard(false);
-    }
-  };
-
-  const handleRevokeShareBoard = async () => {
-    if (!activeBoard) return;
-    setSavingBoard(true);
-    try {
-      const res = await atlasApi.revokeDraftShare(activeBoard.id);
-      setBoards((prev) => prev.map((b) => (b.id === res.draft.id ? res.draft : b)));
-      showToast("Share link revoked");
-    } catch (err) {
-      showToast(`Revoke failed: ${(err as Error).message}`);
-    } finally {
-      setSavingBoard(false);
     }
   };
 
@@ -922,117 +660,13 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleToggleRemoveEdge = (edgeId: string) => {
-    updateActiveBoard((prev) => {
-      const exists = prev.removedEdges.includes(edgeId);
-      return {
-        ...prev,
-        removedEdges: exists
-          ? prev.removedEdges.filter((id) => id !== edgeId)
-          : [...prev.removedEdges, edgeId],
-      };
-    });
-  };
-
-  const handleAddDraftEdge = (from: string, to: string, label: string) => {
-    const id = `draft:edge:${Date.now()}`;
-    updateActiveBoard((prev) => ({
-      ...prev,
-      addedEdges: [...prev.addedEdges, { id, from, to, label: label || undefined }],
-    }));
-  };
-
-  const handleSaveBoard = async () => {
-    if (!activeBoard) return;
-    setSavingBoard(true);
-    try {
-      const { shareToken: _st, isShared: _is, ...cleanBoard } = activeBoard;
-      const saved = await atlasApi.saveDraft(cleanBoard);
-      setBoards((prev) => prev.map((b) => (b.id === saved.id ? saved : b)));
-      setBoardDirty(false);
-      showToast(`Saved board "${saved.name}"`);
-    } catch (err) {
-      showToast(`Save failed: ${(err as Error).message}`);
-    } finally {
-      setSavingBoard(false);
-    }
-  };
-
-  const handleAddDraftNodeAt = (
-    name: string,
-    kind: DraftNode["kind"],
-    x: number,
-    y: number,
-    containerId?: string
-  ) => {
-    const id = `draft:node:${Date.now()}`;
-    updateActiveBoard((prev) => ({
-      ...prev,
-      addedNodes: [...prev.addedNodes, { id, name, kind, containerId, x, y }],
-    }));
-  };
-
-  const handleAddDraftContainerAt = (name: string, kind: DraftContainerKind, x: number, y: number) => {
-    const id = `draft:cont:${Date.now()}`;
-    updateActiveBoard((prev) => ({
-      ...prev,
-      addedContainers: [...(prev.addedContainers ?? []), { id, name, kind, x, y, w: 240, h: 128 }],
-    }));
-  };
-
-  const handleAddDraftNoteAt = (text: string, x: number, y: number) => {
-    const id = `draft:note:${Date.now()}`;
-    updateActiveBoard((prev) => ({
-      ...prev,
-      notes: [...prev.notes, { id, text, x, y }],
-    }));
-  };
-
-  const handleAutoLayoutBoard = () => {
-    updateActiveBoard((prev) => autoLayoutDraftOverlay(prev));
-    showToast("Auto-aligned board layout");
-  };
-
-  const handleInsertTemplate = (templateId: string) => {
-    const tpl = BOARD_TEMPLATES.find((t) => t.id === templateId);
-    if (!tpl) return;
-    const suffix = String(Date.now()).slice(-5);
-    const offsetY = 80 + (currentDraft.addedNodes.length % 4) * 32;
-    const built = tpl.build(80, offsetY, suffix);
-    updateActiveBoard((prev) => ({
-      ...prev,
-      addedContainers: [...(prev.addedContainers ?? []), ...built.containers],
-      addedNodes: [...prev.addedNodes, ...built.nodes],
-      addedEdges: [...prev.addedEdges, ...built.edges],
-    }));
-    showToast(`Inserted template: ${tpl.name}`);
-  };
-
-  const handleClearBoard = () => {
-    updateActiveBoard((prev) => ({
-      ...prev,
-      removedEdges: [],
-      addedContainers: [],
-      addedNodes: [],
-      addedEdges: [],
-      notes: [],
-      positions: {},
-    }));
-    showToast("Board edits cleared");
-  };
-
   const handleRunScrapers = async () => {
     setIsBusy(true);
     try {
       const res = await atlasApi.runScrapers();
       setScrapeStatuses(res.statuses);
       setTopology(res.topology);
-      const [heuristics, codeBindings] = await Promise.all([
-        atlasApi.getHeuristics().catch(() => [] as HeuristicFinding[]),
-        atlasApi.getBindings().catch(() => [] as ResourceBinding[]),
-      ]);
-      setFindings(heuristics);
-      setBindings(codeBindings);
+      await refreshDerived();
       showToast(`Pull scrapers synced (${res.statuses.length} targets)`);
     } catch (err) {
       showToast(`Scrape failed: ${(err as Error).message}`);
@@ -1059,64 +693,17 @@ export const App: React.FC = () => {
 
   const bgColor = ATLAS_THEME_TOKENS[theme].canvasBg;
 
-  const handleExportPng = async () => {
+  const handleExportPng = useCallback(async () => {
     if (!svgRef.current) return;
     await downloadPng2x(svgRef.current, bgColor);
     showToast("Downloaded 2x PNG");
-  };
+  }, [bgColor, showToast]);
 
-  const handleExportSvg = () => {
+  const handleExportSvg = useCallback(() => {
     if (!svgRef.current) return;
     downloadSvg(svgRef.current, bgColor);
     showToast("Downloaded SVG");
-  };
-
-  const handleUpdateBoardStatus = async (status: BoardStatus) => {
-    if (!activeBoardId) return;
-    try {
-      const updated = await atlasApi.updateDraftStatus(activeBoardId, status);
-      setBoards((prev) => prev.map((b) => (b.id === activeBoardId ? updated : b)));
-      const vers = await atlasApi.listDraftVersions(activeBoardId).catch(() => boardVersions);
-      setBoardVersions(vers);
-      showToast(`Board status updated to ${status.replace("_", " ")}`);
-    } catch (err) {
-      showToast(`Status update failed: ${(err as Error).message}`);
-    }
-  };
-
-  const handleAddBoardComment = async (targetId: string, text: string) => {
-    if (!activeBoardId) return;
-    try {
-      const res = await atlasApi.addDraftComment(activeBoardId, targetId, text);
-      setBoards((prev) => prev.map((b) => (b.id === activeBoardId ? res.draft : b)));
-      showToast("Comment posted");
-    } catch (err) {
-      showToast(`Comment failed: ${(err as Error).message}`);
-    }
-  };
-
-  const handleResolveBoardComment = async (commentId: string, resolved: boolean) => {
-    if (!activeBoardId) return;
-    try {
-      const updated = await atlasApi.resolveDraftComment(activeBoardId, commentId, resolved);
-      setBoards((prev) => prev.map((b) => (b.id === activeBoardId ? updated : b)));
-    } catch (err) {
-      showToast(`Update comment failed: ${(err as Error).message}`);
-    }
-  };
-
-  const handleRestoreBoardVersion = async (versionId: string) => {
-    if (!activeBoardId) return;
-    try {
-      const restored = await atlasApi.restoreDraftVersion(activeBoardId, versionId);
-      setBoards((prev) => prev.map((b) => (b.id === activeBoardId ? restored : b)));
-      const vers = await atlasApi.listDraftVersions(activeBoardId).catch(() => boardVersions);
-      setBoardVersions(vers);
-      showToast("Restored board version");
-    } catch (err) {
-      showToast(`Restore failed: ${(err as Error).message}`);
-    }
-  };
+  }, [bgColor, showToast]);
 
   const handleCopyEmbedSnippet = async () => {
     const base = window.location.origin;
@@ -1141,7 +728,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleExportMermaid = async () => {
+  const handleExportMermaid = useCallback(async () => {
     const activeDraft = !isReadOnly ? currentDraft : null;
     const text = exportToMermaid(visibleTopology, activeDraft);
     try {
@@ -1157,7 +744,7 @@ export const App: React.FC = () => {
       URL.revokeObjectURL(url);
       showToast("Downloaded aine-map.mmd");
     }
-  };
+  }, [currentDraft, isReadOnly, showToast, visibleTopology]);
 
   const handleSelect = useCallback((sel: Selection) => {
     setSelection(sel);
@@ -1165,6 +752,56 @@ export const App: React.FC = () => {
       setInspectorOpen(true);
     }
   }, []);
+
+  const handleToggleHeuristics = useCallback(() => {
+    setHeuristicsEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        setInspectorOpen(true);
+      } else {
+        setActiveFindingId(null);
+        if (!selection) {
+          setInspectorOpen(false);
+        }
+      }
+      return next;
+    });
+  }, [selection]);
+
+  const handleSelectMapLens = useCallback(() => {
+    setHeuristicsEnabled(false);
+    setActiveFindingId(null);
+    setActiveFlowId(null);
+    setActiveDiff(null);
+    if (!selection) {
+      setInspectorOpen(false);
+    }
+  }, [selection]);
+
+  const handleToggleEdgeFlow = useCallback(() => {
+    setShowEdgeFlow((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("aine.edgeFlow", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      showToast(next ? "Live Traffic Flow enabled" : "Live Traffic Flow disabled");
+      return next;
+    });
+  }, [showToast]);
+
+  const handleClearFilters = useCallback(() => {
+    setSearch("");
+    setActiveDomain(null);
+    setCollapsedDomains(new Set());
+    setFocusTarget(null);
+    setTimeWindow("all");
+    setActiveFlowId(null);
+    setActiveDiff(null);
+    telemetry.clearTraceHighlight();
+    showToast("Cleared active filters");
+  }, [showToast, telemetry.clearTraceHighlight]);
 
   const handleCreateReleaseSnapshot = async (label: string) => {
     setIsBusy(true);
@@ -1180,11 +817,12 @@ export const App: React.FC = () => {
   };
 
   const handleCompareReleaseSnapshot = async (snapshotId: string) => {
+    if (board.activeBoardId !== null && !board.confirmLeaveDirtyBoard()) return;
     setIsBusy(true);
     try {
       const diff = await atlasApi.getTopologyDiff(snapshotId, "live");
       setActiveDiff(diff);
-      setActiveBoardId(null);
+      board.setActiveBoardId(null);
       showToast(`Comparing ${diff.from.label} → ${diff.to.label}`);
     } catch (err) {
       showToast(`Diff failed: ${(err as Error).message}`);
@@ -1206,7 +844,7 @@ export const App: React.FC = () => {
     }
   };
 
-  // Apply Iris SDK / CLI deep links (?service=...&view=architecture&module=...&focus=...) once topology loads.
+  // Apply deep links (?service=...&view=architecture&module=...&focus=...) once topology loads.
   useEffect(() => {
     if (deepLinkAppliedRef.current) return;
     if (topology.services.length === 0 && topology.containers.length === 0) return;
@@ -1258,65 +896,321 @@ export const App: React.FC = () => {
 
   const isBlankBoard = currentDraft.mode === "blank";
 
-  const searchResults = useMemo<SearchResultItem[]>(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return [];
-    const results: SearchResultItem[] = [];
-    for (const s of visibleTopology.services) {
-      if (
-        s.name.toLowerCase().includes(q) ||
-        (s.domain ?? "").toLowerCase().includes(q) ||
-        (s.language ?? "").toLowerCase().includes(q)
-      ) {
-        results.push({ id: s.id, label: s.name, kind: "service", meta: s.domain || s.language || "service" });
-      }
-    }
-    for (const c of visibleTopology.containers) {
-      for (const r of c.resources) {
-        if (r.name.toLowerCase().includes(q) || c.name.toLowerCase().includes(q)) {
-          results.push({ id: r.id, label: r.name, kind: "resource", meta: c.name });
-        }
-      }
-    }
-    for (const d of domainSummaries) {
-      if (d.name.toLowerCase().includes(q)) {
-        results.push({ id: d.name, label: d.name, kind: "domain", meta: `${d.serviceCount} svc` });
-      }
-    }
-    return results;
-  }, [search, visibleTopology, domainSummaries]);
+  const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
+    const items: CommandPaletteItem[] = [];
 
-  const handleSelectSearchResult = (item: SearchResultItem) => {
-    if (item.kind === "domain") {
-      setActiveDomain(item.id);
-      setSearch("");
-      showToast(`Drilled into domain: ${item.id}`);
-      return;
+    for (const svc of effectiveTopology.services) {
+      const subtitle = [svc.domain, svc.owner].filter(Boolean).join(" · ") || svc.language || undefined;
+      items.push({
+        id: `service:${svc.id}`,
+        group: "service",
+        label: svc.name,
+        subtitle,
+        badge: svc.language,
+        keywords: [svc.id, svc.domain ?? "", svc.owner ?? "", svc.language ?? ""].filter(Boolean),
+      });
     }
-    if (item.kind === "service") {
-      const svc = visibleTopology.services.find((s) => s.id === item.id);
-      if (svc) {
-        handleSelect({ type: "service", service: svc });
-        setCenterNodeRequest({ id: svc.id, seq: Date.now() });
+
+    for (const c of effectiveTopology.containers) {
+      for (const r of c.resources) {
+        items.push({
+          id: `resource:${r.id}`,
+          group: "resource",
+          label: r.name,
+          subtitle: c.name,
+          badge: r.kind,
+          keywords: [r.id, c.name, r.kind],
+        });
       }
-      return;
     }
-    for (const c of visibleTopology.containers) {
-      const r = c.resources.find((res) => res.id === item.id);
-      if (r) {
-        handleSelect({ type: "resource", resource: r, containerName: c.name });
-        setCenterNodeRequest({ id: r.id, seq: Date.now() });
+
+    for (const d of domainSummaries) {
+      items.push({
+        id: `domain:${d.name}`,
+        group: "domain",
+        label: d.name,
+        subtitle: `${d.serviceCount} ${d.serviceCount === 1 ? "service" : "services"}`,
+        keywords: ["domain", "namespace"],
+      });
+    }
+
+    if (!isEmpty) {
+      items.push(
+        {
+          id: "action:toggle-explorer",
+          group: "action",
+          label: explorerOpen ? "Hide Explorer Sidebar" : "Show Explorer Sidebar",
+          keywords: ["sidebar", "panel", "explorer", "tree"],
+        },
+        {
+          id: "action:toggle-inspector",
+          group: "action",
+          label: inspectorOpen ? "Hide Inspector Panel" : "Show Inspector Panel",
+          keywords: ["panel", "details", "inspector", "blast radius"],
+        },
+        ...(!isBlankBoard
+          ? [
+              {
+                id: "action:toggle-findings",
+                group: "action" as const,
+                label: heuristicsEnabled ? "Disable Findings Lens" : "Enable Findings Lens",
+                badge: findings.length > 0 ? String(findings.length) : undefined,
+                keywords: ["heuristics", "findings", "issues", "audit"],
+              },
+            ]
+          : []),
+        {
+          id: "action:toggle-telemetry",
+          group: "action",
+          label: telemetry.telemetryOpen ? "Close Telemetry Drawer" : "Open Telemetry Drawer",
+          keywords: ["traces", "logs", "errors", "metrics", "telemetry"],
+        }
+      );
+    }
+
+    items.push({
+      id: "action:toggle-theme",
+      group: "action",
+      label: theme === "light" ? "Switch Theme to Dark" : "Switch Theme to Light",
+      keywords: ["theme", "dark", "light", "appearance"],
+    });
+
+    if (canEdit && !sharedView && !isEmpty) {
+      items.push({
+        id: "action:fork-live",
+        group: "action",
+        label: "Fork Live Board",
+        subtitle: "Create editable copy of live architecture",
+        keywords: ["fork", "board", "draft", "duplicate"],
+      });
+    }
+
+    if (canEdit && !sharedView) {
+      items.push({
+        id: "action:new-blank-board",
+        group: "action",
+        label: "New Blank Board",
+        subtitle: "Start an architecture board from scratch",
+        keywords: ["blank", "board", "create", "new"],
+      });
+    }
+
+    if (!isEmpty && !isBlankBoard) {
+      items.push(
+        {
+          id: "action:toggle-edge-flow",
+          group: "action",
+          label: showEdgeFlow ? "Pause Edge Flow Animation" : "Enable Edge Flow Animation",
+          keywords: ["animation", "flow", "edges", "traffic"],
+        },
+        {
+          id: "action:clear-filters",
+          group: "action",
+          label: "Clear Filters",
+          subtitle: "Reset search, domain, focus, window, and overlays",
+          keywords: ["reset", "clear", "filters"],
+        }
+      );
+    }
+
+    if (!dropzoneDisabled) {
+      items.push({
+        id: "action:open-dropzone",
+        group: "action",
+        label: "Open Browser Dropzone",
+        subtitle: "Inspect YAML locally (0 bytes uploaded)",
+        keywords: ["dropzone", "local", "yaml", "privacy"],
+      });
+    }
+
+    if (!isEmpty) {
+      items.push(
+        {
+          id: "action:export-png",
+          group: "action",
+          label: "Export PNG (2x Retina)",
+          keywords: ["export", "download", "image", "png"],
+        },
+        {
+          id: "action:export-svg",
+          group: "action",
+          label: "Export Vector SVG",
+          keywords: ["export", "download", "vector", "svg"],
+        },
+        {
+          id: "action:export-mermaid",
+          group: "action",
+          label: "Export Mermaid Diagram",
+          keywords: ["export", "copy", "mermaid", "mmd"],
+        }
+      );
+    }
+
+    if (isAdmin && !sharedView && !isBlankBoard) {
+      items.push({
+        id: "action:load-demo",
+        group: "action",
+        label: "Load Demo Architecture",
+        keywords: ["demo", "seed", "sample"],
+      });
+      if (!isEmpty) {
+        items.push({
+          id: "action:reset-workspace",
+          group: "action",
+          label: "Reset Workspace",
+          subtitle: "Clear topology and telemetry in current workspace",
+          keywords: ["reset", "clear", "delete"],
+        });
+      }
+    }
+
+    return items;
+  }, [
+    effectiveTopology,
+    domainSummaries,
+    isEmpty,
+    isBlankBoard,
+    explorerOpen,
+    inspectorOpen,
+    heuristicsEnabled,
+    findings.length,
+    telemetry.telemetryOpen,
+    theme,
+    canEdit,
+    isAdmin,
+    sharedView,
+    showEdgeFlow,
+    dropzoneDisabled,
+  ]);
+
+  const handleExecuteCommand = useCallback(
+    (item: CommandPaletteItem) => {
+      if (item.group === "service") {
+        const svcId = item.id.slice("service:".length);
+        const svc = effectiveTopology.services.find((s) => s.id === svcId);
+        if (svc) {
+          const isVisibleNow = visibleTopology.services.some((s) => s.id === svcId);
+          if (!isVisibleNow) {
+            if (activeDomain) setActiveDomain(null);
+            if (focusTarget) setFocusTarget(null);
+          }
+          handleSelect({ type: "service", service: svc });
+          setCenterNodeRequest({ id: svc.id, seq: Date.now() });
+        }
         return;
       }
-    }
-  };
 
-  const telemetryOpenVisible = telemetryOpen && !drilldownService && !embedMode && !isEmpty;
-  // Cap layout offset at ~45% viewport height so side panels & zoom dock never collapse or collide with TopBar;
-  // above that threshold, the drawer acts as an overlay (z-index: 40) like VS Code / DevTools.
-  const compactTelemetryHeight = Math.min(telemetryHeight, Math.max(240, Math.round(viewportHeight * 0.45)));
-  const telemetryOffsetPx = telemetryOpenVisible ? `${compactTelemetryHeight + 14}px` : "0px";
-  const panelBottomReservePx = telemetryOpenVisible ? `${compactTelemetryHeight + 28}px` : "78px";
+      if (item.group === "resource") {
+        const resId = item.id.slice("resource:".length);
+        for (const c of effectiveTopology.containers) {
+          const r = c.resources.find((res) => res.id === resId);
+          if (r) {
+            const isVisibleNow = visibleTopology.containers.some((vc) =>
+              vc.resources.some((vr) => vr.id === resId)
+            );
+            if (!isVisibleNow) {
+              if (activeDomain) setActiveDomain(null);
+              if (focusTarget) setFocusTarget(null);
+            }
+            handleSelect({ type: "resource", resource: r, containerName: c.name });
+            setCenterNodeRequest({ id: r.id, seq: Date.now() });
+            return;
+          }
+        }
+        return;
+      }
+
+      if (item.group === "domain") {
+        const domainName = item.id.slice("domain:".length);
+        setActiveDomain(domainName);
+        setSearch("");
+        showToast(`Drilled into domain: ${domainName}`);
+        return;
+      }
+
+      switch (item.id) {
+        case "action:toggle-explorer":
+          setExplorerOpen((v) => !v);
+          break;
+        case "action:toggle-inspector":
+          setInspectorOpen((v) => !v);
+          break;
+        case "action:toggle-findings":
+          handleToggleHeuristics();
+          break;
+        case "action:toggle-telemetry":
+          telemetry.setTelemetryOpen((v) => !v);
+          break;
+        case "action:toggle-theme":
+          setTheme((t) => (t === "light" ? "dark" : "light"));
+          break;
+        case "action:fork-live":
+          if (!board.confirmLeaveDirtyBoard()) return;
+          void board.handleDuplicateLive();
+          break;
+        case "action:new-blank-board":
+          if (!board.confirmLeaveDirtyBoard()) return;
+          void board.handleCreateBlankBoard();
+          break;
+        case "action:toggle-edge-flow":
+          handleToggleEdgeFlow();
+          break;
+        case "action:clear-filters":
+          handleClearFilters();
+          break;
+        case "action:open-dropzone":
+          if (!board.confirmLeaveDirtyBoard()) return;
+          enterDropzoneMode();
+          break;
+        case "action:export-png":
+          void handleExportPng();
+          break;
+        case "action:export-svg":
+          handleExportSvg();
+          break;
+        case "action:export-mermaid":
+          void handleExportMermaid();
+          break;
+        case "action:load-demo":
+          void handleSeedDemo();
+          break;
+        case "action:reset-workspace":
+          void handleResetWorkspace();
+          break;
+        default:
+          break;
+      }
+    },
+    [
+      effectiveTopology,
+      visibleTopology,
+      activeDomain,
+      focusTarget,
+      handleSelect,
+      showToast,
+      handleToggleHeuristics,
+      telemetry.setTelemetryOpen,
+      board,
+      handleToggleEdgeFlow,
+      handleClearFilters,
+      enterDropzoneMode,
+      handleExportPng,
+      handleExportSvg,
+      handleExportMermaid,
+      handleSeedDemo,
+      handleResetWorkspace,
+    ]
+  );
+
+  const telemetryOpenVisible = telemetry.telemetryOpen && !drilldownService && !embedMode && !isEmpty;
+  // Cap layout offset at ~45% viewport height so side panels & zoom dock never collapse or collide with TopBar.
+  const compactTelemetryHeight = Math.min(
+    telemetry.telemetryHeight,
+    Math.max(240, Math.round(telemetry.viewportHeight * 0.45))
+  );
+  const telemetryOffsetPx = telemetryOpenVisible ? `${compactTelemetryHeight}px` : "0px";
+  const telemetryDockOffsetPx = telemetryOpenVisible ? `${compactTelemetryHeight + 12}px` : "72px";
+  const panelBottomReservePx = telemetryOpenVisible ? `${compactTelemetryHeight + 12}px` : "72px";
 
   if (dropzoneMode) {
     return (
@@ -1339,6 +1233,7 @@ export const App: React.FC = () => {
       style={
         {
           "--telemetry-offset": telemetryOffsetPx,
+          "--telemetry-dock-offset": telemetryDockOffsetPx,
           "--panel-bottom-reserve": panelBottomReservePx,
           "--toast-right": inspectorOpen && !embedMode && !drilldownService ? "344px" : "20px",
         } as React.CSSProperties
@@ -1348,55 +1243,44 @@ export const App: React.FC = () => {
         <TopBar
           search={search}
           onSearchChange={setSearch}
-          searchInputRef={searchInputRef}
-          searchResults={searchResults}
-          onSelectSearchResult={handleSelectSearchResult}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onSelectMapLens={handleSelectMapLens}
           workspaces={workspaces}
           activeWorkspaceId={activeWorkspaceId}
           onSelectWorkspace={(id) => {
-            if (!confirmLeaveDirtyBoard()) return;
+            if (!board.confirmLeaveDirtyBoard()) return;
             void handleSelectWorkspace(id);
           }}
           onCreateWorkspace={(name) => void handleCreateWorkspace(name)}
           authMe={authMe}
-          boards={boards}
-          activeBoardId={activeBoardId}
-          boardDirty={boardDirty}
-          onRenameBoard={handleRenameBoard}
+          boards={board.boards}
+          activeBoardId={board.activeBoardId}
+          boardDirty={board.boardDirty}
+          onRenameBoard={board.handleRenameBoard}
           onSelectLive={() => {
-            if (!confirmLeaveDirtyBoard()) return;
-            setActiveBoardId(null);
+            if (!board.confirmLeaveDirtyBoard()) return;
+            board.setActiveBoardId(null);
           }}
           onSelectBoard={(id) => {
-            if (id !== activeBoardId && !confirmLeaveDirtyBoard()) return;
-            setActiveBoardId(id);
+            if (id !== board.activeBoardId && !board.confirmLeaveDirtyBoard()) return;
+            board.setActiveBoardId(id);
           }}
-          onDuplicateLive={() => void handleDuplicateLive()}
+          onDuplicateLive={() => {
+            if (!board.confirmLeaveDirtyBoard()) return;
+            void board.handleDuplicateLive();
+          }}
           onCreateBlankBoard={() => {
-            if (!confirmLeaveDirtyBoard()) return;
-            void handleCreateBlankBoard();
+            if (!board.confirmLeaveDirtyBoard()) return;
+            void board.handleCreateBlankBoard();
           }}
-          onDeleteBoard={(id) => void handleDeleteBoard(id)}
+          onDeleteBoard={(id) => void board.handleDeleteBoard(id)}
           isEmpty={isEmpty}
           isBlankBoard={isBlankBoard}
           liveRefresh={liveRefresh}
           onToggleLiveRefresh={() => setLiveRefresh((v) => !v)}
           heuristicsEnabled={heuristicsEnabled}
           findingsCount={findings.length}
-          onToggleHeuristics={() => {
-            setHeuristicsEnabled((prev) => {
-              const next = !prev;
-              if (next) {
-                setInspectorOpen(true);
-              } else {
-                setActiveFindingId(null);
-                if (!selection) {
-                  setInspectorOpen(false);
-                }
-              }
-              return next;
-            });
-          }}
+          onToggleHeuristics={handleToggleHeuristics}
           scrapeStatuses={scrapeStatuses}
           onRunScrapers={() => void handleRunScrapers()}
           releaseSnapshots={releaseSnapshots}
@@ -1419,7 +1303,7 @@ export const App: React.FC = () => {
             dropzoneDisabled
               ? undefined
               : () => {
-                  if (!confirmLeaveDirtyBoard()) return;
+                  if (!board.confirmLeaveDirtyBoard()) return;
                   enterDropzoneMode();
                 }
           }
@@ -1432,18 +1316,7 @@ export const App: React.FC = () => {
             showToast(w === "all" ? "Showing all services" : `Activity window: ${w}`);
           }}
           showEdgeFlow={showEdgeFlow}
-          onToggleEdgeFlow={() => {
-            setShowEdgeFlow((prev) => {
-              const next = !prev;
-              try {
-                window.localStorage.setItem("aine.edgeFlow", next ? "1" : "0");
-              } catch {
-                // ignore storage errors
-              }
-              showToast(next ? "Live Traffic Flow enabled" : "Live Traffic Flow disabled");
-              return next;
-            });
-          }}
+          onToggleEdgeFlow={handleToggleEdgeFlow}
           domains={domainSummaries}
           activeDomain={activeDomain}
           collapsedDomains={collapsedDomains}
@@ -1557,7 +1430,7 @@ export const App: React.FC = () => {
               topology={effectiveTopology}
               selection={selection}
               focusTarget={focusTarget}
-              errorCountByService={telemetrySummary?.errorCountByService}
+              errorCountByService={telemetry.telemetrySummary?.errorCountByService}
               collapsed={!explorerOpen}
               onToggleCollapse={() => setExplorerOpen(false)}
               onSelect={(sel) => {
@@ -1627,14 +1500,14 @@ export const App: React.FC = () => {
                   <button
                     className="btn"
                     onClick={() => {
-                      if (!confirmLeaveDirtyBoard()) return;
+                      if (!board.confirmLeaveDirtyBoard()) return;
                       enterDropzoneMode();
                     }}
                   >
                     Local Dropzone (Private)
                   </button>
                 )}
-                <button className="btn" onClick={() => void handleCreateBlankBoard()} disabled={isBusy}>
+                <button className="btn" onClick={() => void board.handleCreateBlankBoard()} disabled={isBusy}>
                   + Blank Board
                 </button>
               </div>
@@ -1673,13 +1546,13 @@ export const App: React.FC = () => {
               readOnly={isReadOnly}
               showDraftOverlay={showDraftOverlay}
               draft={currentDraft}
-              savingBoard={savingBoard}
-              onAddDraftEdge={handleAddDraftEdge}
-              onSaveBoard={() => void handleSaveBoard()}
-              onClearBoard={handleClearBoard}
-              onResetBoardPositions={handleResetBoardPositions}
-              onShareBoard={() => void handleShareBoard()}
-              onRevokeShareBoard={() => void handleRevokeShareBoard()}
+              savingBoard={board.savingBoard}
+              onAddDraftEdge={board.handleAddDraftEdge}
+              onSaveBoard={() => void board.handleSaveBoard()}
+              onClearBoard={board.handleClearBoard}
+              onResetBoardPositions={board.handleResetBoardPositions}
+              onShareBoard={() => void board.handleShareBoard()}
+              onRevokeShareBoard={() => void board.handleRevokeShareBoard()}
               onBackgroundClick={() => {
                 setSelection(null);
                 if (!heuristicsEnabled) {
@@ -1689,9 +1562,9 @@ export const App: React.FC = () => {
               onSelect={handleSelect}
               onToggleExpandGroup={handleToggleExpandGroup}
               onOpenDrilldown={handleOpenDrilldown}
-              onMoveNode={handleMoveNode}
+              onMoveNode={board.handleMoveNode}
               onMoveDraftNode={(id, pos) =>
-                updateActiveBoard(
+                board.updateActiveBoard(
                   (prev) => ({
                     ...prev,
                     addedNodes: prev.addedNodes.map((n) => (n.id === id ? { ...n, ...pos } : n)),
@@ -1700,7 +1573,7 @@ export const App: React.FC = () => {
                 )
               }
               onMoveDraftNote={(id, pos) =>
-                updateActiveBoard(
+                board.updateActiveBoard(
                   (prev) => ({
                     ...prev,
                     notes: prev.notes.map((n) => (n.id === id ? { ...n, ...pos } : n)),
@@ -1709,7 +1582,7 @@ export const App: React.FC = () => {
                 )
               }
               onMoveDraftContainer={(id, pos) =>
-                updateActiveBoard(
+                board.updateActiveBoard(
                   (prev) => {
                     const prevCont = (prev.addedContainers ?? []).find((c) => c.id === id);
                     const dx = prevCont ? pos.x - prevCont.x : 0;
@@ -1727,61 +1600,61 @@ export const App: React.FC = () => {
                   false
                 )
               }
-              onAddDraftNodeAt={handleAddDraftNodeAt}
-              onAddDraftContainerAt={handleAddDraftContainerAt}
-              onAddDraftNoteAt={handleAddDraftNoteAt}
+              onAddDraftNodeAt={board.handleAddDraftNodeAt}
+              onAddDraftContainerAt={board.handleAddDraftContainerAt}
+              onAddDraftNoteAt={board.handleAddDraftNoteAt}
               onRenameDraftNode={(id, name) =>
-                updateActiveBoard((prev) => ({
+                board.updateActiveBoard((prev) => ({
                   ...prev,
                   addedNodes: prev.addedNodes.map((n) => (n.id === id ? { ...n, name } : n)),
                 }))
               }
               onRenameDraftContainer={(id, name) =>
-                updateActiveBoard((prev) => ({
+                board.updateActiveBoard((prev) => ({
                   ...prev,
                   addedContainers: (prev.addedContainers ?? []).map((c) => (c.id === id ? { ...c, name } : c)),
                 }))
               }
               onRenameDraftNote={(id, text) =>
-                updateActiveBoard((prev) => ({
+                board.updateActiveBoard((prev) => ({
                   ...prev,
                   notes: prev.notes.map((n) => (n.id === id ? { ...n, text } : n)),
                 }))
               }
               onRenameDraftEdge={(id, label) =>
-                updateActiveBoard((prev) => ({
+                board.updateActiveBoard((prev) => ({
                   ...prev,
                   addedEdges: prev.addedEdges.map((e) => (e.id === id ? { ...e, label: label || undefined } : e)),
                 }))
               }
               onRemoveDraftNode={(id) =>
-                updateActiveBoard((prev) => ({
+                board.updateActiveBoard((prev) => ({
                   ...prev,
                   addedNodes: prev.addedNodes.filter((n) => n.id !== id),
                   addedEdges: prev.addedEdges.filter((e) => e.from !== id && e.to !== id),
                 }))
               }
               onRemoveDraftContainer={(id) =>
-                updateActiveBoard((prev) => ({
+                board.updateActiveBoard((prev) => ({
                   ...prev,
                   addedContainers: (prev.addedContainers ?? []).filter((c) => c.id !== id),
                   addedNodes: prev.addedNodes.map((n) => (n.containerId === id ? { ...n, containerId: undefined } : n)),
                 }))
               }
               onRemoveDraftNote={(id) =>
-                updateActiveBoard((prev) => ({
+                board.updateActiveBoard((prev) => ({
                   ...prev,
                   notes: prev.notes.filter((n) => n.id !== id),
                 }))
               }
               onRemoveDraftEdge={(id) =>
-                updateActiveBoard((prev) => ({
+                board.updateActiveBoard((prev) => ({
                   ...prev,
                   addedEdges: prev.addedEdges.filter((e) => e.id !== id),
                 }))
               }
               onDuplicateDraftNode={(id) =>
-                updateActiveBoard((prev) => {
+                board.updateActiveBoard((prev) => {
                   const src = prev.addedNodes.find((n) => n.id === id);
                   if (!src) return prev;
                   return {
@@ -1793,13 +1666,13 @@ export const App: React.FC = () => {
                   };
                 })
               }
-              canUndo={boardPast.length > 0}
-              canRedo={boardFuture.length > 0}
-              onUndo={handleUndoBoard}
-              onRedo={handleRedoBoard}
-              onAutoLayoutBoard={handleAutoLayoutBoard}
-              onInsertTemplate={handleInsertTemplate}
-              errorCountByService={telemetrySummary?.errorCountByService}
+              canUndo={board.boardPast.length > 0}
+              canRedo={board.boardFuture.length > 0}
+              onUndo={board.handleUndoBoard}
+              onRedo={board.handleRedoBoard}
+              onAutoLayoutBoard={board.handleAutoLayoutBoard}
+              onInsertTemplate={board.handleInsertTemplate}
+              errorCountByService={telemetry.telemetrySummary?.errorCountByService}
               highlightedNodeIds={combinedHighlightedNodes}
               highlightedEdgeIds={combinedHighlightedEdges}
               diffNodeStatus={mergedDiffView?.nodeStatus}
@@ -1812,17 +1685,17 @@ export const App: React.FC = () => {
               }}
               safeInsets={(() => {
                 const EXPLORER_W = 280;
-                const EXPLORER_LEFT = 16;
+                const EXPLORER_LEFT = 12;
                 const PALETTE_LEFT_SHIFTED = 308;
                 const PALETTE_W = 44;
                 const DOCK_H = 40;
-                const DOCK_GAP = 16;
+                const DOCK_BOTTOM_GAP = 14;
                 const PANEL_GAP = 16;
                 return {
-                  top: embedMode ? 24 : 76,
-                  right: inspectorOpen && !embedMode ? 16 + 312 + PANEL_GAP : 24,
+                  top: embedMode ? 24 : 68,
+                  right: inspectorOpen && !embedMode ? 12 + 312 + PANEL_GAP : 24,
                   bottom: telemetryOpenVisible
-                    ? compactTelemetryHeight + 32 + DOCK_H + DOCK_GAP
+                    ? compactTelemetryHeight + DOCK_BOTTOM_GAP + DOCK_H + 44
                     : 76,
                   left: embedMode
                     ? 24
@@ -1836,20 +1709,22 @@ export const App: React.FC = () => {
                 };
               })()}
               explorerOpen={explorerOpen && !embedMode}
-              boardDirty={boardDirty}
+              boardDirty={board.boardDirty}
               boardInfoOpen={inspectorOpen && !selection}
               onOpenBoardInfo={() => {
                 setSelection(null);
                 setInspectorOpen(true);
               }}
-              onCommitMove={handleCommitMove}
+              onCommitMove={board.handleCommitMove}
               onClickServiceErrors={(svc) => {
                 setSelection({ type: "service", service: svc });
                 setInspectorOpen(true);
-                setTelemetryTab("errors");
-                setTelemetryOpen(true);
+                telemetry.setTelemetryTab("errors");
+                telemetry.setTelemetryOpen(true);
               }}
               centerNodeRequest={centerNodeRequest}
+              shortcutsDisabled={commandPaletteOpen}
+              onDraftSelectionChange={setHasSelectedDraft}
             />
           )}
 
@@ -1863,11 +1738,7 @@ export const App: React.FC = () => {
               onSelectFinding={setActiveFindingId}
               bindings={bindings}
               draftMode={!isReadOnly}
-              canEdit={
-                sharedView === null &&
-                activeDiff === null &&
-                (!authMe || authMe.role === "editor" || authMe.role === "admin")
-              }
+              canEdit={sharedView === null && activeDiff === null && canEdit}
               onUpdateServiceOwner={handleUpdateServiceOwner}
               focusTarget={focusTarget}
               onToggleFocus={(target) => {
@@ -1879,24 +1750,24 @@ export const App: React.FC = () => {
                 }
               }}
               isEdgeRemoved={(id) => currentDraft.removedEdges.includes(id)}
-              onToggleRemoveEdge={handleToggleRemoveEdge}
+              onToggleRemoveEdge={board.handleToggleRemoveEdge}
               onOpenDrilldown={handleOpenDrilldown}
               onSelectService={(svc) => handleSelect({ type: "service", service: svc })}
               onOpenTelemetry={(tab, svc) => {
                 if (svc) {
                   setSelection({ type: "service", service: svc });
                 }
-                setTelemetryTab(tab);
-                setTelemetryOpen(true);
+                telemetry.setTelemetryTab(tab);
+                telemetry.setTelemetryOpen(true);
               }}
               staleServiceIds={staleServiceIds}
               boardStatus={currentDraft.status}
               boardComments={currentDraft.comments}
-              boardVersions={boardVersions}
-              onUpdateBoardStatus={(st) => void handleUpdateBoardStatus(st)}
-              onAddBoardComment={(targetId, text) => void handleAddBoardComment(targetId, text)}
-              onResolveBoardComment={(cid, res) => void handleResolveBoardComment(cid, res)}
-              onRestoreBoardVersion={(vid) => void handleRestoreBoardVersion(vid)}
+              boardVersions={board.boardVersions}
+              onUpdateBoardStatus={(st) => void board.handleUpdateBoardStatus(st)}
+              onAddBoardComment={(targetId, text) => void board.handleAddBoardComment(targetId, text)}
+              onResolveBoardComment={(cid, res) => void board.handleResolveBoardComment(cid, res)}
+              onRestoreBoardVersion={(vid) => void board.handleRestoreBoardVersion(vid)}
               onClose={() => {
                 setSelection(null);
                 setInspectorOpen(false);
@@ -1919,22 +1790,30 @@ export const App: React.FC = () => {
 
       {!drilldownService && !embedMode && !isEmpty && (
         <TelemetryDrawer
-          open={telemetryOpen}
-          onToggleOpen={() => setTelemetryOpen((v) => !v)}
-          height={telemetryHeight}
-          onHeightChange={handleTelemetryHeightChange}
-          activeTab={telemetryTab}
-          onSelectTab={setTelemetryTab}
+          open={telemetry.telemetryOpen}
+          onToggleOpen={() => telemetry.setTelemetryOpen((v) => !v)}
+          height={telemetry.telemetryHeight}
+          onHeightChange={telemetry.handleTelemetryHeightChange}
+          activeTab={telemetry.telemetryTab}
+          onSelectTab={telemetry.setTelemetryTab}
           selectedService={selection?.type === "service" ? selection.service : null}
-          summary={telemetrySummary}
-          activeHighlightedTraceId={highlightedTraceId}
+          summary={telemetry.telemetrySummary}
+          activeHighlightedTraceId={telemetry.highlightedTraceId}
           onHighlightTraceOnMap={(traceId, nodeIds) => {
-            setHighlightedTraceId(traceId);
-            setHighlightedTraceNodes(nodeIds);
+            telemetry.setTraceHighlight(traceId, nodeIds);
             if (traceId) {
               showToast(`Highlighted trace ${traceId.slice(0, 12)} on map (${nodeIds.length} nodes)`);
             }
           }}
+        />
+      )}
+
+      {!drilldownService && !embedMode && (
+        <CommandPalette
+          open={commandPaletteOpen}
+          items={commandPaletteItems}
+          onClose={() => setCommandPaletteOpen(false)}
+          onExecute={handleExecuteCommand}
         />
       )}
 

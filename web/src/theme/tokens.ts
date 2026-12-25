@@ -59,9 +59,9 @@ export const ATLAS_THEME_TOKENS: Record<ThemeMode, CanvasThemeTokens> = {
     edgeHealth: {
       healthy: "#10b981",
       degraded: "#f59e0b",
-      critical: "#ef4444",
+      critical: "#dc2626",
     },
-    accent: "#3b82f6",
+    accent: "#2563eb",
     activeStatus: "#10b981",
     staleStatus: "#94a3b8",
     shadowColor: "#0f172a",

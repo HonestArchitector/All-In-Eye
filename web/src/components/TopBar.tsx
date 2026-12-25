@@ -24,9 +24,8 @@ export interface SearchResultItem {
 interface TopBarProps {
   search: string;
   onSearchChange: (val: string) => void;
-  searchInputRef?: React.RefObject<HTMLInputElement | null>;
-  searchResults?: SearchResultItem[];
-  onSelectSearchResult?: (item: SearchResultItem) => void;
+  onOpenCommandPalette?: () => void;
+  onSelectMapLens?: () => void;
   workspaces: Workspace[];
   activeWorkspaceId: string;
   onSelectWorkspace: (workspaceId: string) => void;
@@ -89,9 +88,8 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({
   search,
   onSearchChange,
-  searchInputRef,
-  searchResults = [],
-  onSelectSearchResult,
+  onOpenCommandPalette,
+  onSelectMapLens,
   workspaces,
   activeWorkspaceId,
   onSelectWorkspace,
@@ -150,13 +148,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   isBlankBoard = false,
   isBusy,
 }) => {
-  const [openMenu, setOpenMenu] = useState<"spaces" | "export" | "sources" | "diff" | "view" | null>(null);
+  const [openMenu, setOpenMenu] = useState<"spaces" | "export" | "sources" | "diff" | "view" | "flows" | null>(null);
   const [snapshotLabel, setSnapshotLabel] = useState("");
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const [editingBoardName, setEditingBoardName] = useState(false);
   const [boardNameDraft, setBoardNameDraft] = useState("");
-  const [searchFocused, setSearchFocused] = useState(false);
-  const [searchActiveIdx, setSearchActiveIdx] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const k8sInputRef = useRef<HTMLInputElement | null>(null);
   const codeownersInputRef = useRef<HTMLInputElement | null>(null);
@@ -167,26 +163,33 @@ export const TopBar: React.FC<TopBarProps> = ({
   const isAdmin = !authMe || authMe.role === "admin";
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
   const activeBoard = boards.find((b) => b.id === activeBoardId) ?? null;
+  const isMapLensActive = !heuristicsEnabled && !activeFlowId && !activeDiffLabel;
 
   useEffect(() => {
     setEditingBoardName(false);
   }, [activeBoardId]);
 
   useEffect(() => {
-    setSearchActiveIdx(0);
-  }, [search]);
-
-  useEffect(() => {
-    if (!openMenu && !searchFocused) return;
+    if (!openMenu) return;
     const onPointerDown = (e: MouseEvent) => {
       if (barRef.current && !barRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
-        setSearchFocused(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpenMenu(null);
       }
     };
     window.addEventListener("mousedown", onPointerDown);
-    return () => window.removeEventListener("mousedown", onPointerDown);
-  }, [openMenu, searchFocused]);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [openMenu]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -239,6 +242,17 @@ export const TopBar: React.FC<TopBarProps> = ({
     setEditingBoardName(false);
   };
 
+  const handleMapLensClick = () => {
+    setOpenMenu(null);
+    if (onSelectMapLens) {
+      onSelectMapLens();
+      return;
+    }
+    if (heuristicsEnabled) onToggleHeuristics();
+    if (activeFlowId) onSelectFlow(null);
+    if (activeDiffLabel) onExitDiff();
+  };
+
   const activeViewFilters =
     (activeDomain ? 1 : 0) +
     (timeWindow !== "all" ? 1 : 0) +
@@ -247,8 +261,6 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   const wsPrefix =
     activeWorkspace && activeWorkspace.id !== "default" ? `${activeWorkspace.name} / ` : "";
-
-  const showSearchDropdown = searchFocused && search.trim().length > 0 && searchResults.length > 0;
 
   return (
     <header className="floating-topbar" ref={barRef}>
@@ -265,7 +277,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
 
         <div className="brand" title="All In Eye (AINE)">
-          <AineLogo size={28} />
+          <AineLogo size={24} />
           <span className="brand-title">All In Eye</span>
         </div>
 
@@ -281,7 +293,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             {activeBoard ? (
               <>
                 <BoardIcon size={13} color="var(--accent)" />
-                <span>
+                <span className="space-selector-label">
                   {wsPrefix}
                   {activeBoard.name}
                 </span>
@@ -293,7 +305,9 @@ export const TopBar: React.FC<TopBarProps> = ({
               <>
                 <span className="live-indicator-dot" />
                 <LockIcon size={12} color="var(--muted)" />
-                <span>{wsPrefix ? `${wsPrefix}Live` : "Live Architecture"}</span>
+                <span className="space-selector-label">
+                  {wsPrefix ? `${wsPrefix}Live` : "Live Architecture"}
+                </span>
               </>
             )}
             <ChevronDownIcon size={12} color="var(--muted)" />
@@ -480,70 +494,125 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Right Floating Island: Search + Contextual Controls + Export & Embed + Theme */}
+      {/* Right Floating Island: Command Trigger + Lens Switcher + Controls + Export + Theme */}
       <div className="island island-right">
         {!isEmpty && (
-          <div className="dropdown" style={{ position: "relative" }}>
-            <div className="search-wrap">
-              <SearchIcon size={14} />
-              <input
-                ref={searchInputRef}
-                id="aine-search"
-                name="aine-search"
-                type="search"
-                className="search-input-clean"
-                placeholder="Search..."
-                value={search}
-                onFocus={() => setSearchFocused(true)}
-                onChange={(e) => {
-                  onSearchChange(e.target.value);
-                  setSearchFocused(true);
-                }}
-                onKeyDown={(e) => {
-                  if (!showSearchDropdown) return;
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    setSearchActiveIdx((i) => Math.min(searchResults.length - 1, i + 1));
-                  } else if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    setSearchActiveIdx((i) => Math.max(0, i - 1));
-                  } else if (e.key === "Enter") {
-                    e.preventDefault();
-                    const picked = searchResults[searchActiveIdx] ?? searchResults[0];
-                    if (picked && onSelectSearchResult) {
-                      onSelectSearchResult(picked);
-                      setSearchFocused(false);
-                    }
-                  } else if (e.key === "Escape") {
-                    setSearchFocused(false);
-                  }
-                }}
-              />
-              {!search && <span className="search-kbd">/</span>}
-            </div>
-
-            {showSearchDropdown && onSelectSearchResult && (
-              <div className="dropdown-menu dropdown-menu-left" style={{ minWidth: 260, maxHeight: 280, overflowY: "auto" }}>
-                <div className="dropdown-label">Matches ({searchResults.length})</div>
-                {searchResults.slice(0, 12).map((item, idx) => (
-                  <button
-                    key={`${item.kind}-${item.id}`}
-                    className={`dropdown-item ${idx === searchActiveIdx ? "dropdown-item-active" : ""}`}
-                    onMouseEnter={() => setSearchActiveIdx(idx)}
-                    onClick={() => {
-                      onSelectSearchResult(item);
-                      setSearchFocused(false);
-                    }}
-                  >
-                    <span className="truncate" style={{ maxWidth: 165 }}>
-                      {item.label}
-                    </span>
-                    <span className="dropdown-hint">{item.meta ?? item.kind}</span>
-                  </button>
-                ))}
-              </div>
+          <div className="topbar-search-cluster">
+            <button
+              type="button"
+              className="cmdk-trigger"
+              onClick={onOpenCommandPalette}
+              title="Open Command Palette (Cmd/Ctrl+K or /)"
+              aria-label="Open Command Palette"
+            >
+              <SearchIcon size={13} />
+              <span className="cmdk-trigger-label">Search / Commands</span>
+              <kbd className="search-kbd">⌘K</kbd>
+            </button>
+            {search.trim().length > 0 && (
+              <span className="active-search-chip" title={`Filtering canvas by "${search}"`}>
+                <span className="active-search-chip-text">{search}</span>
+                <button
+                  type="button"
+                  className="active-search-chip-clear"
+                  aria-label="Clear search filter"
+                  onClick={() => onSearchChange("")}
+                >
+                  ×
+                </button>
+              </span>
             )}
           </div>
+        )}
+
+        {!isEmpty && !isBlankBoard && (
+          <>
+            <div className="island-divider" />
+            <div className="lens-switcher" role="group" aria-label="View lens">
+              <button
+                type="button"
+                className={`lens-btn ${isMapLensActive ? "lens-btn-active" : ""}`}
+                onClick={handleMapLensClick}
+                title="Default architecture map view"
+              >
+                Map
+              </button>
+              <button
+                type="button"
+                className={`lens-btn ${heuristicsEnabled ? "lens-btn-findings-active" : ""}`}
+                onClick={onToggleHeuristics}
+                title="Toggle factual cross-service heuristics layer (shared tables, orphan topics, cycles, blast radius)"
+              >
+                <span>Findings</span>
+                {findingsCount > 0 && <span className="findings-count-badge">{findingsCount}</span>}
+              </button>
+              {flows.length > 0 && (
+                <div className="dropdown">
+                  <button
+                    type="button"
+                    className={`lens-btn ${activeFlowId ? "lens-btn-active" : ""}`}
+                    onClick={() => setOpenMenu((m) => (m === "flows" ? null : "flows"))}
+                    title="Inspect step-by-step user flows"
+                  >
+                    <span>Flows</span>
+                    <ChevronDownIcon size={11} />
+                  </button>
+                  {openMenu === "flows" && (
+                    <div className="dropdown-menu" style={{ minWidth: 220 }}>
+                      <div className="dropdown-label">User Flows ({flows.length})</div>
+                      {flows.map((f) => {
+                        const isPlaying = activeFlowId === f.id;
+                        return (
+                          <button
+                            key={f.id}
+                            className={`dropdown-item ${isPlaying ? "dropdown-item-active" : ""}`}
+                            onClick={() => {
+                              onSelectFlow(isPlaying ? null : f.id);
+                              setOpenMenu(null);
+                            }}
+                          >
+                            <span>{f.name}</span>
+                            <span className="dropdown-hint">{f.steps.length} steps</span>
+                          </button>
+                        );
+                      })}
+                      {activeFlowId && (
+                        <>
+                          <div className="dropdown-sep" />
+                          <button
+                            className="dropdown-item"
+                            onClick={() => {
+                              onSelectFlow(null);
+                              setOpenMenu(null);
+                            }}
+                          >
+                            <span>Exit Flow</span>
+                            <span className="dropdown-hint">Esc</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+              {activeDiffLabel && (
+                <span className="lens-btn lens-btn-diff-active">
+                  <span className="lens-diff-label" title={`Diff active: ${activeDiffLabel}`}>
+                    Diff
+                  </span>
+                  <button
+                    type="button"
+                    className="lens-diff-exit"
+                    aria-label="Exit diff mode"
+                    title="Exit Diff Mode (Esc)"
+                    onClick={onExitDiff}
+                  >
+                    ×
+                  </button>
+                </span>
+              )}
+            </div>
+          </>
         )}
 
         {!isEmpty && !isBlankBoard && <div className="island-divider" />}
@@ -826,22 +895,17 @@ export const TopBar: React.FC<TopBarProps> = ({
               )}
             </div>
 
-            <button
-              className={`btn btn-sm ${heuristicsEnabled ? "btn-findings-active" : ""}`}
-              onClick={onToggleHeuristics}
-              title="Toggle factual cross-service heuristics layer (shared tables, orphan topics, cycles, blast radius)"
-            >
-              <span>Findings</span>
-              {findingsCount > 0 && <span className="findings-count-badge">{findingsCount}</span>}
-            </button>
-
             <div className="dropdown">
               <button
                 className={`btn btn-sm ${activeDiffLabel ? "btn-findings-active" : ""}`}
                 onClick={() => setOpenMenu((m) => (m === "diff" ? null : "diff"))}
-                title="Save release snapshots and compare topology changes"
+                title={
+                  activeDiffLabel
+                    ? `Comparing release ${activeDiffLabel} against live topology`
+                    : "Save release snapshots and compare topology changes"
+                }
               >
-                <span>{activeDiffLabel ? `Diff: ${activeDiffLabel}` : "Diff"}</span>
+                <span>Diff</span>
                 <ChevronDownIcon size={12} />
               </button>
               {openMenu === "diff" && (

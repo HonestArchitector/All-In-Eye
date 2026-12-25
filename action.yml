@@ -1,0 +1,131 @@
+name: "All In Eye — Architecture PR Impact"
+description: "Post a Mermaid architecture diff, 2-hop blast radius, and affected teams on every Pull Request from Docker Compose, Kubernetes YAML, and CODEOWNERS."
+author: "All In Eye"
+branding:
+  icon: "eye"
+  color: "blue"
+
+inputs:
+  compose-files:
+    description: "Comma-separated path(s) or directory of docker-compose YAML files (auto-detected if omitted with k8s-paths)"
+    required: false
+    default: ""
+  k8s-paths:
+    description: "Comma-separated path(s) or directory of Kubernetes YAML manifests (auto-detected if omitted with compose-files)"
+    required: false
+    default: ""
+  codeowners:
+    description: "Optional path to CODEOWNERS file for team ownership enrichment (auto-detected if omitted)"
+    required: false
+    default: ""
+  catalog:
+    description: "Optional comma-separated Backstage catalog-info.yaml file(s) or directory (auto-detected if omitted)"
+    required: false
+    default: ""
+  base-ref:
+    description: "Git base branch/ref for offline baseline comparison (defaults to github.base_ref)"
+    required: false
+    default: ""
+  aine-url:
+    description: "Optional live All In Eye server URL for baseline topology comparison and UI deep-links"
+    required: false
+    default: ""
+  aine-token:
+    description: "Optional bearer token for authenticating against aine-url"
+    required: false
+    default: ""
+  workspace:
+    description: "All In Eye workspace ID"
+    required: false
+    default: "default"
+  facts:
+    description: "Optional path to Iris facts.json for code-level module/file bindings"
+    required: false
+    default: ""
+  service:
+    description: "Service ID or name associated with the facts input"
+    required: false
+    default: ""
+  mermaid:
+    description: "Include Mermaid architectural diff diagram in the PR comment (true/false)"
+    required: false
+    default: "true"
+  fail-on-findings:
+    description: "Exit with code 2 when new architectural findings match threshold: none | high | any"
+    required: false
+    default: "none"
+  comment:
+    description: "Post or update the PR comment with the impact report (true/false)"
+    required: false
+    default: "true"
+  comment-if-empty:
+    description: "Create a new PR comment even when no topology changes are detected (true/false)"
+    required: false
+    default: "false"
+  github-token:
+    description: "GitHub token used to post or update PR comments"
+    required: false
+    default: ${{ github.token }}
+  version:
+    description: "Release version tag of aine-pr to download (e.g. v0.5.0), latest, or source to build locally"
+    required: false
+    default: "latest"
+
+outputs:
+  has-changes:
+    description: "Whether structural topology changes were detected (true/false)"
+    value: ${{ steps.aine.outputs.has_changes }}
+  added-services:
+    description: "Number of added services"
+    value: ${{ steps.aine.outputs.added_services }}
+  removed-services:
+    description: "Number of removed services"
+    value: ${{ steps.aine.outputs.removed_services }}
+  added-edges:
+    description: "Number of added dependency edges"
+    value: ${{ steps.aine.outputs.added_edges }}
+  removed-edges:
+    description: "Number of removed dependency edges"
+    value: ${{ steps.aine.outputs.removed_edges }}
+  blast-radius-count:
+    description: "Total number of services in the 2-hop blast radius"
+    value: ${{ steps.aine.outputs.blast_radius_count }}
+  affected-teams:
+    description: "Comma-separated list of affected team owners"
+    value: ${{ steps.aine.outputs.affected_teams }}
+  new-findings-count:
+    description: "Number of newly introduced architectural findings"
+    value: ${{ steps.aine.outputs.new_findings_count }}
+  report-path:
+    description: "Filesystem path to the generated Markdown report"
+    value: ${{ steps.aine.outputs.report_path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run All In Eye PR Impact Analysis
+      id: aine
+      shell: bash
+      env:
+        INPUT_COMPOSE_FILES: ${{ inputs.compose-files }}
+        INPUT_K8S_PATHS: ${{ inputs.k8s-paths }}
+        INPUT_CODEOWNERS: ${{ inputs.codeowners }}
+        INPUT_CATALOG: ${{ inputs.catalog }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        INPUT_AINE_URL: ${{ inputs.aine-url }}
+        INPUT_AINE_TOKEN: ${{ inputs.aine-token }}
+        INPUT_WORKSPACE: ${{ inputs.workspace }}
+        INPUT_FACTS: ${{ inputs.facts }}
+        INPUT_SERVICE: ${{ inputs.service }}
+        INPUT_MERMAID: ${{ inputs.mermaid }}
+        INPUT_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_COMMENT_IF_EMPTY: ${{ inputs.comment-if-empty }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_BASE_REF: ${{ github.base_ref }}
+        GH_REPOSITORY: ${{ github.repository }}
+        GH_API_URL: ${{ github.api_url }}
+        GH_EVENT_PATH: ${{ github.event_path }}
+        GH_PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: bash "${GITHUB_ACTION_PATH}/deploy/ci/aine-pr-action.sh"

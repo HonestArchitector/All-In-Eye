@@ -98,6 +98,8 @@ interface AtlasCanvasProps {
   onCommitMove?: () => void;
   onClickServiceErrors?: (service: Service) => void;
   centerNodeRequest?: { id: string; seq: number } | null;
+  shortcutsDisabled?: boolean;
+  onDraftSelectionChange?: (hasSelection: boolean) => void;
 }
 
 function formatMiniTelemetry(service: Service): string | null {
@@ -171,6 +173,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   onCommitMove,
   onClickServiceErrors,
   centerNodeRequest,
+  shortcutsDisabled = false,
+  onDraftSelectionChange,
 }) => {
   const [viewport, setViewport] = useState<ViewportTransform>({ x: 0, y: 0, zoom: 1 });
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -222,31 +226,37 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     }
   }, [readOnly]);
 
-  // Keyboard shortcuts for Board Editor 2.0
   useEffect(() => {
-    if (readOnly) return;
+    onDraftSelectionChange?.(Boolean(selectedDraft));
+  }, [selectedDraft, onDraftSelectionChange]);
+
+  useEffect(() => {
+    return () => {
+      onDraftSelectionChange?.(false);
+    };
+  }, [onDraftSelectionChange]);
+
+  // Keyboard shortcuts for Board Editor 2.0 (undo/redo owned by useKeyboardShortcuts)
+  useEffect(() => {
+    if (readOnly || shortcutsDisabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
         return;
       }
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === "z" && !e.shiftKey) {
-        e.preventDefault();
-        onUndo?.();
-        return;
-      }
-      if ((mod && e.key.toLowerCase() === "z" && e.shiftKey) || (mod && e.key.toLowerCase() === "y")) {
-        e.preventDefault();
-        onRedo?.();
-        return;
-      }
       if (mod && e.key.toLowerCase() === "d" && selectedDraft?.kind === "node") {
         e.preventDefault();
         onDuplicateDraftNode?.(selectedDraft.id);
         return;
       }
-      if ((e.key === "Delete" || e.key === "Backspace") && selectedDraft) {
+      if ((e.key === "Delete" || e.key === "Backspace") && selectedDraft && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         if (selectedDraft.kind === "node") onRemoveDraftNode(selectedDraft.id);
         else if (selectedDraft.kind === "container") onRemoveDraftContainer?.(selectedDraft.id);
@@ -292,9 +302,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     readOnly,
+    shortcutsDisabled,
     selectedDraft,
-    onUndo,
-    onRedo,
     onDuplicateDraftNode,
     onRemoveDraftNode,
     onRemoveDraftContainer,
@@ -1295,6 +1304,16 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                     : edgeHealth.reason}
                 </title>
                 <path d={geom.d} fill="none" stroke="transparent" strokeWidth={14} />
+                <path
+                  d={geom.d}
+                  fill="none"
+                  stroke={tokens.canvasBg}
+                  strokeWidth={edgeStrokeWidth + 3.4}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity={removed ? 0.45 : dimmed ? 0.2 : 0.88}
+                  pointerEvents="none"
+                />
                 <path
                   d={geom.d}
                   className={flowClassName}

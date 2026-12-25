@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import type { FocusTarget } from "../domain/focus";
 import type { Topology } from "../domain/types";
+import { useScrollFades } from "../hooks/useScrollFades";
 import { CloseIcon, ContainerIcon, FocusTargetIcon, ServiceIcon } from "./Icons";
 import type { Selection } from "./InspectorPanel";
 
@@ -26,6 +27,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
   onToggleFocus,
 }) => {
   const [filter, setFilter] = useState("");
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const q = filter.trim().toLowerCase();
 
@@ -62,6 +64,14 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
       .filter((c) => c.resources.length > 0 || c.name.toLowerCase().includes(q));
   }, [topology.containers, q]);
 
+  const filteredServicesCount = useMemo(
+    () => groupedServices.reduce((sum, [, list]) => sum + list.length, 0),
+    [groupedServices]
+  );
+
+  const scrollKey = `${groupedServices.length}:${filteredServicesCount}:${filteredContainers.length}:${q}:${collapsed}`;
+  const { hasScrollTop, hasScrollBottom, onScroll } = useScrollFades(scrollRef, scrollKey);
+
   if (collapsed) {
     return null;
   }
@@ -93,112 +103,122 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
         style={{ width: "100%" }}
       />
 
-      <div className="explorer-section">
-        <div className="explorer-section-label">
-          <span>Services</span>
-          <span className="explorer-count">{topology.services.length}</span>
-        </div>
-        {groupedServices.length === 0 ? (
-          <div className="muted" style={{ fontSize: 12, padding: "4px 6px" }}>
-            No matching services
-          </div>
-        ) : (
-          groupedServices.map(([domainName, list]) => (
-            <div key={domainName} style={{ marginBottom: showDomainHeaders ? 6 : 0 }}>
-              {showDomainHeaders && (
-                <div className="explorer-domain-sublabel">
-                  <span>{domainName}</span>
-                  <span>{list.length}</span>
-                </div>
-              )}
-              <ul className="explorer-list">
-                {list.map((svc) => {
-                  const active = isSelected(svc.id);
-                  const focused = focusTarget?.id === svc.id;
-                  const errs = errorCountByService?.[svc.id] ?? 0;
-                  return (
-                    <li key={svc.id} className={`explorer-item ${active ? "explorer-item-active" : ""}`}>
-                      <button
-                        className="explorer-item-btn"
-                        onClick={() => onSelect({ type: "service", service: svc })}
-                      >
-                        <ServiceIcon size={14} color="var(--accent)" />
-                        <span className="explorer-item-name" title={svc.name}>{svc.name}</span>
-                        {errs > 0 ? (
-                          <span className="explorer-err-pill" title={`${errs} recent errors`}>
-                            {errs > 99 ? "99+" : errs}
-                          </span>
-                        ) : (
-                          svc.language && <span className="explorer-tag">{svc.language}</span>
-                        )}
-                      </button>
-                      <button
-                        className={`explorer-focus-btn ${focused ? "explorer-focus-active" : ""}`}
-                        title={focused ? "Exit subsystem focus" : "Focus on subsystem"}
-                        onClick={() =>
-                          onToggleFocus(
-                            focused ? null : { type: "service", id: svc.id, label: svc.name }
-                          )
-                        }
-                      >
-                        <FocusTargetIcon size={13} />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+      <div
+        className={`explorer-scroll-wrap ${hasScrollTop ? "has-scroll-top" : ""} ${hasScrollBottom ? "has-scroll-bottom" : ""}`}
+      >
+        <div className="explorer-scroll" ref={scrollRef} onScroll={onScroll}>
+          <div className="explorer-section">
+            <div className="explorer-section-label">
+              <span>Services</span>
+              <span className="explorer-count">
+                {q ? `${filteredServicesCount}/${topology.services.length}` : topology.services.length}
+              </span>
             </div>
-          ))
-        )}
-      </div>
-
-      <div className="explorer-section">
-        <div className="explorer-section-label">
-          <span>Infrastructure</span>
-          <span className="explorer-count">{topology.containers.length}</span>
-        </div>
-        <div className="explorer-groups">
-          {filteredContainers.map((c) => (
-            <div key={c.id} className="explorer-group">
-              <div className="explorer-group-title">
-                <ContainerIcon kind={c.kind} size={14} />
-                <span>{c.name}</span>
-                <span className="explorer-count">{c.resources.length}</span>
+            {groupedServices.length === 0 ? (
+              <div className="muted" style={{ fontSize: 12, padding: "4px 6px" }}>
+                No matching services
               </div>
-              <ul className="explorer-list explorer-sublist">
-                {c.resources.map((r) => {
-                  const active = isSelected(r.id);
-                  const focused = focusTarget?.id === r.id;
-                  return (
-                    <li key={r.id} className={`explorer-item ${active ? "explorer-item-active" : ""}`}>
-                      <button
-                        className="explorer-item-btn"
-                        onClick={() =>
-                          onSelect({ type: "resource", resource: r, containerName: c.name })
-                        }
-                      >
-                        <span className="explorer-dot" />
-                        <span className="explorer-item-name" title={r.name}>{r.name}</span>
-                      </button>
-                      <button
-                        className={`explorer-focus-btn ${focused ? "explorer-focus-active" : ""}`}
-                        title={focused ? "Exit focus" : "Focus on resource"}
-                        onClick={() =>
-                          onToggleFocus(
-                            focused
-                              ? null
-                              : { type: "resource", id: r.id, label: `${c.name} / ${r.name}` }
-                          )
-                        }
-                      >
-                        <FocusTargetIcon size={13} />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+            ) : (
+              groupedServices.map(([domainName, list]) => (
+                <div key={domainName} style={{ marginBottom: showDomainHeaders ? 6 : 0 }}>
+                  {showDomainHeaders && (
+                    <div className="explorer-domain-sublabel">
+                      <span>{domainName}</span>
+                      <span>{list.length}</span>
+                    </div>
+                  )}
+                  <ul className="explorer-list">
+                    {list.map((svc) => {
+                      const active = isSelected(svc.id);
+                      const focused = focusTarget?.id === svc.id;
+                      const errs = errorCountByService?.[svc.id] ?? 0;
+                      return (
+                        <li key={svc.id} className={`explorer-item ${active ? "explorer-item-active" : ""}`}>
+                          <button
+                            className="explorer-item-btn"
+                            onClick={() => onSelect({ type: "service", service: svc })}
+                          >
+                            <ServiceIcon size={14} color="var(--accent)" />
+                            <span className="explorer-item-name" title={svc.name}>{svc.name}</span>
+                            {errs > 0 ? (
+                              <span className="explorer-err-pill" title={`${errs} recent errors`}>
+                                {errs > 99 ? "99+" : errs}
+                              </span>
+                            ) : (
+                              svc.language && <span className="explorer-tag">{svc.language}</span>
+                            )}
+                          </button>
+                          <button
+                            className={`explorer-focus-btn ${focused ? "explorer-focus-active" : ""}`}
+                            title={focused ? "Exit subsystem focus" : "Focus on subsystem"}
+                            onClick={() =>
+                              onToggleFocus(
+                                focused ? null : { type: "service", id: svc.id, label: svc.name }
+                              )
+                            }
+                          >
+                            <FocusTargetIcon size={13} />
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="explorer-section">
+            <div className="explorer-section-label">
+              <span>Infrastructure</span>
+              <span className="explorer-count">
+                {q ? `${filteredContainers.length}/${topology.containers.length}` : topology.containers.length}
+              </span>
             </div>
-          ))}
+            <div className="explorer-groups">
+              {filteredContainers.map((c) => (
+                <div key={c.id} className="explorer-group">
+                  <div className="explorer-group-title">
+                    <ContainerIcon kind={c.kind} size={14} />
+                    <span>{c.name}</span>
+                    <span className="explorer-count">{c.resources.length}</span>
+                  </div>
+                  <ul className="explorer-list explorer-sublist">
+                    {c.resources.map((r) => {
+                      const active = isSelected(r.id);
+                      const focused = focusTarget?.id === r.id;
+                      return (
+                        <li key={r.id} className={`explorer-item ${active ? "explorer-item-active" : ""}`}>
+                          <button
+                            className="explorer-item-btn"
+                            onClick={() =>
+                              onSelect({ type: "resource", resource: r, containerName: c.name })
+                            }
+                          >
+                            <span className="explorer-dot" />
+                            <span className="explorer-item-name" title={r.name}>{r.name}</span>
+                          </button>
+                          <button
+                            className={`explorer-focus-btn ${focused ? "explorer-focus-active" : ""}`}
+                            title={focused ? "Exit focus" : "Focus on resource"}
+                            onClick={() =>
+                              onToggleFocus(
+                                focused
+                                  ? null
+                                  : { type: "resource", id: r.id, label: `${c.name} / ${r.name}` }
+                              )
+                            }
+                          >
+                            <FocusTargetIcon size={13} />
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
     </aside>

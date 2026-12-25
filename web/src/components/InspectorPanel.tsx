@@ -9,6 +9,7 @@ import {
 } from "../domain/heuristics";
 import { getServiceActivityStatus } from "../domain/serviceStatus";
 import { safeExternalUrl } from "../domain/url";
+import { useScrollFades } from "../hooks/useScrollFades";
 import type {
   BoardComment,
   BoardStatus,
@@ -95,15 +96,48 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [editingOwner, setEditingOwner] = useState(false);
   const [ownerDraft, setOwnerDraft] = useState("");
   const [savingOwner, setSavingOwner] = useState(false);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const selectedServiceId = selection?.type === "service" ? selection.service.id : null;
   const selectedServiceIdRef = useRef<string | null>(selectedServiceId);
   selectedServiceIdRef.current = selectedServiceId;
+
+  const selectionScrollKey = selection
+    ? selection.type === "service"
+      ? `svc:${selection.service.id}`
+      : selection.type === "resource"
+        ? `res:${selection.resource.id}`
+        : `edge:${selection.edge.id}`
+    : `empty:${heuristicsEnabled ? 1 : 0}:${findings.length}`;
+  const scrollFades = useScrollFades(
+    scrollRef,
+    `${selectionScrollKey}:${editingOwner ? 1 : 0}:${boardComments?.length ?? 0}:${boardVersions?.length ?? 0}`
+  );
 
   useEffect(() => {
     setEditingOwner(false);
     setOwnerDraft("");
     setSavingOwner(false);
-  }, [selectedServiceId]);
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [selectionScrollKey]);
+
+  const wrapInspector = (
+    header: React.ReactNode,
+    body: React.ReactNode,
+    extraClass = ""
+  ) => (
+    <aside className={`floating-panel floating-inspector ${extraClass}`}>
+      {header}
+      <div
+        className={`inspector-scroll-wrap ${scrollFades.hasScrollTop ? "has-scroll-top" : ""} ${scrollFades.hasScrollBottom ? "has-scroll-bottom" : ""}`}
+      >
+        <div className="inspector-scroll" ref={scrollRef} onScroll={scrollFades.onScroll}>
+          {body}
+        </div>
+      </div>
+    </aside>
+  );
 
   const serviceById = new Map<string, Service>();
   for (const s of topology.services) serviceById.set(s.id, s);
@@ -205,14 +239,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   };
 
   if (!selection) {
-    return (
-      <aside className="floating-panel floating-inspector inspector-empty">
-        <div className="inspector-header">
-          <h3>{heuristicsEnabled ? "Findings & Overview" : "Overview"}</h3>
-          <button className="btn-icon" onClick={onClose} title="Hide Inspector">
-            ×
-          </button>
-        </div>
+    return wrapInspector(
+      <div className="inspector-header">
+        <h3>{heuristicsEnabled ? "Findings & Overview" : "Overview"}</h3>
+        <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+          ×
+        </button>
+      </div>,
+      <>
         <p className="muted">
           {dropzoneMode
             ? "Local read-only inspection — owner, protocols, findings, and blast radius."
@@ -279,7 +313,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         )}
         {renderCollaborationSection("board")}
-      </aside>
+      </>,
+      "inspector-empty"
     );
   }
 
@@ -296,23 +331,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     const blast = computeBlastRadius(topology, svc.id);
     const relatedEdges = topology.edges.filter((e) => e.from === svc.id || e.to === svc.id);
 
-    return (
-      <aside className="floating-panel floating-inspector">
-        <div className="inspector-header">
-          <div>
-            <div className="inspector-badges">
-              <span className="pill">Service</span>
-              <span className={`status-badge ${activity.isActive ? "status-badge-active" : ""}`}>
-                <span className="status-badge-dot" />
-                {activity.label}
-              </span>
-            </div>
-            <h3>{svc.name}</h3>
+    return wrapInspector(
+      <div className="inspector-header">
+        <div>
+          <div className="inspector-badges">
+            <span className="pill">Service</span>
+            <span className={`status-badge ${activity.isActive ? "status-badge-active" : ""}`}>
+              <span className="status-badge-dot" />
+              {activity.label}
+            </span>
           </div>
-          <button className="btn-icon" onClick={onClose} title="Hide Inspector">
-            ×
-          </button>
+          <h3>{svc.name}</h3>
         </div>
+        <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+          ×
+        </button>
+      </div>,
+      <>
 
         {/* Key Runtime Telemetry: Latency & Throughput */}
         {(svc.avgLatencyMs || svc.throughput) && (
@@ -594,7 +629,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             );
           })}
         </ul>
-      </aside>
+      </>
     );
   }
 
@@ -605,17 +640,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     const resourceBindings = bindings.filter((b) => b.resourceId === resource.id);
     const resourceFindings = filterFindingsForNode(findings, resource.id);
 
-    return (
-      <aside className="floating-panel floating-inspector">
-        <div className="inspector-header">
-          <div>
-            <span className="pill">{containerName} · {resource.kind}</span>
-            <h3>{resource.name}</h3>
-          </div>
-          <button className="btn-icon" onClick={onClose} title="Hide Inspector">
-            ×
-          </button>
+    return wrapInspector(
+      <div className="inspector-header">
+        <div>
+          <span className="pill">{containerName} · {resource.kind}</span>
+          <h3>{resource.name}</h3>
         </div>
+        <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+          ×
+        </button>
+      </div>,
+      <>
 
         <dl className="meta-list">
           <dt>Protocols</dt>
@@ -719,7 +754,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             );
           })}
         </ul>
-      </aside>
+      </>
     );
   }
 
@@ -727,19 +762,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const removed = isEdgeRemoved(edge.id);
   const proto = inferEdgeProtocol(edge);
   const edgeHealth = getEdgeHealthStatus(edge);
-  return (
-    <aside className="floating-panel floating-inspector">
-      <div className="inspector-header">
-        <div>
-          <span className="pill">Connection · {proto}</span>
-          <h3>
-            {labelById.get(edge.from) ?? edge.from} → {labelById.get(edge.to) ?? edge.to}
-          </h3>
-        </div>
-        <button className="btn-icon" onClick={onClose} title="Hide Inspector">
-          ×
-        </button>
+  return wrapInspector(
+    <div className="inspector-header">
+      <div>
+        <span className="pill">Connection · {proto}</span>
+        <h3>
+          {labelById.get(edge.from) ?? edge.from} → {labelById.get(edge.to) ?? edge.to}
+        </h3>
       </div>
+      <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+        ×
+      </button>
+    </div>,
+    <>
 
       <div className={`edge-status-badge edge-status-${edgeHealth.status}`}>
         <span className="edge-status-dot" />
@@ -840,6 +875,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </button>
       )}
       {renderCollaborationSection(edge.id)}
-    </aside>
+    </>,
   );
 };
