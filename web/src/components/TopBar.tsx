@@ -51,10 +51,12 @@ interface TopBarProps {
   onRunScrapers: () => void;
   releaseSnapshots: TopologySnapshotMeta[];
   activeDiffLabel: string | null;
+  hasLiveDrift?: boolean;
   onCreateReleaseSnapshot: (label: string) => void;
   onCompareReleaseSnapshot: (snapshotId: string) => void;
   onDeleteReleaseSnapshot: (snapshotId: string) => void;
   onExitDiff: () => void;
+  onOpenChangeFeed?: () => void;
   explorerOpen: boolean;
   onToggleExplorer: () => void;
   theme: "light" | "dark";
@@ -119,10 +121,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   onRunScrapers,
   releaseSnapshots,
   activeDiffLabel,
+  hasLiveDrift = false,
   onCreateReleaseSnapshot,
   onCompareReleaseSnapshot,
   onDeleteReleaseSnapshot,
   onExitDiff,
+  onOpenChangeFeed,
   explorerOpen,
   onToggleExplorer,
   theme,
@@ -938,10 +942,15 @@ export const TopBar: React.FC<TopBarProps> = ({
                 title={
                   activeDiffLabel
                     ? `Comparing release ${activeDiffLabel} against live topology`
-                    : "Save release snapshots and compare topology changes"
+                    : hasLiveDrift
+                      ? "Changes observed since latest snapshot — save or compare snapshots"
+                      : "Save release snapshots and compare topology changes"
                 }
               >
                 <span>Diff</span>
+                {hasLiveDrift && !activeDiffLabel && (
+                  <span className="diff-drift-dot" aria-hidden="true" />
+                )}
                 <ChevronDownIcon size={12} />
               </button>
               {openMenu === "diff" && (
@@ -1021,6 +1030,20 @@ export const TopBar: React.FC<TopBarProps> = ({
                       >
                         <span>Exit Diff Mode</span>
                         <span className="dropdown-hint">Esc</span>
+                      </button>
+                    </>
+                  )}
+                  {onOpenChangeFeed && (
+                    <>
+                      <div className="dropdown-sep" />
+                      <button
+                        className="dropdown-item"
+                        onClick={() => {
+                          onOpenChangeFeed();
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span>Open Change Feed…</span>
                       </button>
                     </>
                   )}

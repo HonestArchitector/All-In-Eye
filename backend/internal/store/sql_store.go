@@ -17,7 +17,20 @@ import (
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
 )
 
-const shareTokenHashPrefix = "sha256:"
+const (
+	shareTokenHashPrefix = "sha256:"
+	snapshotTimeLayout   = "2006-01-02T15:04:05.000000000Z"
+)
+
+func parseSnapshotTime(raw string) time.Time {
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t.UTC()
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.UTC()
+	}
+	return time.Time{}
+}
 
 // hashRawShareToken unconditionally hashes a raw share token with SHA-256.
 // Passing an already-prefixed hash does NOT bypass hashing (prevents pass-the-hash).
@@ -137,7 +150,8 @@ func (s *sqlStore) DeleteWorkspace(ctx context.Context, id string) error {
 
 	for _, table := range []string{
 		"edges", "resources", "containers", "services",
-		"snapshots", "layout_positions", "drafts", "draft_versions", "user_flows", "topology_snapshots",
+		"snapshots", "layout_positions", "drafts", "draft_versions", "user_flows",
+		"topology_snapshots", "scrape_targets", "drift_digest_runs",
 	} {
 		if _, err := tx.ExecContext(ctx, s.q(`DELETE FROM `+table+` WHERE workspace_id = ?`), id); err != nil {
 			return err
@@ -978,7 +992,7 @@ func (s *sqlStore) SaveTopologySnapshot(ctx context.Context, snap domain.Topolog
 			label = excluded.label,
 			topology_json = excluded.topology_json,
 			created_at = excluded.created_at
-	`), wsID, snap.ID, snap.Label, string(raw), snap.CreatedAt.UTC().Format(time.RFC3339))
+	`), wsID, snap.ID, snap.Label, string(raw), snap.CreatedAt.UTC().Format(snapshotTimeLayout))
 	return err
 }
 
@@ -1005,10 +1019,20 @@ func (s *sqlStore) ListTopologySnapshots(ctx context.Context) ([]domain.Topology
 		if err := json.Unmarshal([]byte(raw), &topo); err != nil {
 			continue
 		}
-		createdAt, _ := time.Parse(time.RFC3339, createdRaw)
+		createdAt := parseSnapshotTime(createdRaw)
 		out = append(out, domain.BuildSnapshotMeta(id, label, createdAt, topo))
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Re-sort by parsed timestamp so legacy RFC3339 rows and nanosecond rows order accurately within the same second.
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID > out[j].ID
+	})
+	return out, nil
 }
 
 func (s *sqlStore) GetTopologySnapshot(ctx context.Context, id string) (domain.TopologySnapshot, error) {
@@ -1029,7 +1053,7 @@ func (s *sqlStore) GetTopologySnapshot(ctx context.Context, id string) (domain.T
 	if err := json.Unmarshal([]byte(raw), &topo); err != nil {
 		return domain.TopologySnapshot{}, fmt.Errorf("unmarshal topology snapshot: %w", err)
 	}
-	createdAt, _ := time.Parse(time.RFC3339, createdRaw)
+	createdAt := parseSnapshotTime(createdRaw)
 	return domain.TopologySnapshot{
 		TopologySnapshotMeta: domain.BuildSnapshotMeta(id, label, createdAt, topo),
 		Topology:             topo,

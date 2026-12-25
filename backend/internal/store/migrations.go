@@ -320,6 +320,51 @@ var schemaMigrations = []dbMigration{
 			`ALTER TABLE drafts ADD COLUMN IF NOT EXISTS revision INTEGER NOT NULL DEFAULT 1;`,
 		},
 	},
+	{
+		version:     9,
+		description: "workspace-scoped drift_digest_runs table with partial unique schedule window index",
+		sqliteSQL: []string{
+			`CREATE TABLE IF NOT EXISTS drift_digest_runs (
+				workspace_id TEXT NOT NULL DEFAULT 'default',
+				id TEXT NOT NULL,
+				trigger_type TEXT NOT NULL,
+				schedule_window TEXT,
+				from_snapshot_id TEXT NOT NULL DEFAULT '',
+				to_snapshot_id TEXT NOT NULL DEFAULT '',
+				has_changes INTEGER NOT NULL DEFAULT 0,
+				summary_text TEXT NOT NULL DEFAULT '',
+				status TEXT NOT NULL,
+				error_summary TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				PRIMARY KEY (workspace_id, id)
+			);`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_drift_digest_runs_sched_win ON drift_digest_runs(workspace_id, schedule_window) WHERE schedule_window IS NOT NULL;`,
+			`CREATE INDEX IF NOT EXISTS idx_drift_digest_runs_ws_ts ON drift_digest_runs(workspace_id, created_at DESC);`,
+			`CREATE INDEX IF NOT EXISTS idx_drift_digest_runs_ts ON drift_digest_runs(created_at);`,
+		},
+		postgresSQL: []string{
+			`CREATE TABLE IF NOT EXISTS drift_digest_runs (
+				workspace_id TEXT NOT NULL DEFAULT 'default',
+				id TEXT NOT NULL,
+				trigger_type TEXT NOT NULL,
+				schedule_window TEXT,
+				from_snapshot_id TEXT NOT NULL DEFAULT '',
+				to_snapshot_id TEXT NOT NULL DEFAULT '',
+				has_changes INTEGER NOT NULL DEFAULT 0,
+				summary_text TEXT NOT NULL DEFAULT '',
+				status TEXT NOT NULL,
+				error_summary TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				PRIMARY KEY (workspace_id, id)
+			);`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_drift_digest_runs_sched_win ON drift_digest_runs(workspace_id, schedule_window) WHERE schedule_window IS NOT NULL;`,
+			`CREATE INDEX IF NOT EXISTS idx_drift_digest_runs_ws_ts ON drift_digest_runs(workspace_id, created_at DESC);`,
+			`CREATE INDEX IF NOT EXISTS idx_drift_digest_runs_ts ON drift_digest_runs(created_at);`,
+			`ALTER TABLE drift_digest_runs ENABLE ROW LEVEL SECURITY;`,
+			`DROP POLICY IF EXISTS workspace_isolation ON drift_digest_runs;`,
+			`CREATE POLICY workspace_isolation ON drift_digest_runs USING (COALESCE(current_setting('app.workspace_id', true), '') = '' OR workspace_id = current_setting('app.workspace_id', true)) WITH CHECK (COALESCE(current_setting('app.workspace_id', true), '') = '' OR workspace_id = current_setting('app.workspace_id', true));`,
+		},
+	},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, dialect sqlDialect) error {

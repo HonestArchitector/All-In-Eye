@@ -23,7 +23,11 @@ const (
 )
 
 // SetNotifier attaches a webhook dispatcher for drift and board collaboration alerts.
+// It is a no-op in read-only playground mode.
 func (s *Server) SetNotifier(n *notify.Dispatcher) {
+	if s.playground {
+		return
+	}
 	s.notifier = n
 }
 

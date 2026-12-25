@@ -99,8 +99,15 @@ type Repository interface {
 	// Release-to-release topology snapshots
 	SaveTopologySnapshot(ctx context.Context, snap domain.TopologySnapshot) error
 	ListTopologySnapshots(ctx context.Context) ([]domain.TopologySnapshotMeta, error)
+	ListRecentTopologySnapshots(ctx context.Context, limit int) ([]domain.TopologySnapshot, error)
 	GetTopologySnapshot(ctx context.Context, id string) (domain.TopologySnapshot, error)
 	DeleteTopologySnapshot(ctx context.Context, id string) error
+	PruneAutoDigestSnapshots(ctx context.Context, prefix string, keepMax int) (int64, error)
+
+	// Architecture drift digest runs
+	ClaimDigestRun(ctx context.Context, run domain.DriftDigestRun) (bool, error)
+	CompleteDigestRun(ctx context.Context, id, status, fromSnapID, toSnapID string, hasChanges bool, summaryText, errorSummary string) error
+	ListDigestRuns(ctx context.Context, limit int) ([]domain.DriftDigestRun, error)
 
 	// Hashed revocable API tokens
 	CreateAPIToken(ctx context.Context, token domain.APIToken) error

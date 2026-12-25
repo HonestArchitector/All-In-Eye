@@ -97,8 +97,8 @@ The table below reflects the exact edition boundary implemented via Go build tag
 | **Core Topology & Map** (SVG UI, containers, folding, LOD, Light/Dark) | Included | Included |
 | **Ingestion** (OTLP HTTP/gRPC, Grafana Beyla, Compose/K8s YAML, `facts.json`) | Included | Included |
 | **Pure-Go Pull Scrapers** (Kafka, RabbitMQ, PostgreSQL, Docker, K8s) | Included | Included |
-| **Observability Hub, Findings, User Flows & Planning Boards** | Included | Included |
-| **Automation & Sharing** (`aine-pr`, stdio `aine-mcp`, SVG/PNG/Mermaid, webhooks) | Included | Included |
+| **Observability Hub, Findings, Release Diff & Workspace Change Feed, User Flows & Planning Boards** | Included | Included |
+| **Automation & Sharing** (`aine-pr`, stdio `aine-mcp`, SVG/PNG/Mermaid, webhooks & weekly drift digest) | Included | Included |
 | **Security & HA** (RBAC, Local Auth for small teams, SHA-256 API tokens, HS256 JWT, Proxy SSO, Audit Log, Postgres HA) | Included | Included |
 | **Native OIDC JWKS (`RS256`/`ES256`) & SAML** | — | Included |
 | **SSO-Only / MFA Policies** | — | Included |

@@ -272,7 +272,7 @@ func (s *sqlStore) ApplyRetention(ctx context.Context, policy domain.RetentionPo
 	}
 
 	if policy.SnapshotTTL > 0 {
-		cutoff := now.Add(-policy.SnapshotTTL).Format(time.RFC3339)
+		cutoff := now.Add(-policy.SnapshotTTL).UTC().Format(snapshotTimeLayout)
 		snapRes, err := s.db.ExecContext(ctx, s.q(`DELETE FROM topology_snapshots WHERE created_at < ?`), cutoff)
 		if err != nil {
 			return res, err
@@ -287,6 +287,23 @@ func (s *sqlStore) ApplyRetention(ctx context.Context, policy domain.RetentionPo
 			return res, err
 		}
 		res.DeletedAuditEvents, _ = audRes.RowsAffected()
+	}
+
+	digestTTL := policy.SnapshotTTL
+	if digestTTL == 0 {
+		digestTTL = policy.AuditTTL
+	}
+	const minDigestRetention = 8 * 24 * time.Hour
+	if digestTTL > 0 && digestTTL < minDigestRetention {
+		digestTTL = minDigestRetention
+	}
+	if digestTTL > 0 {
+		cutoff := now.Add(-digestTTL).Format(time.RFC3339)
+		runRes, err := s.db.ExecContext(ctx, s.q(`DELETE FROM drift_digest_runs WHERE created_at < ?`), cutoff)
+		if err != nil {
+			return res, err
+		}
+		res.DeletedDigestRuns, _ = runRes.RowsAffected()
 	}
 
 	return res, nil

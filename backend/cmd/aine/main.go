@@ -233,6 +233,22 @@ func main() {
 		}))
 		logger.Info("configured notification webhooks", "count", len(cfg.Notifications.Webhooks), "allow_private", cfg.Notifications.AllowPrivateWebhooks)
 	}
+	if !playgroundMode {
+		digestDay, dayErr := cfg.Notifications.Digest.ParseWeekday()
+		if dayErr != nil {
+			logger.Error("invalid digest weekday", "error", dayErr)
+			os.Exit(1)
+		}
+		apiSrv.SetDigestOptions(api.DigestOptions{
+			Enabled:          cfg.Notifications.Digest.Enabled,
+			DayOfWeek:        digestDay,
+			HourUTC:          cfg.Notifications.Digest.EffectiveHourUTC(),
+			PublicBaseURL:    cfg.Notifications.Digest.PublicBaseURL,
+			Workspaces:       cfg.Notifications.Digest.Workspaces,
+			SkipIfNoChanges:  cfg.Notifications.Digest.SkipEmpty(),
+			MaxAutoSnapshots: cfg.Notifications.Digest.EffectiveMaxAutoSnapshots(),
+		})
+	}
 	configureEnterprise(apiSrv, cfg, logger)
 
 	// Configure manual + Connect infrastructure onboarding and mandatory SSRF guard.
@@ -347,13 +363,25 @@ func main() {
 
 	retPolicy := cfg.Retention.ParseRetentionPolicy()
 	hasRetention := !playgroundMode && (retPolicy.NodeTTL > 0 || retPolicy.SnapshotTTL > 0 || retPolicy.AuditTTL > 0)
+	hasDigest := !playgroundMode && cfg.Notifications.Digest.Enabled
 
-	if scrapeMgr != nil || connectEnabled || hasRetention {
+	if scrapeMgr != nil || connectEnabled || hasRetention || hasDigest {
 		var syncConnectFn func(context.Context)
 		if connectEnabled {
 			syncConnectFn = apiSrv.SyncAllConnectTargets
 		}
-		go runLeaderLoops(bgCtx, logger, repo, scrapeMgr, syncConnectFn, cfg.Scrape.ParseInterval(), retPolicy, hasRetention)
+		var runDigestFn func(context.Context)
+		if hasDigest {
+			runDigestFn = func(ctx context.Context) {
+				apiSrv.RunScheduledDigestTick(ctx, time.Now().UTC())
+			}
+			logger.Info("scheduled weekly architecture drift digest enabled",
+				"day_of_week", cfg.Notifications.Digest.DayOfWeek,
+				"hour_utc", cfg.Notifications.Digest.EffectiveHourUTC(),
+				"max_auto_snapshots", cfg.Notifications.Digest.EffectiveMaxAutoSnapshots(),
+			)
+		}
+		go runLeaderLoops(bgCtx, logger, repo, scrapeMgr, syncConnectFn, runDigestFn, cfg.Scrape.ParseInterval(), retPolicy, hasRetention)
 	}
 
 	// Optional OTLP/gRPC (h2c) server on :4317
@@ -454,6 +482,7 @@ func runLeaderLoops(
 	repo store.Repository,
 	scrapeMgr *ingest.ScrapeManager,
 	syncConnect func(context.Context),
+	runDigest func(context.Context),
 	scrapeInterval time.Duration,
 	retPolicy domain.RetentionPolicy,
 	hasRetention bool,
@@ -467,7 +496,7 @@ func runLeaderLoops(
 			logger.Warn("leader election check failed, will retry", "error", err)
 		} else if acquired {
 			logger.Info("acquired HA leader lock for background jobs")
-			executeLeaderWork(ctx, logger, repo, scrapeMgr, syncConnect, scrapeInterval, retPolicy, hasRetention)
+			executeLeaderWork(ctx, logger, repo, scrapeMgr, syncConnect, runDigest, scrapeInterval, retPolicy, hasRetention)
 			release()
 			return
 		}
@@ -485,6 +514,7 @@ func executeLeaderWork(
 	repo store.Repository,
 	scrapeMgr *ingest.ScrapeManager,
 	syncConnect func(context.Context),
+	runDigest func(context.Context),
 	scrapeInterval time.Duration,
 	retPolicy domain.RetentionPolicy,
 	hasRetention bool,
@@ -510,6 +540,14 @@ func executeLeaderWork(
 		retCh = t.C
 	}
 
+	var digestCh <-chan time.Time
+	if runDigest != nil {
+		runDigest(ctx)
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		digestCh = t.C
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -523,6 +561,8 @@ func executeLeaderWork(
 			}
 		case <-retCh:
 			runRetentionOnce(ctx, logger, repo, retPolicy)
+		case <-digestCh:
+			runDigest(ctx)
 		}
 	}
 }
@@ -533,12 +573,13 @@ func runRetentionOnce(ctx context.Context, logger *slog.Logger, repo store.Repos
 		logger.Error("retention cleanup failed", "error", err)
 		return
 	}
-	if res.DeletedServices > 0 || res.DeletedEdges > 0 || res.DeletedTopologySnapshots > 0 || res.DeletedAuditEvents > 0 {
+	if res.DeletedServices > 0 || res.DeletedEdges > 0 || res.DeletedTopologySnapshots > 0 || res.DeletedAuditEvents > 0 || res.DeletedDigestRuns > 0 {
 		logger.Info("retention cleanup completed",
 			"deleted_services", res.DeletedServices,
 			"deleted_edges", res.DeletedEdges,
 			"deleted_snapshots", res.DeletedTopologySnapshots,
 			"deleted_audit_events", res.DeletedAuditEvents,
+			"deleted_digest_runs", res.DeletedDigestRuns,
 		)
 	}
 }

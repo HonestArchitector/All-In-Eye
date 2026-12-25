@@ -12,6 +12,8 @@ describe("deep link parsing and serialization", () => {
       focus: undefined,
       share: undefined,
       workspace: undefined,
+      diffFrom: undefined,
+      diffTo: undefined,
     });
   });
 
@@ -24,16 +26,52 @@ describe("deep link parsing and serialization", () => {
       focus: "svc:service-b",
       share: "tok123",
       workspace: "payments",
+      diffFrom: undefined,
+      diffTo: undefined,
     });
   });
 
-  it("serializes deep links cleanly and omits default map view", () => {
+  it("parses valid diffFrom, diffTo, and workspace identifiers", () => {
+    const maxLenId = "a".repeat(128);
+    const parsed = parseDeepLink(
+      `?workspace=org/team:prod-1&diffFrom=snap_2026-01-01@v1.0&diffTo=${maxLenId}`
+    );
+    assert.equal(parsed.workspace, "org/team:prod-1");
+    assert.equal(parsed.diffFrom, "snap_2026-01-01@v1.0");
+    assert.equal(parsed.diffTo, maxLenId);
+  });
+
+  it("rejects malicious workspace, diffFrom, and diffTo identifiers", () => {
+    const tooLong = "x".repeat(129);
+    const payloads = [
+      "foo%0d%0aInjected:1",
+      "ws%0aheader",
+      "has space",
+      "emoji-\u{1F600}",
+      tooLong,
+      "<script>alert(1)</script>",
+      "bad;value",
+    ];
+    for (const payload of payloads) {
+      const parsed = parseDeepLink(
+        `?workspace=${payload}&diffFrom=${payload}&diffTo=${payload}`
+      );
+      assert.equal(parsed.workspace, undefined, `workspace should reject ${payload}`);
+      assert.equal(parsed.diffFrom, undefined, `diffFrom should reject ${payload}`);
+      assert.equal(parsed.diffTo, undefined, `diffTo should reject ${payload}`);
+    }
+  });
+
+  it("serializes deep links cleanly and omits default map view and live diffTo", () => {
     assert.equal(buildDeepLink({ view: "map" }), "");
     assert.equal(buildDeepLink({ share: "abc", workspace: "payments" }), "?workspace=payments&share=abc");
     assert.equal(
       buildDeepLink({ service: "svc:a", view: "architecture", module: "core/api" }),
       "?service=svc%3Aa&view=architecture&module=core%2Fapi"
     );
+    assert.equal(buildDeepLink({ diffFrom: "snap-1" }), "?diffFrom=snap-1");
+    assert.equal(buildDeepLink({ diffFrom: "snap-1", diffTo: "live" }), "?diffFrom=snap-1");
+    assert.equal(buildDeepLink({ diffFrom: "snap-1", diffTo: "snap-2" }), "?diffFrom=snap-1&diffTo=snap-2");
     assert.equal(buildDeepLink({ dropzone: true }), "?dropzone=1");
     assert.equal(buildDeepLink({ dropzoneDisabled: true }), "?dropzone=0");
   });

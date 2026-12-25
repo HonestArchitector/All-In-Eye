@@ -131,6 +131,41 @@ func TestPlaygroundReadEndpointsAndMetadata(t *testing.T) {
 		t.Fatalf("GET /api/diff expected 200, got %d (%s)", diffRec.Code, diffRec.Body.String())
 	}
 
+	// Drift feed works out of the box with v1.0.0 (baseline) -> Live in ecommerce-outbox.
+	feedReq := httptest.NewRequest(http.MethodGet, "/api/drift/feed", nil)
+	feedReq.Header.Set("X-Atlas-Workspace", "ecommerce-outbox")
+	feedRec := httptest.NewRecorder()
+	srv.ServeHTTP(feedRec, feedReq)
+	if feedRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/drift/feed expected 200, got %d (%s)", feedRec.Code, feedRec.Body.String())
+	}
+	var feedResp struct {
+		WorkspaceID string                   `json:"workspaceId"`
+		Entries     []domain.ChangeFeedEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(feedRec.Body.Bytes(), &feedResp); err != nil {
+		t.Fatalf("decode drift feed: %v", err)
+	}
+	if len(feedResp.Entries) == 0 || feedResp.Entries[0].Kind != "live_drift" || feedResp.Entries[0].From.Label != "v1.0.0 (baseline)" || feedResp.Entries[0].To.Label != "Live" {
+		t.Fatalf("unexpected ecommerce-outbox drift feed: %+v", feedResp)
+	}
+
+	// Digest preview works in playground with webhookCount=0.
+	prevReq := httptest.NewRequest(http.MethodGet, "/api/drift/digest/preview", nil)
+	prevReq.Header.Set("X-Atlas-Workspace", "ecommerce-outbox")
+	prevRec := httptest.NewRecorder()
+	srv.ServeHTTP(prevRec, prevReq)
+	if prevRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/drift/digest/preview expected 200, got %d (%s)", prevRec.Code, prevRec.Body.String())
+	}
+	var prevResp domain.ArchitectureDigest
+	if err := json.Unmarshal(prevRec.Body.Bytes(), &prevResp); err != nil {
+		t.Fatalf("decode drift preview: %v", err)
+	}
+	if prevResp.WebhookCount != 0 {
+		t.Fatalf("expected webhookCount=0 in playground, got %d", prevResp.WebhookCount)
+	}
+
 	// Telemetry summary in ecommerce-outbox has traces and logs.
 	sumReq := httptest.NewRequest(http.MethodGet, "/api/telemetry/summary", nil)
 	sumReq.Header.Set("X-Atlas-Workspace", "ecommerce-outbox")
@@ -174,6 +209,7 @@ func TestPlaygroundBlocksMutationsAndSensitiveEndpoints(t *testing.T) {
 		{http.MethodPut, "/api/drafts/test", `{"name":"Hack"}`},
 		{http.MethodPost, "/api/connect/probe", `{"kind":"postgres","host":"127.0.0.1"}`},
 		{http.MethodPost, "/api/notifications/test", ""},
+		{http.MethodPost, "/api/drift/digest/send", `{}`},
 		{http.MethodPost, "/api/scrape/run", ""},
 		{http.MethodPost, "//v1/traces", `{}`},
 		{http.MethodPost, "/api/../api/workspaces", `{}`},

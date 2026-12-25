@@ -11,6 +11,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -40,6 +41,11 @@ type Server struct {
 	sec               SecurityOptions
 	connect           ConnectOptions
 	connectMu         sync.Mutex
+	digestOpts        DigestOptions
+	digestRunning     atomic.Bool
+	digestCooldownMu  sync.Mutex
+	digestLastManual  map[string]time.Time
+	digestInFlight    map[string]bool
 	apiLimiter        *rateLimiter
 	otlpLimit         *rateLimiter
 	metrics           *Metrics
@@ -60,6 +66,8 @@ func NewServer(repo store.Repository) *Server {
 		emailFailures:     newEmailFailTracker(emailFailMaxAttempts, emailFailWindow, authRateLimitMax),
 		presence:          newBoardPresenceHub(),
 		connect:           defaultConnectOptions(),
+		digestLastManual:  make(map[string]time.Time),
+		digestInFlight:    make(map[string]bool),
 		metrics:           newMetrics(),
 		logger:            slog.Default(),
 		mux:               http.NewServeMux(),
@@ -258,6 +266,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/snapshots", s.withRole(auth.RoleEditor, s.handleCreateTopologySnapshot))
 	s.mux.HandleFunc("DELETE /api/snapshots/{id}", s.withRole(auth.RoleEditor, s.handleDeleteTopologySnapshot))
 	s.mux.HandleFunc("GET /api/diff", s.withRole(auth.RoleViewer, s.handleTopologyDiff))
+
+	s.mux.HandleFunc("GET /api/drift/feed", s.withRole(auth.RoleViewer, s.handleGetDriftFeed))
+	s.mux.HandleFunc("GET /api/drift/digest/preview", s.withRole(auth.RoleViewer, s.handleGetDigestPreview))
+	s.mux.HandleFunc("POST /api/drift/digest/send", s.withRole(auth.RoleAdmin, s.handleSendDriftDigest))
 
 	s.registerTelemetryRoutes()
 

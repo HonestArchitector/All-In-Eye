@@ -1,4 +1,5 @@
 import type {
+  ArchitectureDigestPreview,
   AuthMe,
   AuthRole,
   AuthStatus,
@@ -6,11 +7,13 @@ import type {
   BoardEditLock,
   BoardPresenceEntry,
   BoardStatus,
+  ChangeFeedResponse,
   ConnectAttachResponse,
   ConnectProbeRequest,
   ConnectProbeResponse,
   ConnectTarget,
   ConnectTargetsResponse,
+  DigestSendResponse,
   DraftOverlay,
   DraftVersion,
   ErrorGroup,
@@ -120,6 +123,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         throw err;
       }
       // keep default status text
+    }
+    if (res.status === 429) {
+      const retryHeader = res.headers.get("Retry-After");
+      const retrySecs = retryHeader ? Number.parseInt(retryHeader, 10) : NaN;
+      if (Number.isFinite(retrySecs) && retrySecs > 0) {
+        parsed = { ...(parsed ?? {}), retryAfterSeconds: retrySecs };
+      }
     }
     throw new ApiError(msg, res.status, code, parsed);
   }
@@ -438,6 +448,33 @@ export const atlasApi = {
   getTopologyDiff(fromId: string, toId = "live"): Promise<TopologyDiff> {
     const qs = new URLSearchParams({ from: fromId, to: toId });
     return request<TopologyDiff>(`/api/diff?${qs.toString()}`);
+  },
+
+  getChangeFeed(limit = 20): Promise<ChangeFeedResponse> {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    return request<ChangeFeedResponse>(`/api/drift/feed?${qs.toString()}`);
+  },
+
+  getDigestPreview(fromId?: string, toId?: string): Promise<ArchitectureDigestPreview> {
+    const qs = new URLSearchParams();
+    if (fromId) qs.set("from", fromId);
+    if (toId) qs.set("to", toId);
+    const query = qs.toString();
+    return request<ArchitectureDigestPreview>(
+      query ? `/api/drift/digest/preview?${query}` : "/api/drift/digest/preview"
+    );
+  },
+
+  sendDriftDigest(opts?: {
+    from?: string;
+    to?: string;
+    saveBaseline?: boolean;
+  }): Promise<DigestSendResponse> {
+    return request<DigestSendResponse>("/api/drift/digest/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(opts ?? {}),
+    });
   },
 
   async listFlows(): Promise<UserFlow[]> {

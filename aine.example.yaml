@@ -93,9 +93,26 @@ notifications:
   # - name: platform-alerts
   #   format: slack # generic | slack | teams | telegram
   #   url: "${SLACK_WEBHOOK_URL}"
+  #   chatId: "" # required only when format is "telegram"
   #   events:
   #     - topology.drift
   #     - draft.status_changed
+  #   # Optional coarse workspace-level allowlist (empty = all workspaces).
+  #   workspaces: []
+  # Optional opt-in weekly architecture drift digest scheduler.
+  # Disabled by default; runs at most once per workspace per ISO week via DB uniqueness.
+  # digest:
+  #   enabled: false
+  #   dayOfWeek: "monday"  # sunday..saturday
+  #   hourUtc: 9           # 0..23 UTC
+  #   # Optional validated http:// or https:// base URL for Release Diff deep links
+  #   # (no userinfo, query string, fragment, backslashes, or '..'/'//' paths;
+  #   # never derived from HTTP Host or X-Forwarded-Host headers).
+  #   publicBaseUrl: ""
+  #   # Optional workspace allowlist (empty = all non-empty workspaces).
+  #   workspaces: []
+  #   skipIfNoChanges: true
+  #   maxAutoSnapshots: 8  # clamped to [2, 12]
 
 connect:
   # Kill switch for manual + Connect infrastructure onboarding (/api/connect/*).

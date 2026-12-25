@@ -394,6 +394,67 @@ export interface TopologyDiff {
   target: Topology;
 }
 
+// ===== Weekly Architecture Drift Digest & In-UI Change Feed =====
+
+export type ChangeFeedKind = "live_drift" | "weekly_digest" | "release_snapshot";
+
+export interface HeuristicDeltaSummary {
+  addedCount: number;
+  resolvedCount: number;
+  addedByKind: Record<string, number>;
+  resolvedByKind: Record<string, number>;
+}
+
+export interface ChangeFeedEntry {
+  id: string;
+  kind: ChangeFeedKind;
+  from: TopologyDiffRef;
+  to: TopologyDiffRef;
+  timestamp: string;
+  hasChanges: boolean;
+  structural: TopologyDiffSummary;
+  heuristics: HeuristicDeltaSummary;
+  summaryText: string;
+  diffPath: string;
+}
+
+export interface ChangeFeedResponse {
+  workspaceId: string;
+  latestSnapshotId?: string;
+  entries: ChangeFeedEntry[];
+}
+
+export interface ArchitectureDigestPreview {
+  workspaceId: string;
+  workspaceName: string;
+  generatedAt: string;
+  hasBaseline: boolean;
+  from: TopologyDiffRef;
+  to: TopologyDiffRef;
+  hasChanges: boolean;
+  structural: TopologyDiffSummary;
+  heuristics: HeuristicDeltaSummary;
+  newFindings: HeuristicFinding[];
+  resolvedFindings: HeuristicFinding[];
+  title: string;
+  summary: string;
+  diffPath?: string;
+  diffUrl?: string;
+  webhookCount: number;
+}
+
+export interface DigestSendResponse {
+  status: string;
+  workspaceId: string;
+  hasChanges: boolean;
+  webhookCount: number;
+  from: TopologyDiffRef;
+  to: TopologyDiffRef;
+  summary: string;
+  diffPath?: string;
+  diffUrl?: string;
+}
+
 
 // ===== Observability Hub (OTLP Ring Buffer & Telemetry Drawer) =====
 

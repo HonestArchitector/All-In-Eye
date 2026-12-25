@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from "react";
+import { buildDeltaChips, formatChangeFeedOrigin, formatRelativeTime } from "../domain/drift";
 import type { FocusTarget } from "../domain/focus";
-import type { Topology } from "../domain/types";
+import type { ChangeFeedEntry, Topology } from "../domain/types";
 import { useScrollFades } from "../hooks/useScrollFades";
 import { CloseIcon, ContainerIcon, FocusTargetIcon, ServiceIcon } from "./Icons";
 import type { Selection } from "./InspectorPanel";
@@ -14,6 +15,14 @@ interface ExplorerSidebarProps {
   onToggleCollapse: () => void;
   onSelect: (sel: Selection) => void;
   onToggleFocus: (target: FocusTarget | null) => void;
+  activeTab?: "topology" | "changes";
+  onTabChange?: (tab: "topology" | "changes") => void;
+  changeFeed?: ChangeFeedEntry[];
+  showChangesTab?: boolean;
+  activeDiffFromId?: string | null;
+  activeDiffToId?: string | null;
+  onSelectChangeEntry?: (entry: ChangeFeedEntry) => void;
+  onOpenDigestPreview?: () => void;
 }
 
 export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
@@ -25,9 +34,23 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
   onToggleCollapse,
   onSelect,
   onToggleFocus,
+  activeTab = "topology",
+  onTabChange,
+  changeFeed = [],
+  showChangesTab = false,
+  activeDiffFromId = null,
+  activeDiffToId = null,
+  onSelectChangeEntry,
+  onOpenDigestPreview,
 }) => {
   const [filter, setFilter] = useState("");
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const effectiveTab = showChangesTab ? activeTab : "topology";
+  const changedCount = useMemo(
+    () => changeFeed.filter((entry) => entry.hasChanges).length,
+    [changeFeed]
+  );
 
   const q = filter.trim().toLowerCase();
 
@@ -69,7 +92,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
     [groupedServices]
   );
 
-  const scrollKey = `${groupedServices.length}:${filteredServicesCount}:${filteredContainers.length}:${q}:${collapsed}`;
+  const scrollKey = `${effectiveTab}:${groupedServices.length}:${filteredServicesCount}:${filteredContainers.length}:${changeFeed.length}:${q}:${collapsed}`;
   const { hasScrollTop, hasScrollBottom, onScroll } = useScrollFades(scrollRef, scrollKey);
 
   if (collapsed) {
@@ -88,26 +111,137 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
   return (
     <aside className="floating-panel floating-explorer">
       <div className="explorer-header">
-        <span className="explorer-title">Explorer</span>
-        <button className="btn-icon" onClick={onToggleCollapse} title="Hide Explorer">
+        {showChangesTab ? (
+          <div className="explorer-tabs" role="tablist" aria-label="Explorer sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === "topology"}
+              className={`explorer-tab ${effectiveTab === "topology" ? "explorer-tab-active" : ""}`}
+              onClick={() => onTabChange?.("topology")}
+            >
+              Topology
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === "changes"}
+              className={`explorer-tab ${effectiveTab === "changes" ? "explorer-tab-active" : ""}`}
+              onClick={() => onTabChange?.("changes")}
+            >
+              <span>Changes</span>
+              {changedCount > 0 && (
+                <span className="explorer-tab-badge" aria-label={`${changedCount} entries with changes`}>
+                  {changedCount > 99 ? "99+" : changedCount}
+                </span>
+              )}
+            </button>
+          </div>
+        ) : (
+          <span className="explorer-title">Explorer</span>
+        )}
+        <button className="btn-icon" onClick={onToggleCollapse} title="Hide Explorer" aria-label="Hide Explorer">
           <CloseIcon size={14} />
         </button>
       </div>
 
-      <input
-        type="search"
-        className="input-sm"
-        placeholder="Filter explorer..."
-        value={filter}
-        onChange={(e) => setFilter(e.target.value)}
-        style={{ width: "100%" }}
-      />
+      {effectiveTab === "topology" ? (
+        <input
+          type="search"
+          className="input-sm"
+          placeholder="Filter explorer..."
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          style={{ width: "100%" }}
+        />
+      ) : (
+        <div className="change-feed-toolbar">
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ width: "100%", justifyContent: "center" }}
+            onClick={onOpenDigestPreview}
+          >
+            Preview Digest
+          </button>
+        </div>
+      )}
 
       <div
         className={`explorer-scroll-wrap ${hasScrollTop ? "has-scroll-top" : ""} ${hasScrollBottom ? "has-scroll-bottom" : ""}`}
       >
         <div className="explorer-scroll" ref={scrollRef} onScroll={onScroll}>
-          <div className="explorer-section">
+          {effectiveTab === "changes" ? (
+            changeFeed.length === 0 ? (
+              <div className="change-feed-empty">
+                No snapshots yet. Save a baseline snapshot in Diff to track architecture changes.
+              </div>
+            ) : (
+              <div className="change-feed-list">
+                {changeFeed.map((entry) => {
+                  const isActive =
+                    activeDiffFromId === entry.from.id &&
+                    (activeDiffToId ?? "live") === entry.to.id;
+                  const chips = entry.hasChanges
+                    ? buildDeltaChips(entry.structural, entry.heuristics)
+                    : [];
+                  const originClass =
+                    entry.kind === "live_drift"
+                      ? "change-feed-origin-live"
+                      : entry.kind === "weekly_digest"
+                        ? "change-feed-origin-weekly"
+                        : "change-feed-origin-release";
+                  const windowLabel = `${entry.from.label} → ${entry.to.label}`;
+                  const relTime = formatRelativeTime(entry.timestamp);
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      className={`change-feed-card ${isActive ? "change-feed-card-active" : ""}`}
+                      onClick={() => onSelectChangeEntry?.(entry)}
+                      aria-pressed={isActive}
+                    >
+                      <div className="change-feed-card-head">
+                        <span className={`change-feed-origin ${originClass}`}>
+                          {formatChangeFeedOrigin(entry.kind)}
+                        </span>
+                        {relTime && (
+                          <span className="change-feed-time" title={entry.timestamp}>
+                            {relTime}
+                          </span>
+                        )}
+                      </div>
+                      <div className="change-feed-window" title={windowLabel}>
+                        {windowLabel}
+                      </div>
+                      <div className="change-feed-chips">
+                        {chips.length === 0 ? (
+                          <span className="change-feed-chip change-feed-chip-neutral">
+                            No changes observed
+                          </span>
+                        ) : (
+                          chips.map((chip) => (
+                            <span
+                              key={chip.key}
+                              className={`change-feed-chip ${
+                                chip.tone === "added"
+                                  ? "change-feed-chip-added"
+                                  : "change-feed-chip-removed"
+                              }`}
+                            >
+                              {chip.label}
+                            </span>
+                          ))
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )
+          ) : (
+            <>
+              <div className="explorer-section">
             <div className="explorer-section-label">
               <span>Services</span>
               <span className="explorer-count">
@@ -219,6 +353,8 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
               ))}
             </div>
           </div>
+            </>
+          )}
         </div>
       </div>
     </aside>

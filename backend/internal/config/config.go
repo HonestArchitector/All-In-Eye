@@ -73,6 +73,77 @@ type EnterpriseConfig struct {
 type NotificationsConfig struct {
 	Webhooks             []notify.WebhookConfig `yaml:"webhooks"`
 	AllowPrivateWebhooks bool                   `yaml:"allowPrivateWebhooks"`
+	Digest               DigestConfig           `yaml:"digest"`
+}
+
+// DigestConfig configures the optional opt-in weekly architecture drift digest scheduler.
+type DigestConfig struct {
+	Enabled          bool     `yaml:"enabled"`          // default false (opt-in)
+	DayOfWeek        string   `yaml:"dayOfWeek"`        // sunday..saturday, default "monday"
+	HourUTC          *int     `yaml:"hourUtc"`          // 0..23, default 9 when nil
+	PublicBaseURL    string   `yaml:"publicBaseUrl"`    // optional validated http/https base URL
+	Workspaces       []string `yaml:"workspaces"`       // optional workspace allowlist; empty = all
+	SkipIfNoChanges  *bool    `yaml:"skipIfNoChanges"`  // default true
+	MaxAutoSnapshots int      `yaml:"maxAutoSnapshots"` // default 8, clamped [2, 12]
+}
+
+// SkipEmpty returns whether empty (zero-change) weekly digests should be skipped (defaults to true).
+func (d DigestConfig) SkipEmpty() bool {
+	if d.SkipIfNoChanges == nil {
+		return true
+	}
+	return *d.SkipIfNoChanges
+}
+
+// EffectiveMaxAutoSnapshots returns the bounded auto-digest snapshot retention count (default 8, clamped [2, 12]).
+func (d DigestConfig) EffectiveMaxAutoSnapshots() int {
+	if d.MaxAutoSnapshots <= 0 {
+		return 8
+	}
+	if d.MaxAutoSnapshots < 2 {
+		return 2
+	}
+	if d.MaxAutoSnapshots > 12 {
+		return 12
+	}
+	return d.MaxAutoSnapshots
+}
+
+// ParseWeekday parses DayOfWeek (case-insensitive, default Monday when empty).
+func (d DigestConfig) ParseWeekday() (time.Weekday, error) {
+	switch strings.ToLower(strings.TrimSpace(d.DayOfWeek)) {
+	case "", "monday":
+		return time.Monday, nil
+	case "tuesday":
+		return time.Tuesday, nil
+	case "wednesday":
+		return time.Wednesday, nil
+	case "thursday":
+		return time.Thursday, nil
+	case "friday":
+		return time.Friday, nil
+	case "saturday":
+		return time.Saturday, nil
+	case "sunday":
+		return time.Sunday, nil
+	default:
+		return time.Monday, fmt.Errorf("invalid notifications.digest.dayOfWeek %q (expected sunday..saturday)", d.DayOfWeek)
+	}
+}
+
+// EffectiveHourUTC returns the configured UTC hour (default 9 when nil, clamped to [0, 23]).
+func (d DigestConfig) EffectiveHourUTC() int {
+	if d.HourUTC == nil {
+		return 9
+	}
+	h := *d.HourUTC
+	if h < 0 {
+		return 0
+	}
+	if h > 23 {
+		return 23
+	}
+	return h
 }
 
 // SecurityConfig controls CORS, embed iframe allowlist, rate limiting, and secret file overrides.
@@ -245,6 +316,21 @@ func Parse(data []byte) (AtlasConfig, error) {
 	}
 	if cfg.Auth.LocalAuth.CookieSecure == "" {
 		cfg.Auth.LocalAuth.CookieSecure = "auto"
+	}
+	normalizedBaseURL, err := domain.ValidatePublicBaseURL(cfg.Notifications.Digest.PublicBaseURL)
+	if err != nil {
+		return AtlasConfig{}, fmt.Errorf("invalid notifications.digest.publicBaseUrl: %w", err)
+	}
+	cfg.Notifications.Digest.PublicBaseURL = normalizedBaseURL
+	if strings.TrimSpace(cfg.Notifications.Digest.DayOfWeek) != "" {
+		if _, err := cfg.Notifications.Digest.ParseWeekday(); err != nil {
+			return AtlasConfig{}, err
+		}
+	}
+	if cfg.Notifications.Digest.HourUTC != nil {
+		if *cfg.Notifications.Digest.HourUTC < 0 || *cfg.Notifications.Digest.HourUTC > 23 {
+			return AtlasConfig{}, fmt.Errorf("invalid notifications.digest.hourUtc %d (expected 0..23)", *cfg.Notifications.Digest.HourUTC)
+		}
 	}
 	return cfg, nil
 }

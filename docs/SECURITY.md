@@ -38,7 +38,7 @@ flowchart TB
 
     subgraph Persistence["5. Hardened Storage & HA (Non-Root 10001:10001)"]
         DB[("PostgreSQL HA / SQLite<br/>TLS 1.2+ Scraper & SCRAM-SHA-256 Verified<br/>pg_try_advisory_lock Leader Election<br/>App-Level Workspace Isolation (RLS in Enterprise)")]
-        Audit["Append-Only Audit Log<br/>(audit_events · 35 Action Strings)"]
+        Audit["Append-Only Audit Log<br/>(audit_events · 36 Action Strings)"]
         TTL["Automated TTL Retention<br/>(nodeTtl · snapshotTtl · auditTtl)"]
     end
 
@@ -210,6 +210,26 @@ Configure `security:` in `aine.yaml`:
   - Validates that every webhook URL uses strictly `http` or `https` with a non-empty host, disables ambient proxies (`Proxy: nil`), validates every resolved IP, and dials the validated literal IP directly.
   - Limits HTTP redirects to **3 hops**, re-validates scheme and host on every hop, and **blocks `https` → `http` downgrade redirects**.
   - Blocks loopback, RFC1918/ULA private ranges, and CGNAT (`100.64.0.0/10`) **by default**. For internal webhook targets (such as self-hosted Mattermost or Alertmanager), operators can explicitly opt in with `notifications.allowPrivateWebhooks: true` in `aine.yaml` — all unconditionally blocked ranges remain rejected.
+  - **Redacted dispatch errors:** `sanitizeDispatchError` unwraps nested `*url.Error` wrappers, strips webhook URLs, paths, queries, and embedded credentials, and scrubs any residual `http(s)://` URLs via regex before returning HTTP errors, logging warnings, or writing `drift_digest_runs.error_summary` (so bot tokens and secret webhook paths never leak).
+  - **Per-platform formatting & escaping:**
+    - **Slack:** Escapes `&`, `<`, and `>` in titles/summaries, strips backticks from code-span metadata (`workspaceId`, `actor`), and encodes `&` as `&amp;` in validated Release Diff links.
+    - **MS Teams:** Escapes HTML/Markdown characters (`&`, `<`, `>`, `[`, `]`, `(`, `)`, `` ` ``, `*`, `_`, `!`, `\`) and renders validated links as a structured `OpenUri` entry under `potentialAction`.
+    - **Telegram (`MarkdownV2`):** Strips CR/LF/control characters on single-line metadata, truncates UTF-8-safely at rune boundaries to **`<= 4000` UTF-16 code units** *before* escaping, and applies separate escaping rules for plain text, inline code spans, and link URLs.
+    - **Generic JSON:** Normalizes `title`, `workspaceId`, and `actor` to single-line printable text and validates `link` strictly (`http:` / `https:` only, no userinfo, whitespace, or control chars).
+  - **Optional coarse workspace scoping:** Both `notifications.webhooks[].workspaces` and `notifications.digest.workspaces` accept an optional case-insensitive workspace ID allowlist (empty = all workspaces).
+
+### Weekly Architecture Drift Digest & In-UI Change Feed
+
+All In Eye includes an optional, opt-in weekly summary of structural and heuristic topology changes (`notifications.digest.enabled: false` by default) paired with a read-only workspace Change Feed (`GET /api/drift/feed`) and preview modal (`GET /api/drift/digest/preview`).
+
+| Control | Implementation Details |
+| :--- | :--- |
+| **Strict `publicBaseUrl` Validation** | `domain.ValidatePublicBaseURL` (enforced at config load and link generation) accepts only empty or clean `http://` / `https://` base URLs. Rejects non-`http(s)` schemes, opaque URLs, userinfo (`user:pass@`), ASCII control chars, whitespace, backslashes (`\`), query strings or fragments (including empty trailing `?` or `#`), and path segments containing `..` or `//`. Deep links are **never** derived from untrusted HTTP `Host` or `X-Forwarded-Host` headers. |
+| **Allowlist-Only Payload & Scrubbing** | Digests include **only** structural diff counts, heuristic finding deltas, and validated labels — explicitly excluding `Service.Catalog`, `FactsJSON`, `ScrapeTarget` configs, `AuditEvent` records, email addresses, and raw telemetry payloads. `scrubDigestText` strips control characters and redacts URL credentials, query secrets (`token`, `key`, `api_key`, `secret`, `password`, `sig`, etc.), and `Bearer` tokens across `Title`, `Summary`, `WorkspaceName`, and findings. Manual dispatches emit a non-email outbound `Actor` label (falling back to `"manual-admin"` when a local-auth principal's display name or subject contains `@`). |
+| **HA Idempotency & Persistence (`drift_digest_runs`)** | Scheduled runs record an execution row in `drift_digest_runs` (SQLite & PostgreSQL) protected by a **partial unique index** `idx_drift_digest_runs_sched_win` on `(workspace_id, schedule_window) WHERE schedule_window IS NOT NULL`, guaranteeing at most **one** scheduled dispatch per workspace per ISO week (`YYYY-Www`) across HA replicas. PostgreSQL enables RLS with both **`USING` and `WITH CHECK`** on `workspace_isolation`. Deleting a workspace removes its `drift_digest_runs` rows, and `ApplyRetention` prunes expired rows with an **8-day minimum retention floor** so the active ISO week's idempotency record is never purged prematurely. |
+| **RBAC, CSRF & Abuse Controls** | `GET /api/drift/feed` and `GET /api/drift/digest/preview` require **`viewer`**. `POST /api/drift/digest/send` requires **`admin`**, passes standard **CSRF** validation for session-cookie requests, enforces a **`16 KiB`** body limit (`413`), guards against concurrent sends via single-flight tracking (`409 Conflict`), enforces a **`60s` per-workspace cooldown** (`429 Too Many Requests` with `Retry-After`), and records **`drift.digest.send`** in `audit_events`. |
+| **Read-Only `-playground` Guarantees** | In `-playground` mode, the digest scheduler never starts (`Enabled` forced `false`), `SetNotifier` is a no-op, `POST /api/drift/digest/send` returns **`403 Forbidden`**, and `GET /api/drift/feed` / `GET /api/drift/digest/preview` remain strictly side-effect-free with `webhookCount: 0` and zero webhook config leakage. |
+| **Frontend Deep-Link Safety** | URL query parameters `workspace`, `diffFrom`, and `diffTo` are validated in `web/src/domain/deeplink.ts` against the strict allowlist regex `^[a-zA-Z0-9._:@/-]{1,128}$`. Missing or expired snapshot deep links exit diff mode cleanly and display a static toast (`"Requested snapshot is no longer available"`). All UI views render strictly via React escaping with **zero `dangerouslySetInnerHTML`** usage. |
 
 ### Manual Infrastructure Connections (`+ Connect`) & SSRF Protection
 
@@ -422,7 +442,7 @@ In addition to span/log attributes and bodies, `ScrubPII` is applied to OTLP top
 
 State-changing and administrative actions are recorded in the `audit_events` table with `timestamp`, `workspaceId`, `actor`, `role`, `authMethod`, `action`, `target`, `status`, `requestId`, and `remoteIp`:
 
-- **35 Audited Action Strings:** `workspace.create`, `workspace.delete`, `topology.reset`, `token.create`, `token.revoke`, `auth.setup`, `auth.login`, `auth.login.failed`, `auth.logout`, `user.update`, `user.disable`, `user.delete`, `user.invite.create`, `user.invite.accept`, `user.invite.revoke`, `draft.save`, `draft.delete`, `draft.status`, `draft.comment`, `draft.restore_version`, `draft.share`, `draft.revoke_share`, `draft.lock.takeover`, `draft.lock.force_release`, `flow.save`, `flow.delete`, `snapshot.delete`, `service.owner.update`, `ingest.codeowners`, `ingest.catalog`, `connect.probe`, `connect.attach`, `connect.attach.blocked`, `connect.sync`, `connect.delete`.
+- **36 Audited Action Strings:** `workspace.create`, `workspace.delete`, `topology.reset`, `token.create`, `token.revoke`, `auth.setup`, `auth.login`, `auth.login.failed`, `auth.logout`, `user.update`, `user.disable`, `user.delete`, `user.invite.create`, `user.invite.accept`, `user.invite.revoke`, `draft.save`, `draft.delete`, `draft.status`, `draft.comment`, `draft.restore_version`, `draft.share`, `draft.revoke_share`, `draft.lock.takeover`, `draft.lock.force_release`, `flow.save`, `flow.delete`, `snapshot.delete`, `service.owner.update`, `ingest.codeowners`, `ingest.catalog`, `connect.probe`, `connect.attach`, `connect.attach.blocked`, `connect.sync`, `connect.delete`, `drift.digest.send`.
 - **Immutability Note:** `audit_events` is **append-only in application logic** (pruned only via configured `retention.auditTtl`), not hardware-backed WORM storage. For strict WORM immutability, apply database-level `REVOKE UPDATE, DELETE ON audit_events FROM <app_role>` or stream audit records to an external SIEM.
 - **Query Endpoint (`admin` role):**
   ```bash

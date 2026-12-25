@@ -4,6 +4,7 @@ import { AtlasCanvas } from "./components/AtlasCanvas";
 import { AuthGateModal } from "./components/AuthGateModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConnectModal } from "./components/ConnectModal";
+import { DigestPreviewModal } from "./components/DigestPreviewModal";
 import { DropzoneView } from "./components/DropzoneView";
 import { ExplorerSidebar } from "./components/ExplorerSidebar";
 import { FlowPlayerBar } from "./components/FlowPlayerBar";
@@ -14,7 +15,7 @@ import { TeamSettingsModal } from "./components/TeamSettingsModal";
 import { TelemetryDrawer } from "./components/TelemetryDrawer";
 import { TopBar } from "./components/TopBar";
 import type { CommandPaletteItem } from "./domain/commandPalette";
-import { parseDeepLink } from "./domain/deeplink";
+import { buildDeepLink, parseDeepLink } from "./domain/deeplink";
 import { buildMergedDiffView } from "./domain/diff";
 import {
   applyDomainView,
@@ -32,6 +33,7 @@ import {
 } from "./domain/playground";
 import type {
   AuthMe,
+  ChangeFeedEntry,
   DraftOverlay,
   HeuristicFinding,
   LocalUser,
@@ -159,6 +161,10 @@ export const App: React.FC = () => {
   const [scrapeStatuses, setScrapeStatuses] = useState<ScrapeTargetStatus[]>([]);
   const [releaseSnapshots, setReleaseSnapshots] = useState<TopologySnapshotMeta[]>([]);
   const [activeDiff, setActiveDiff] = useState<TopologyDiff | null>(null);
+  const [changeFeed, setChangeFeed] = useState<ChangeFeedEntry[]>([]);
+  const [explorerTab, setExplorerTab] = useState<"topology" | "changes">("topology");
+  const [digestModalOpen, setDigestModalOpen] = useState(false);
+  const [initialLoadSettled, setInitialLoadSettled] = useState(false);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(() => {
     const initial = parseDeepLink(window.location.search).workspace || "default";
@@ -209,7 +215,21 @@ export const App: React.FC = () => {
     }, 2600);
   }, []);
 
-  const clearDiff = useCallback(() => setActiveDiff(null), []);
+  const handleExitDiff = useCallback(() => {
+    setActiveDiff(null);
+    try {
+      const current = parseDeepLink(window.location.search);
+      if (!current.diffFrom && !current.diffTo) return;
+      const nextSearch = buildDeepLink({ ...current, diffFrom: undefined, diffTo: undefined });
+      window.history.replaceState(
+        null,
+        "",
+        window.location.pathname + nextSearch + window.location.hash
+      );
+    } catch {
+      // ignore history errors
+    }
+  }, []);
   const clearFocus = useCallback(() => setFocusTarget(null), []);
   const clearSelection = useCallback(() => setSelection(null), []);
 
@@ -235,7 +255,7 @@ export const App: React.FC = () => {
     localAuthEnabled: localAuthActive,
     onAuthExpired: handleAuthExpired,
     showToast,
-    onClearDiff: clearDiff,
+    onClearDiff: handleExitDiff,
     onClearFocus: clearFocus,
     onClearSelection: clearSelection,
   });
@@ -344,7 +364,7 @@ export const App: React.FC = () => {
         });
       }
       const isPlayground = Boolean(me?.playground);
-      const [topo, drafts, heuristics, codeBindings, scrapers, relSnaps, wsList, flowList, teleSummary] =
+      const [topo, drafts, heuristics, codeBindings, scrapers, relSnaps, wsList, flowList, teleSummary, feedRes] =
         await Promise.all([
           atlasApi.getTopology(),
           atlasApi.listDrafts(),
@@ -357,6 +377,11 @@ export const App: React.FC = () => {
           atlasApi.listWorkspaces().catch(() => [] as Workspace[]),
           atlasApi.listFlows().catch(() => [] as UserFlow[]),
           atlasApi.getTelemetrySummary().catch(() => null as TelemetrySummary | null),
+          embedMode
+            ? Promise.resolve({ workspaceId: activeWorkspaceIdRef.current, entries: [] as ChangeFeedEntry[] })
+            : atlasApi
+                .getChangeFeed(20)
+                .catch(() => ({ workspaceId: activeWorkspaceIdRef.current, entries: [] as ChangeFeedEntry[] })),
         ]);
       if (gen !== loadGenRef.current) return;
       if (!initialDemoRedirectRef.current) {
@@ -400,11 +425,13 @@ export const App: React.FC = () => {
       setAuthMe(me);
       setFlows(flowList);
       telemetry.setTelemetrySummary(teleSummary);
+      setChangeFeed(feedRes.entries ?? []);
+      setInitialLoadSettled(true);
     } catch (err) {
       if (gen !== loadGenRef.current) return;
       showToast(`Failed to load topology: ${(err as Error).message}`);
     }
-  }, [dropzoneMode, inviteToken, showToast, board.setActiveBoardId, board.setBoards, telemetry.setTelemetrySummary]);
+  }, [dropzoneMode, embedMode, inviteToken, showToast, board.setActiveBoardId, board.setBoards, telemetry.setTelemetrySummary]);
 
   const enterDropzoneMode = useCallback(() => {
     if (isDropzoneDisabled(window.location.search)) {
@@ -490,7 +517,7 @@ export const App: React.FC = () => {
     !embedMode;
 
   useKeyboardShortcuts({
-    disabled: dropzoneMode || connectModalOpen || teamModalOpen || showAuthGate,
+    disabled: dropzoneMode || connectModalOpen || teamModalOpen || digestModalOpen || showAuthGate,
     isDrilldown: Boolean(drilldownService),
     embedMode,
     commandPaletteOpen,
@@ -503,7 +530,7 @@ export const App: React.FC = () => {
         return;
       }
       if (activeDiff) {
-        setActiveDiff(null);
+        handleExitDiff();
         return;
       }
       if (focusTarget) {
@@ -615,6 +642,19 @@ export const App: React.FC = () => {
     return out;
   }, [findingHighlights.edgeIds, flowHighlights.edgeIds]);
 
+  const refreshChangeFeed = useCallback(async () => {
+    if (dropzoneMode || sharedView !== null || embedMode) return;
+    const gen = loadGenRef.current;
+    const wsId = activeWorkspaceIdRef.current;
+    try {
+      const res = await atlasApi.getChangeFeed(20);
+      if (gen !== loadGenRef.current || wsId !== activeWorkspaceIdRef.current) return;
+      setChangeFeed(res.entries ?? []);
+    } catch {
+      // keep existing feed entries on transient refresh errors
+    }
+  }, [dropzoneMode, embedMode, sharedView]);
+
   const refreshDerived = useCallback(async () => {
     const [heuristics, codeBindings] = await Promise.all([
       atlasApi.getHeuristics().catch(() => [] as HeuristicFinding[]),
@@ -638,6 +678,7 @@ export const App: React.FC = () => {
       const topo = await atlasApi.seedDemo();
       setTopology(topo);
       await refreshDerived();
+      void refreshChangeFeed();
       setSelection(null);
       setFocusTarget(null);
       board.setActiveBoardId(null);
@@ -647,7 +688,7 @@ export const App: React.FC = () => {
     } finally {
       setIsBusy(false);
     }
-  }, [board.setActiveBoardId, refreshDerived, showToast, topology.containers.length, topology.services.length]);
+  }, [board.setActiveBoardId, refreshChangeFeed, refreshDerived, showToast, topology.containers.length, topology.services.length]);
 
   const handleResetWorkspace = useCallback(async () => {
     if (
@@ -667,13 +708,14 @@ export const App: React.FC = () => {
       telemetry.setTelemetrySummary(null);
       telemetry.clearTraceHighlight();
       await refreshDerived();
+      void refreshChangeFeed();
       showToast("Workspace cleared");
     } catch (err) {
       showToast(`Reset failed: ${(err as Error).message}`);
     } finally {
       setIsBusy(false);
     }
-  }, [board.setActiveBoardId, refreshDerived, showToast, telemetry.clearTraceHighlight, telemetry.setTelemetrySummary]);
+  }, [board.setActiveBoardId, refreshChangeFeed, refreshDerived, showToast, telemetry.clearTraceHighlight, telemetry.setTelemetrySummary]);
 
   const handleUploadCompose = async (yamlContent: string) => {
     setIsBusy(true);
@@ -681,6 +723,7 @@ export const App: React.FC = () => {
       const topo = await atlasApi.ingestCompose(yamlContent);
       setTopology(topo);
       await refreshDerived();
+      void refreshChangeFeed();
       setSelection(null);
       setFocusTarget(null);
       board.setActiveBoardId(null);
@@ -698,6 +741,7 @@ export const App: React.FC = () => {
       const topo = await atlasApi.ingestKubernetes(yamlContent);
       setTopology(topo);
       await refreshDerived();
+      void refreshChangeFeed();
       setSelection(null);
       setFocusTarget(null);
       board.setActiveBoardId(null);
@@ -720,6 +764,7 @@ export const App: React.FC = () => {
         return fresh ? { type: "service", service: fresh } : prev;
       });
       await refreshDerived();
+      void refreshChangeFeed();
       if (res.updated === 0 && res.skippedLocked > 0) {
         showToast(
           `All ${res.skippedLocked} matched service${res.skippedLocked === 1 ? " has a" : "s have"} locked owner${res.skippedLocked === 1 ? "" : "s"}`
@@ -750,6 +795,7 @@ export const App: React.FC = () => {
         return fresh ? { type: "service", service: fresh } : prev;
       });
       await refreshDerived();
+      void refreshChangeFeed();
       showToast(
         res.imported > 0
           ? `Imported ${res.imported} Backstage component${res.imported === 1 ? "" : "s"}`
@@ -786,7 +832,10 @@ export const App: React.FC = () => {
     activeWorkspaceIdRef.current = workspaceId;
     setActiveWorkspaceId(workspaceId);
     board.setActiveBoardId(null);
-    setActiveDiff(null);
+    handleExitDiff();
+    setChangeFeed([]);
+    setExplorerTab("topology");
+    setDigestModalOpen(false);
     setFocusTarget(null);
     setSelection(null);
     telemetry.setTelemetrySummary(null);
@@ -803,7 +852,10 @@ export const App: React.FC = () => {
       activeWorkspaceIdRef.current = created.id;
       setActiveWorkspaceId(created.id);
       board.setActiveBoardId(null);
-      setActiveDiff(null);
+      handleExitDiff();
+      setChangeFeed([]);
+      setExplorerTab("topology");
+      setDigestModalOpen(false);
       setFocusTarget(null);
       setSelection(null);
       telemetry.setTelemetrySummary(null);
@@ -833,9 +885,12 @@ export const App: React.FC = () => {
     loadGenRef.current += 1;
     setTeamModalOpen(false);
     setConnectModalOpen(false);
+    setDigestModalOpen(false);
     setCommandPaletteOpen(false);
     setInspectorOpen(false);
     setExplorerOpen(false);
+    setExplorerTab("topology");
+    setChangeFeed([]);
     setLiveRefresh(false);
     setTopology(EMPTY_TOPOLOGY);
     setExpandedGroups(new Set());
@@ -892,7 +947,10 @@ export const App: React.FC = () => {
       board.setBoards([]);
       board.setActiveBoardId(null);
       setSelection(null);
-      setActiveDiff(null);
+      handleExitDiff();
+      setChangeFeed([]);
+      setExplorerTab("topology");
+      setDigestModalOpen(false);
       setFocusTarget(null);
       setTopology(EMPTY_TOPOLOGY);
       telemetry.setTelemetrySummary(null);
@@ -1023,11 +1081,11 @@ export const App: React.FC = () => {
     setHeuristicsEnabled(false);
     setActiveFindingId(null);
     setActiveFlowId(null);
-    setActiveDiff(null);
+    handleExitDiff();
     if (!selection) {
       setInspectorOpen(false);
     }
-  }, [selection]);
+  }, [handleExitDiff, selection]);
 
   const handleToggleEdgeFlow = useCallback(() => {
     setShowEdgeFlow((prev) => {
@@ -1049,16 +1107,27 @@ export const App: React.FC = () => {
     setFocusTarget(null);
     setTimeWindow("all");
     setActiveFlowId(null);
-    setActiveDiff(null);
+    handleExitDiff();
     telemetry.clearTraceHighlight();
     showToast("Cleared active filters");
-  }, [showToast, telemetry.clearTraceHighlight]);
+  }, [handleExitDiff, showToast, telemetry.clearTraceHighlight]);
+
+  const handleOpenChangeFeed = useCallback(() => {
+    setExplorerOpen(true);
+    setExplorerTab("changes");
+    void refreshChangeFeed();
+  }, [refreshChangeFeed]);
+
+  const handleCloseDigestModal = useCallback(() => {
+    setDigestModalOpen(false);
+  }, []);
 
   const handleCreateReleaseSnapshot = async (label: string) => {
     setIsBusy(true);
     try {
       const meta = await atlasApi.createTopologySnapshot(label);
       setReleaseSnapshots((prev) => [meta, ...prev.filter((s) => s.id !== meta.id)]);
+      void refreshChangeFeed();
       showToast(`Saved release snapshot: ${meta.label}`);
     } catch (err) {
       showToast(`Failed to save snapshot: ${(err as Error).message}`);
@@ -1067,44 +1136,74 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleCompareReleaseSnapshot = async (snapshotId: string) => {
-    if (board.activeBoardId !== null && !board.confirmLeaveDirtyBoard()) return;
-    setIsBusy(true);
-    try {
-      const diff = await atlasApi.getTopologyDiff(snapshotId, "live");
-      setActiveDiff(diff);
-      board.setActiveBoardId(null);
-      showToast(`Comparing ${diff.from.label} → ${diff.to.label}`);
-    } catch (err) {
-      showToast(`Diff failed: ${(err as Error).message}`);
-    } finally {
-      setIsBusy(false);
-    }
-  };
+  const handleCompareReleaseSnapshot = useCallback(
+    async (fromId: string, toId = "live") => {
+      if (board.activeBoardId !== null && !board.confirmLeaveDirtyBoard()) return;
+      const gen = loadGenRef.current;
+      const wsId = activeWorkspaceIdRef.current;
+      setIsBusy(true);
+      try {
+        const diff = await atlasApi.getTopologyDiff(fromId, toId);
+        if (gen !== loadGenRef.current || wsId !== activeWorkspaceIdRef.current) return;
+        setActiveDiff(diff);
+        board.setActiveBoardId(null);
+        showToast(`Comparing ${diff.from.label} → ${diff.to.label}`);
+      } catch (err) {
+        if (gen !== loadGenRef.current || wsId !== activeWorkspaceIdRef.current) return;
+        showToast(`Diff failed: ${(err as Error).message}`);
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [board, showToast]
+  );
 
   const handleDeleteReleaseSnapshot = async (snapshotId: string) => {
     try {
       await atlasApi.deleteTopologySnapshot(snapshotId);
       setReleaseSnapshots((prev) => prev.filter((s) => s.id !== snapshotId));
-      if (activeDiff?.from.id === snapshotId) {
-        setActiveDiff(null);
+      if (activeDiff?.from.id === snapshotId || activeDiff?.to.id === snapshotId) {
+        handleExitDiff();
       }
+      void refreshChangeFeed();
       showToast("Release snapshot deleted");
     } catch (err) {
       showToast(`Delete failed: ${(err as Error).message}`);
     }
   };
 
-  // Apply deep links (?service=...&view=architecture&module=...&focus=...) once topology loads.
+  // Apply deep links (?service=...&view=architecture&module=...&focus=...&diffFrom=...&diffTo=...) once initial load settles.
   useEffect(() => {
     if (deepLinkAppliedRef.current) return;
-    if (topology.services.length === 0 && topology.containers.length === 0) return;
+    if (dropzoneMode || sharedView !== null || authGate.required) return;
+    if (!initialLoadSettled) return;
     const link = parseDeepLink(window.location.search);
-    if (!link.service && !link.focus) {
+    if (!link.service && !link.focus && !link.diffFrom) {
       deepLinkAppliedRef.current = true;
       return;
     }
+    if ((link.service || link.focus) && topology.services.length === 0 && topology.containers.length === 0 && !link.diffFrom) {
+      return;
+    }
     deepLinkAppliedRef.current = true;
+
+    if (link.diffFrom) {
+      const gen = loadGenRef.current;
+      const wsId = activeWorkspaceIdRef.current;
+      void atlasApi
+        .getTopologyDiff(link.diffFrom, link.diffTo || "live")
+        .then((diff) => {
+          if (gen !== loadGenRef.current || wsId !== activeWorkspaceIdRef.current) return;
+          setActiveDiff(diff);
+          board.setActiveBoardId(null);
+          showToast("Diff loaded");
+        })
+        .catch(() => {
+          if (gen !== loadGenRef.current || wsId !== activeWorkspaceIdRef.current) return;
+          handleExitDiff();
+          showToast("Requested snapshot is no longer available");
+        });
+    }
 
     if (link.focus) {
       const focusSvc = topology.services.find(
@@ -1138,7 +1237,16 @@ export const App: React.FC = () => {
         }
       }
     }
-  }, [topology]);
+  }, [
+    authGate.required,
+    board.setActiveBoardId,
+    dropzoneMode,
+    handleExitDiff,
+    initialLoadSettled,
+    sharedView,
+    showToast,
+    topology,
+  ]);
 
   const isEmpty =
     currentDraft.mode !== "blank" &&
@@ -1215,6 +1323,25 @@ export const App: React.FC = () => {
           group: "action",
           label: telemetry.telemetryOpen ? "Close Telemetry Drawer" : "Open Telemetry Drawer",
           keywords: ["traces", "logs", "errors", "metrics", "telemetry"],
+        }
+      );
+    }
+
+    if (!isEmpty && !sharedView && !dropzoneMode) {
+      items.push(
+        {
+          id: "action:open-change-feed",
+          group: "action",
+          label: "Open Change Feed",
+          subtitle: "Inspect observed architecture drift and snapshots",
+          keywords: ["drift", "changes", "feed", "diff", "history", "snapshots"],
+        },
+        {
+          id: "action:preview-digest",
+          group: "action",
+          label: "Preview Architecture Digest",
+          subtitle: "Review Markdown summary of changes since baseline",
+          keywords: ["digest", "weekly", "summary", "markdown", "webhook", "drift"],
         }
       );
     }
@@ -1339,6 +1466,7 @@ export const App: React.FC = () => {
     sharedView,
     showEdgeFlow,
     dropzoneDisabled,
+    dropzoneMode,
   ]);
 
   const handleExecuteCommand = useCallback(
@@ -1399,6 +1527,12 @@ export const App: React.FC = () => {
         case "action:toggle-telemetry":
           telemetry.setTelemetryOpen((v) => !v);
           break;
+        case "action:open-change-feed":
+          handleOpenChangeFeed();
+          break;
+        case "action:preview-digest":
+          setDigestModalOpen(true);
+          break;
         case "action:toggle-theme":
           setTheme((t) => (t === "light" ? "dark" : "light"));
           break;
@@ -1450,6 +1584,7 @@ export const App: React.FC = () => {
       handleSelect,
       showToast,
       handleToggleHeuristics,
+      handleOpenChangeFeed,
       telemetry.setTelemetryOpen,
       board,
       handleToggleEdgeFlow,
@@ -1461,6 +1596,11 @@ export const App: React.FC = () => {
       handleSeedDemo,
       handleResetWorkspace,
     ]
+  );
+
+  const hasLiveDrift = useMemo(
+    () => changeFeed.some((entry) => entry.kind === "live_drift" && entry.hasChanges),
+    [changeFeed]
   );
 
   const telemetryOpenVisible = telemetry.telemetryOpen && !drilldownService && !embedMode && !isEmpty;
@@ -1548,10 +1688,12 @@ export const App: React.FC = () => {
           onRunScrapers={() => void handleRunScrapers()}
           releaseSnapshots={releaseSnapshots}
           activeDiffLabel={activeDiff?.from.label ?? null}
+          hasLiveDrift={hasLiveDrift}
           onCreateReleaseSnapshot={(label) => void handleCreateReleaseSnapshot(label)}
           onCompareReleaseSnapshot={(id) => void handleCompareReleaseSnapshot(id)}
           onDeleteReleaseSnapshot={(id) => void handleDeleteReleaseSnapshot(id)}
-          onExitDiff={() => setActiveDiff(null)}
+          onExitDiff={handleExitDiff}
+          onOpenChangeFeed={!sharedView && !dropzoneMode && !embedMode ? handleOpenChangeFeed : undefined}
           explorerOpen={explorerOpen}
           onToggleExplorer={() => setExplorerOpen((v) => !v)}
           theme={theme}
@@ -1671,7 +1813,7 @@ export const App: React.FC = () => {
                 (+{activeDiff.summary.addedServices}s / +{activeDiff.summary.addedResources}r / +{activeDiff.summary.addedEdges}e,{" "}
                 −{activeDiff.summary.removedServices}s / −{activeDiff.summary.removedResources}r / −{activeDiff.summary.removedEdges}e)
               </span>
-              <button className="btn btn-sm" onClick={() => setActiveDiff(null)}>
+              <button className="btn btn-sm" onClick={handleExitDiff}>
                 Exit Diff (Esc)
               </button>
             </div>
@@ -1734,6 +1876,19 @@ export const App: React.FC = () => {
                 if (target) showToast(`Focused on: ${target.label}`);
                 else showToast("Exited subsystem focus");
               }}
+              activeTab={explorerTab}
+              onTabChange={(tab) => {
+                setExplorerTab(tab);
+                if (tab === "changes") void refreshChangeFeed();
+              }}
+              changeFeed={changeFeed}
+              showChangesTab={!sharedView && !dropzoneMode && !embedMode}
+              activeDiffFromId={activeDiff?.from.id ?? null}
+              activeDiffToId={activeDiff?.to.id ?? null}
+              onSelectChangeEntry={(entry) => {
+                void handleCompareReleaseSnapshot(entry.from.id, entry.to.id);
+              }}
+              onOpenDigestPreview={() => setDigestModalOpen(true)}
             />
           )}
 
@@ -2026,7 +2181,7 @@ export const App: React.FC = () => {
                 telemetry.setTelemetryOpen(true);
               }}
               centerNodeRequest={centerNodeRequest}
-              shortcutsDisabled={commandPaletteOpen || teamModalOpen || showAuthGate}
+              shortcutsDisabled={commandPaletteOpen || teamModalOpen || digestModalOpen || showAuthGate}
               onDraftSelectionChange={setHasSelectedDraft}
               participants={collaborationEnabled ? board.participants : []}
               boardLock={collaborationEnabled ? board.boardLock : null}
@@ -2174,6 +2329,22 @@ export const App: React.FC = () => {
           open={teamModalOpen}
           currentUserId={authMe?.user?.id}
           onClose={() => setTeamModalOpen(false)}
+          onNotify={showToast}
+        />
+      )}
+
+      {!drilldownService && !embedMode && !sharedView && !dropzoneMode && (
+        <DigestPreviewModal
+          open={digestModalOpen}
+          isAdmin={isAdmin}
+          playgroundMode={playgroundMode}
+          onClose={handleCloseDigestModal}
+          onOpenDiff={(fromId, toId) => {
+            void handleCompareReleaseSnapshot(fromId, toId);
+          }}
+          onDigestSent={() => {
+            void refreshChangeFeed();
+          }}
           onNotify={showToast}
         />
       )}

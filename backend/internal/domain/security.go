@@ -65,4 +65,5 @@ type RetentionResult struct {
 	DeletedEdges             int64 `json:"deletedEdges"`
 	DeletedTopologySnapshots int64 `json:"deletedTopologySnapshots"`
 	DeletedAuditEvents       int64 `json:"deletedAuditEvents"`
+	DeletedDigestRuns        int64 `json:"deletedDigestRuns"`
 }
