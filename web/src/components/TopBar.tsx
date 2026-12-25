@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { DomainSummary, TimeWindow } from "../domain/domains";
+import { getInitials } from "../domain/collaboration";
 import type { AuthMe, DraftOverlay, ScrapeTargetStatus, TopologySnapshotMeta, UserFlow, Workspace } from "../domain/types";
 import {
   AineLogo,
@@ -82,6 +83,8 @@ interface TopBarProps {
   activeFlowId: string | null;
   onSelectFlow: (flowId: string | null) => void;
   onCopyEmbedSnippet: () => void;
+  onOpenTeamSettings?: () => void;
+  onSignOut?: () => void;
   isEmpty?: boolean;
   isBlankBoard?: boolean;
   isBusy: boolean;
@@ -148,11 +151,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeFlowId,
   onSelectFlow,
   onCopyEmbedSnippet,
+  onOpenTeamSettings,
+  onSignOut,
   isEmpty = false,
   isBlankBoard = false,
   isBusy,
 }) => {
-  const [openMenu, setOpenMenu] = useState<"spaces" | "export" | "sources" | "diff" | "view" | "flows" | null>(null);
+  const [openMenu, setOpenMenu] = useState<"spaces" | "export" | "sources" | "diff" | "view" | "flows" | "user" | null>(null);
   const [snapshotLabel, setSnapshotLabel] = useState("");
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const [editingBoardName, setEditingBoardName] = useState(false);
@@ -1124,6 +1129,60 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           {theme === "light" ? <MoonIcon size={15} /> : <SunIcon size={15} />}
         </button>
+
+        {authMe?.authEnabled && authMe?.localAuthEnabled && authMe?.user && !playgroundMode && (
+          <div className="dropdown">
+            <button
+              type="button"
+              className="user-menu-chip"
+              onClick={() => setOpenMenu((m) => (m === "user" ? null : "user"))}
+              title={`${authMe.user.displayName || authMe.user.email} (${authMe.role})`}
+              aria-label="Account menu"
+            >
+              <span className="user-menu-initials">
+                {getInitials(authMe.user.displayName || authMe.user.email)}
+              </span>
+            </button>
+            {openMenu === "user" && (
+              <div className="dropdown-menu" style={{ minWidth: 232 }}>
+                <div className="user-menu-header">
+                  <div className="user-menu-name">
+                    {authMe.user.displayName || authMe.user.email}
+                  </div>
+                  <div className="user-menu-email">{authMe.user.email}</div>
+                  <span className="user-menu-role">{authMe.role}</span>
+                </div>
+                <div className="dropdown-sep" />
+                {isAdmin && onOpenTeamSettings && (
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenTeamSettings();
+                    }}
+                  >
+                    <span>Team &amp; Invites</span>
+                    <span className="dropdown-hint">Admin</span>
+                  </button>
+                )}
+                {onSignOut && (
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    style={{ color: "var(--danger)" }}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onSignOut();
+                    }}
+                  >
+                    <span>Sign Out</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </header>
   );

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -14,7 +15,12 @@ import (
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/store"
 )
 
-const maxCommentTextRunes = 4096
+const (
+	maxCommentTextRunes    = 4096
+	maxCommentTargetBytes  = 256
+	maxCommentsPerDraft    = 500
+	maxCommentCoordAbsVal  = 100_000
+)
 
 // SetNotifier attaches a webhook dispatcher for drift and board collaboration alerts.
 func (s *Server) SetNotifier(n *notify.Dispatcher) {
@@ -94,8 +100,9 @@ func (s *Server) handleUpdateDraftStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req struct {
-		Status  string `json:"status"`
-		Summary string `json:"summary"`
+		Status   string `json:"status"`
+		Summary  string `json:"summary"`
+		Revision int    `json:"revision"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid status json")
@@ -106,9 +113,23 @@ func (s *Server) handleUpdateDraftStatus(w http.ResponseWriter, r *http.Request)
 		prevStatus = domain.BoardStatusDraft
 	}
 	draft.Status = domain.NormalizeBoardStatus(req.Status)
+	if req.Revision > 0 {
+		draft.Revision = req.Revision
+	}
 	draft.UpdatedAt = time.Now().UTC()
 
-	if err := s.repo.SaveDraft(r.Context(), draft); err != nil {
+	saved, err := s.repo.SaveDraftChecked(r.Context(), draft)
+	if errors.Is(err, store.ErrRevisionConflict) {
+		latest, _ := s.repo.GetDraft(r.Context(), id)
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":           "draft was modified by another user",
+			"code":            "revision_conflict",
+			"currentRevision": latest.Revision,
+			"draft":           latest,
+		})
+		return
+	}
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -116,46 +137,55 @@ func (s *Server) handleUpdateDraftStatus(w http.ResponseWriter, r *http.Request)
 	p, _ := r.Context().Value(principalContextKey{}).(auth.Principal)
 	summary := strings.TrimSpace(req.Summary)
 	if summary == "" {
-		summary = "Status changed: " + string(prevStatus) + " -> " + string(draft.Status)
+		summary = "Status changed: " + string(prevStatus) + " -> " + string(saved.Status)
 	}
 	_, _ = s.repo.SaveDraftVersion(r.Context(), domain.DraftVersion{
 		DraftID:  id,
 		Author:   p.Subject,
 		Summary:  summary,
-		Status:   draft.Status,
-		Snapshot: draft,
+		Status:   saved.Status,
+		Snapshot: saved,
 	})
-	s.recordAudit(r, "draft.status", id+":"+string(draft.Status), http.StatusOK)
+	s.recordAudit(r, "draft.status", id+":"+string(saved.Status), http.StatusOK)
 	s.notifier.DispatchAsync(notify.Event{
 		Type:        "draft.status_changed",
 		WorkspaceID: store.WorkspaceFromContext(r.Context()),
-		Title:       "Board Status Updated: " + draft.Name,
+		Title:       "Board Status Updated: " + saved.Name,
 		Summary:     summary,
 		Actor:       p.Subject,
 	})
-	writeJSON(w, http.StatusOK, draft)
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func validateCommentPin(x, y *float64) error {
+	if (x == nil) != (y == nil) {
+		return errors.New("both x and y coordinates must be provided together")
+	}
+	if x == nil {
+		return nil
+	}
+	if math.IsNaN(*x) || math.IsInf(*x, 0) || math.IsNaN(*y) || math.IsInf(*y, 0) {
+		return errors.New("comment coordinates must be finite numbers")
+	}
+	if *x < -maxCommentCoordAbsVal || *x > maxCommentCoordAbsVal || *y < -maxCommentCoordAbsVal || *y > maxCommentCoordAbsVal {
+		return errors.New("comment coordinates must be within [-100000, 100000]")
+	}
+	return nil
 }
 
 func (s *Server) handleAddDraftComment(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	draft, err := s.repo.GetDraft(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "draft not found")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	body, err := readLimitedBody(w, r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	var req struct {
-		TargetID string `json:"targetId"`
-		Text     string `json:"text"`
-		Author   string `json:"author"`
+		TargetID string   `json:"targetId"`
+		Text     string   `json:"text"`
+		Author   string   `json:"author"`
+		X        *float64 `json:"x"`
+		Y        *float64 `json:"y"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid comment json")
@@ -170,9 +200,17 @@ func (s *Server) handleAddDraftComment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "comment text exceeds maximum length of 4096 characters")
 		return
 	}
+	if err := validateCommentPin(req.X, req.Y); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	targetID := strings.TrimSpace(req.TargetID)
 	if targetID == "" {
 		targetID = "board"
+	}
+	if len(targetID) > maxCommentTargetBytes {
+		writeError(w, http.StatusBadRequest, "targetId exceeds maximum length of 256 bytes")
+		return
 	}
 	p, _ := r.Context().Value(principalContextKey{}).(auth.Principal)
 	var author string
@@ -199,13 +237,28 @@ func (s *Server) handleAddDraftComment(w http.ResponseWriter, r *http.Request) {
 		TargetID:  targetID,
 		Author:    author,
 		Text:      text,
+		X:         req.X,
+		Y:         req.Y,
 		Resolved:  false,
 		CreatedAt: time.Now().UTC(),
 	}
-	draft.Comments = append(draft.Comments, comment)
-	draft.UpdatedAt = time.Now().UTC()
-	if err := s.repo.SaveDraft(r.Context(), draft); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+
+	errTooManyComments := errors.New("maximum number of comments per draft (500) reached")
+	draft, err := s.repo.UpdateDraftComments(r.Context(), id, func(existing []domain.BoardComment) ([]domain.BoardComment, error) {
+		if len(existing) >= maxCommentsPerDraft {
+			return nil, errTooManyComments
+		}
+		return append(existing, comment), nil
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			writeError(w, http.StatusNotFound, "draft not found")
+		case errors.Is(err, errTooManyComments):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 	s.recordAudit(r, "draft.comment", id+":"+comment.ID, http.StatusCreated)
@@ -225,40 +278,42 @@ func (s *Server) handleAddDraftComment(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleResolveDraftComment(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	commentID := strings.TrimSpace(r.PathValue("commentId"))
-	draft, err := s.repo.GetDraft(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "draft not found")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
 	body, _ := readLimitedBody(w, r)
 	var req struct {
 		Resolved *bool `json:"resolved"`
 	}
 	_ = json.Unmarshal(body, &req)
 
-	found := false
-	for i := range draft.Comments {
-		if draft.Comments[i].ID == commentID {
-			if req.Resolved != nil {
-				draft.Comments[i].Resolved = *req.Resolved
-			} else {
-				draft.Comments[i].Resolved = !draft.Comments[i].Resolved
+	errCommentNotFound := errors.New("comment not found")
+	draft, err := s.repo.UpdateDraftComments(r.Context(), id, func(existing []domain.BoardComment) ([]domain.BoardComment, error) {
+		found := false
+		out := make([]domain.BoardComment, len(existing))
+		copy(out, existing)
+		for i := range out {
+			if out[i].ID == commentID {
+				if req.Resolved != nil {
+					out[i].Resolved = *req.Resolved
+				} else {
+					out[i].Resolved = !out[i].Resolved
+				}
+				found = true
+				break
 			}
-			found = true
-			break
 		}
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, "comment not found")
-		return
-	}
-	draft.UpdatedAt = time.Now().UTC()
-	if err := s.repo.SaveDraft(r.Context(), draft); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		if !found {
+			return nil, errCommentNotFound
+		}
+		return out, nil
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			writeError(w, http.StatusNotFound, "draft not found")
+		case errors.Is(err, errCommentNotFound):
+			writeError(w, http.StatusNotFound, "comment not found")
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, draft)
@@ -291,7 +346,23 @@ func (s *Server) handleRestoreDraftVersion(w http.ResponseWriter, r *http.Reques
 	restored.ShareToken = ""
 	restored.IsShared = false
 	restored.UpdatedAt = time.Now().UTC()
-	if err := s.repo.SaveDraft(r.Context(), restored); err != nil {
+	if current, curErr := s.repo.GetDraft(r.Context(), id); curErr == nil {
+		restored.Revision = current.Revision
+	} else {
+		restored.Revision = 0
+	}
+	saved, err := s.repo.SaveDraftChecked(r.Context(), restored)
+	if errors.Is(err, store.ErrRevisionConflict) {
+		latest, _ := s.repo.GetDraft(r.Context(), id)
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":           "draft was modified by another user",
+			"code":            "revision_conflict",
+			"currentRevision": latest.Revision,
+			"draft":           latest,
+		})
+		return
+	}
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -300,11 +371,11 @@ func (s *Server) handleRestoreDraftVersion(w http.ResponseWriter, r *http.Reques
 		DraftID:  id,
 		Author:   p.Subject,
 		Summary:  "Restored from v" + verID,
-		Status:   restored.Status,
-		Snapshot: restored,
+		Status:   saved.Status,
+		Snapshot: saved,
 	})
 	s.recordAudit(r, "draft.restore_version", id+":"+verID, http.StatusOK)
-	writeJSON(w, http.StatusOK, restored)
+	writeJSON(w, http.StatusOK, saved)
 }
 
 func (s *Server) handleTestNotifications(w http.ResponseWriter, r *http.Request) {

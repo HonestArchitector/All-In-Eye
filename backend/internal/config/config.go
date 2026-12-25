@@ -234,6 +234,18 @@ func Parse(data []byte) (AtlasConfig, error) {
 			cfg.Scrape.Postgres[i].Password = secret
 		}
 	}
+	if cfg.Auth.LocalAuth.SessionTTL == "" {
+		cfg.Auth.LocalAuth.SessionTTL = "168h"
+	}
+	if cfg.Auth.LocalAuth.IdleTTL == "" {
+		cfg.Auth.LocalAuth.IdleTTL = "24h"
+	}
+	if cfg.Auth.LocalAuth.InviteTTL == "" {
+		cfg.Auth.LocalAuth.InviteTTL = "72h"
+	}
+	if cfg.Auth.LocalAuth.CookieSecure == "" {
+		cfg.Auth.LocalAuth.CookieSecure = "auto"
+	}
 	return cfg, nil
 }
 

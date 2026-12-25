@@ -22,8 +22,8 @@ func TestMigrationsRetentionAndLeaderLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersion failed: %v", err)
 	}
-	if ver != 7 {
-		t.Fatalf("expected schema version 7, got %d", ver)
+	if ver != 8 {
+		t.Fatalf("expected schema version 8, got %d", ver)
 	}
 
 	// 2. Leader lock on SQLite always succeeds

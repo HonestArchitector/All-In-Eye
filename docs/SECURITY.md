@@ -20,7 +20,7 @@ flowchart TB
     end
 
     subgraph AuthN["2. Authentication & RBAC (internal/auth)"]
-        Methods["SHA-256 Hashed DB Tokens (nat_...)<br/>HS256 JWT (Mandatory exp · Optional nbf/iss/aud)<br/>Trusted Proxy SSO (trustedProxyCidrs Required)"]
+        Methods["Local Auth (PBKDF2 · HttpOnly Session · CSRF)<br/>SHA-256 Hashed DB Tokens (nat_...)<br/>HS256 JWT (Mandatory exp · Optional nbf/iss/aud)<br/>Trusted Proxy SSO (trustedProxyCidrs Required)"]
         RBAC["Role & Workspace Enforcement<br/>viewer · editor · admin + X-Atlas-Workspace<br/>GET /metrics: viewer or Dedicated -metrics-addr"]
         Methods --> RBAC
     end
@@ -38,7 +38,7 @@ flowchart TB
 
     subgraph Persistence["5. Hardened Storage & HA (Non-Root 10001:10001)"]
         DB[("PostgreSQL HA / SQLite<br/>TLS 1.2+ Scraper & SCRAM-SHA-256 Verified<br/>pg_try_advisory_lock Leader Election<br/>App-Level Workspace Isolation (RLS in Enterprise)")]
-        Audit["Append-Only Audit Log<br/>(audit_events · 23 Action Strings)"]
+        Audit["Append-Only Audit Log<br/>(audit_events · 35 Action Strings)"]
         TTL["Automated TTL Retention<br/>(nodeTtl · snapshotTtl · auditTtl)"]
     end
 
@@ -105,6 +105,47 @@ security:
   jwtSecretFile: "/var/run/secrets/aine/jwt-secret"
 ```
 
+### Local Authentication & Session Security
+
+For small self-hosted teams that do not run an external SSO proxy, All In Eye supports optional local email/password accounts with server-side browser sessions. It is **disabled by default** so open single-team Docker mode (`auth.enabled: false`) remains completely unchanged.
+
+Enable it either in `aine.yaml` (requires both `auth.enabled: true` and `auth.localAuth.enabled: true`) or via the environment variable `AINE_LOCAL_AUTH=1` (or `true`, which automatically turns on `auth.enabled` as well):
+
+```yaml
+auth:
+  enabled: true
+  localAuth:
+    enabled: true        # env override: AINE_LOCAL_AUTH=1
+    sessionTtl: "168h"   # absolute session lifetime (7 days)
+    idleTtl: "24h"       # sliding idle timeout
+    inviteTtl: "72h"     # default invite link lifetime (capped at 168h)
+    cookieSecure: "auto" # "auto" | "true" | "false"
+```
+
+| Control | Implementation Details |
+| :--- | :--- |
+| **Password Hashing** | Pure Go stdlib `crypto/pbkdf2` (`PBKDF2-HMAC-SHA256`, PHC format `$pbkdf2-sha256$i=600000$<salt>$<hash>`), **`600,000` iterations** (verifier accepts `100,000`–`2,000,000`), `16`-byte CSPRNG salt, `32`-byte derived key, password length `10` runes min / `128` bytes max. Verified with `subtle.ConstantTimeCompare`, a startup-generated dummy hash for timing-safe failed logins, and a bounded CPU semaphore (`max(2, min(GOMAXPROCS, 8))`). |
+| **Session Cookies** | `aine_session` cookie set with `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` derived from `cookieSecure` (`auto` trusts direct TLS or `X-Forwarded-Proto: https` **strictly** when `r.RemoteAddr` matches `auth.trustedProxyCidrs`). Raw `32`-byte CSPRNG tokens are rotated on setup/login/invite-accept and stored solely as **SHA-256** hex digests in `user_sessions`. |
+| **Expiry, Pruning & Revocation** | Absolute `sessionTtl` (default `168h`) and idle `idleTtl` (default `24h`, `last_seen_at` updated at most every `5m`). An hourly background pruner (`StartSessionPruner`) deletes expired, idle, or revoked rows. Logging out revokes the current session immediately; disabling a user, changing their role or workspace list, resetting their password, or deleting the account revokes **all** active sessions for that user immediately. |
+| **CSRF Protection** | Enforced on `POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/auth/invites/accept`, and every mutating request (`POST`, `PUT`, `PATCH`, `DELETE`) authenticated via the `aine_session` cookie. Requires both **`X-AINE-CSRF: 1`** and a same-origin `Origin` or `Referer` header (`Origin: null` and missing headers are rejected; `X-Forwarded-Proto` / `X-Forwarded-Host` are honored only from `trustedProxyCidrs`). API bearer tokens (`Authorization: Bearer`, `X-Atlas-Token`), JWTs, Proxy SSO, and OTLP ingest are unaffected. |
+| **Rate Limiting** | Dedicated per-IP limiter (`10 req/min`, burst `10`, bounded `10,000` buckets) across auth endpoints, plus a bounded per-email sliding-window failed-login tracker (**`5` failed attempts / `15m`**, max `10,000` entries). Excess requests receive `429 Too Many Requests` with `Retry-After`. |
+| **First-Admin Bootstrap & Invites** | When zero local users exist, `POST /api/auth/setup` atomically creates the first `admin` account (subsequent calls return `409 already_initialized`). Admins issue single-use expiring invites via `POST /api/users/invites` (`inviteTtl` default `72h`, max `168h`, optional pre-bound `email`, `role`, and `workspaces`). Only the SHA-256 hash is stored and the raw token / `/?invite=...` link is returned **exactly once**. `GET /api/auth/invites/{token}` previews validity; `POST /api/auth/invites/accept` redeems atomically (`404` / `410` / `400` / `409` on missing, revoked, used, expired, mismatched, or duplicate accounts). Demoting, disabling, or deleting the last active admin fails closed with `409 last_admin`. |
+| **Strict Proxy SSO Separation** | Trusted reverse-proxy headers (`trustedProxyHeaders: true`) construct a `proxy-sso` principal directly without querying or merging into the local `users` table. An upstream `X-Auth-Email` header never automatically merges into or takes over a local `admin` account. |
+
+> [!NOTE]
+> **OSS vs. Enterprise Boundary:** Local Auth is designed for small self-hosted teams without an external identity provider. **Native OIDC/SAML JWKS**, **SCIM 2.0** provisioning, **PostgreSQL RLS** enforcement, **SSO-only / MFA** policies, and **SIEM audit export** remain in **Self-Hosted Enterprise**.
+
+### Multi-user Boards & Presence Limits
+
+Planning boards support lightweight multi-user collaboration with deterministic concurrency controls and bounded in-memory presence:
+
+- **Optimistic Concurrency (`revision`):** Drafts carry a monotonic integer `revision`. Saving edits, changing approval status, or restoring a previous version against a stale revision returns **`409 Conflict`** (`code: "revision_conflict"`, `currentRevision`, and the latest `draft`), enabling the UI to offer **Reload** or **Fork** without silently overwriting a teammate's work.
+- **Single-Node Presence & Advisory Soft Locks (`BoardPresenceHub`):** Active viewer avatars and advisory edit locks are tracked in memory per `(workspaceID, draftID)` via `POST`/`DELETE /api/drafts/{id}/presence` (`viewer` role) and `POST`/`DELETE /api/drafts/{id}/lock` (`editor` role). Contended lock attempts return **`409 Conflict`** (`code: "board_locked"`). Forced lock takeover (`force: true`) and forced release (`?force=true`) are recorded in `audit_events`.
+  - **Hard bounds:** **`256`** workspaces, **`200`** boards per workspace, **`64`** participants per board, **`45s`** presence entry TTL, and **`90s`** advisory edit lock TTL. Presence state is **ephemeral single-node memory** and is not synchronized across multiple HA replicas.
+  - **Workspace & draft validation:** Both presence heartbeats and lock acquisitions verify that the target draft exists in the active workspace (`404` otherwise).
+- **Canvas Comment Pins:** Optional `(x, y)` pin coordinates on board comments must be supplied together as finite numbers within **`[-100000, 100000]`** (comments remain capped at `500` per draft, `4096` runes, and `256`-byte `targetId`). Comment mutations (`UpdateDraftComments`) update **only** the comments slice inside a transaction — non-clobbering against concurrent layout edits and **without incrementing `revision`**.
+- **Read-Only Playground Isolation:** In `-playground` mode, `rejectPlaygroundRequest` rejects both reads and writes with **`403 Forbidden`** on `/api/users/*`, `/api/sessions/*`, `/api/invites/*`, `/api/auth/setup`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/invites/*`, and `/api/drafts/{id}/presence` & `/lock`.
+
 ### Trusted Reverse-Proxy SSO
 
 Integrate with `oauth2-proxy`, Keycloak, Pomerium, Authelia, or Cloudflare Access by setting `auth.trustedProxyHeaders: true` (`X-Auth-User`, `X-Auth-Email`, `X-Auth-Role`, `X-Auth-Groups`, `X-Auth-Workspaces`).
@@ -133,7 +174,7 @@ Editors can share a read-only planning board for RFCs or ADRs without opening th
 Configure `security:` in `aine.yaml`:
 
 - **Strict CORS Allowlist (`corsAllowedOrigins`):** Enforces exact origin matching. Wildcard `*` is never enabled by default (when `auth.enabled: false`, only `localhost` / `127.0.0.1` dev origins are permitted automatically).
-- **Security Headers:** Every response sets `Content-Security-Policy` (`default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` (relaxed to `frame-ancestors` only on `?embed=1` and `/api/embed/svg` when `embedAllowedOrigins` is explicitly configured), `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, and `Strict-Transport-Security` (when served over TLS or behind `X-Forwarded-Proto: https`).
+- **Security Headers:** Every response sets `Content-Security-Policy` (`default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` (relaxed to `frame-ancestors` only on `?embed=1` and `/api/embed/svg` when `embedAllowedOrigins` is explicitly configured), `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, and `Strict-Transport-Security` (`max-age=31536000; includeSubDomains`, emitted only over direct TLS or when `X-Forwarded-Proto: https` arrives from a CIDR listed in `auth.trustedProxyCidrs`).
 - **Rate Limiting (API + All OTLP Transports):** Per-IP token bucket (`rateLimitRps`, `rateLimitBurst`) with a separate higher-throughput OTLP bucket (`otlpRateLimitRps`, `otlpRateLimitBurst`) applied across **all** OTLP endpoints:
   - HTTP `POST /v1/traces`, `POST /v1/logs`, and `POST /v1/metrics` (returns `429 Too Many Requests` with `Retry-After: 1`).
   - gRPC `:4317` `TraceService/Export` (returns gRPC status **`8` / `RESOURCE_EXHAUSTED`** **before reading the request body**).
@@ -266,7 +307,7 @@ Enable the isolated, read-only public showcase mode via the `-playground` CLI fl
 
 - **Server-side read-only guardrail (`rejectPlaygroundRequest`):** Evaluated on **both** the raw request path (`r.URL.Path`) and the normalized path (`path.Clean("/" + r.URL.Path)`) to prevent path-traversal bypasses:
   - Rejects any non-`GET` / `HEAD` / `OPTIONS` method targeting `/api`, `/api/*`, `/v1`, or `/v1/*` with **`403 Forbidden`**.
-  - Blocks sensitive read endpoints with **`403 Forbidden`**: `/metrics`, `/metrics/*`, `/scim`, `/scim/*`, `/api/tokens`, `/api/tokens/*`, `/api/audit`, `/api/audit/*`, `/api/connect`, `/api/connect/*`, `/api/scrape`, and `/api/scrape/*`.
+  - Blocks sensitive read endpoints with **`403 Forbidden`**: `/metrics`, `/metrics/*`, `/scim`, `/scim/*`, `/api/tokens`, `/api/tokens/*`, `/api/audit`, `/api/audit/*`, `/api/connect`, `/api/connect/*`, `/api/scrape`, `/api/scrape/*`, `/api/users`, `/api/users/*`, `/api/sessions`, `/api/sessions/*`, `/api/invites`, `/api/invites/*`, `/api/auth/setup`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/invites`, `/api/auth/invites/*`, and `/api/drafts/{id}/presence` / `/api/drafts/{id}/lock`.
 - **Zero-outbound & reduced surface:** Forcibly disables `+ Connect` (`/api/connect/*` and background syncing), pull scrapers, notification webhooks, TTL retention jobs, startup Compose/demo seeding, the `OTLP/gRPC` listener (`:4317`), and the dedicated Prometheus `/metrics` listener.
 - **Default per-IP rate limiting:** When `security.rateLimitRps` is unset (`<= 0`), playground mode applies a default API token bucket of **`15 RPS` / `40 burst`**. When running behind a reverse proxy or ingress controller, configure `auth.trustedProxyCidrs` so `clientIP()` resolves visitors right-to-left from `X-Forwarded-For` instead of placing all visitors in one shared bucket (honored even when `auth.enabled: false`).
 - **Hardened Compose deployment:** [`deploy/playground/docker-compose.playground.yml`](../deploy/playground/docker-compose.playground.yml) runs the container with `read_only: true`, `tmpfs: [/tmp]`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 128`, CPU limit `"1.0"`, memory limit `512M`, `AINE_PLAYGROUND=1`, and `AINE_DB=:memory:`.
@@ -381,7 +422,7 @@ In addition to span/log attributes and bodies, `ScrubPII` is applied to OTLP top
 
 State-changing and administrative actions are recorded in the `audit_events` table with `timestamp`, `workspaceId`, `actor`, `role`, `authMethod`, `action`, `target`, `status`, `requestId`, and `remoteIp`:
 
-- **23 Audited Action Strings:** `workspace.create`, `workspace.delete`, `topology.reset`, `token.create`, `token.revoke`, `draft.save`, `draft.delete`, `draft.status`, `draft.comment`, `draft.restore_version`, `draft.share`, `draft.revoke_share`, `flow.save`, `flow.delete`, `snapshot.delete`, `service.owner.update`, `ingest.codeowners`, `ingest.catalog`, `connect.probe`, `connect.attach`, `connect.attach.blocked`, `connect.sync`, `connect.delete`.
+- **35 Audited Action Strings:** `workspace.create`, `workspace.delete`, `topology.reset`, `token.create`, `token.revoke`, `auth.setup`, `auth.login`, `auth.login.failed`, `auth.logout`, `user.update`, `user.disable`, `user.delete`, `user.invite.create`, `user.invite.accept`, `user.invite.revoke`, `draft.save`, `draft.delete`, `draft.status`, `draft.comment`, `draft.restore_version`, `draft.share`, `draft.revoke_share`, `draft.lock.takeover`, `draft.lock.force_release`, `flow.save`, `flow.delete`, `snapshot.delete`, `service.owner.update`, `ingest.codeowners`, `ingest.catalog`, `connect.probe`, `connect.attach`, `connect.attach.blocked`, `connect.sync`, `connect.delete`.
 - **Immutability Note:** `audit_events` is **append-only in application logic** (pruned only via configured `retention.auditTtl`), not hardware-backed WORM storage. For strict WORM immutability, apply database-level `REVOKE UPDATE, DELETE ON audit_events FROM <app_role>` or stream audit records to an external SIEM.
 - **Query Endpoint (`admin` role):**
   ```bash
@@ -408,7 +449,7 @@ State-changing and administrative actions are recorded in the `audit_events` tab
 
 | Area | Threat / Risk | Recommended Action |
 | :--- | :--- | :--- |
-| **Authentication** | Open unauthenticated access in shared environments | Set `auth.enabled: true` in `aine.yaml` and configure Proxy SSO or HS256 JWT (`exp` required; set `jwtIssuer` and `jwtAudience`). |
+| **Authentication** | Open unauthenticated access in shared environments | Set `auth.enabled: true` in `aine.yaml` and configure Local Auth (small teams), Proxy SSO, or HS256 JWT (`exp` required; set `jwtIssuer` and `jwtAudience`). |
 | **Proxy Spoofing** | Untrusted client forging `X-Auth-Role: admin` or bypassing rate limits | Set `auth.trustedProxyCidrs` to your exact ingress/proxy CIDR range (server refuses to start without it when `trustedProxyHeaders: true`; also honored for `clientIP()` when `auth.enabled: false`). |
 | **Metrics Exposure** | Operational counters exposed on public ingress | Use `security.metricsAddr` / `-metrics-addr` / `AINE_METRICS_ADDR` (e.g., `:9090`) behind a Kubernetes `NetworkPolicy`, or scrape with a `viewer` token. |
 | **Token Leakage** | Long-lived plaintext CI tokens committed to Git | Mint hashed DB tokens via `POST /api/tokens` with `ttlHours` and workspace scoping. |

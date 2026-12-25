@@ -161,6 +161,7 @@ type DraftOverlay struct {
 	Notes           []DraftNote             `json:"notes"`
 	Comments        []BoardComment          `json:"comments,omitempty"`
 	Positions       map[string]NodePosition `json:"positions,omitempty"`
+	Revision        int                     `json:"revision,omitempty"`
 	UpdatedAt       time.Time               `json:"updatedAt"`
 }
 

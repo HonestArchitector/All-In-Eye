@@ -230,6 +230,96 @@ var schemaMigrations = []dbMigration{
 			`CREATE POLICY workspace_isolation ON scrape_targets USING (COALESCE(current_setting('app.workspace_id', true), '') = '' OR workspace_id = current_setting('app.workspace_id', true));`,
 		},
 	},
+	{
+		version:     8,
+		description: "local auth users, sessions, invites (instance-global, no RLS) and drafts.revision",
+		sqliteSQL: []string{
+			`CREATE TABLE IF NOT EXISTS users (
+				id TEXT PRIMARY KEY,
+				email TEXT NOT NULL UNIQUE,
+				display_name TEXT NOT NULL DEFAULT '',
+				password_hash TEXT NOT NULL,
+				role TEXT NOT NULL DEFAULT 'viewer',
+				workspaces_json TEXT NOT NULL DEFAULT '[]',
+				source TEXT NOT NULL DEFAULT 'local',
+				external_id TEXT NOT NULL DEFAULT '',
+				disabled_at TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				last_login_at TEXT NOT NULL DEFAULT ''
+			);`,
+			`CREATE TABLE IF NOT EXISTS user_sessions (
+				id TEXT PRIMARY KEY,
+				user_id TEXT NOT NULL,
+				token_hash TEXT NOT NULL UNIQUE,
+				created_at TEXT NOT NULL,
+				expires_at TEXT NOT NULL,
+				last_seen_at TEXT NOT NULL,
+				user_agent TEXT NOT NULL DEFAULT '',
+				remote_ip TEXT NOT NULL DEFAULT '',
+				revoked_at TEXT NOT NULL DEFAULT ''
+			);`,
+			`CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);`,
+			`CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at ON user_sessions(expires_at);`,
+			`CREATE TABLE IF NOT EXISTS user_invites (
+				id TEXT PRIMARY KEY,
+				email TEXT NOT NULL DEFAULT '',
+				role TEXT NOT NULL DEFAULT 'viewer',
+				workspaces_json TEXT NOT NULL DEFAULT '[]',
+				token_hash TEXT NOT NULL UNIQUE,
+				created_by TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				expires_at TEXT NOT NULL,
+				accepted_at TEXT NOT NULL DEFAULT '',
+				accepted_by TEXT NOT NULL DEFAULT '',
+				revoked_at TEXT NOT NULL DEFAULT ''
+			);`,
+			`ALTER TABLE drafts ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;`,
+		},
+		postgresSQL: []string{
+			`CREATE TABLE IF NOT EXISTS users (
+				id TEXT PRIMARY KEY,
+				email TEXT NOT NULL UNIQUE,
+				display_name TEXT NOT NULL DEFAULT '',
+				password_hash TEXT NOT NULL,
+				role TEXT NOT NULL DEFAULT 'viewer',
+				workspaces_json TEXT NOT NULL DEFAULT '[]',
+				source TEXT NOT NULL DEFAULT 'local',
+				external_id TEXT NOT NULL DEFAULT '',
+				disabled_at TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL,
+				last_login_at TEXT NOT NULL DEFAULT ''
+			);`,
+			`CREATE TABLE IF NOT EXISTS user_sessions (
+				id TEXT PRIMARY KEY,
+				user_id TEXT NOT NULL,
+				token_hash TEXT NOT NULL UNIQUE,
+				created_at TEXT NOT NULL,
+				expires_at TEXT NOT NULL,
+				last_seen_at TEXT NOT NULL,
+				user_agent TEXT NOT NULL DEFAULT '',
+				remote_ip TEXT NOT NULL DEFAULT '',
+				revoked_at TEXT NOT NULL DEFAULT ''
+			);`,
+			`CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);`,
+			`CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at ON user_sessions(expires_at);`,
+			`CREATE TABLE IF NOT EXISTS user_invites (
+				id TEXT PRIMARY KEY,
+				email TEXT NOT NULL DEFAULT '',
+				role TEXT NOT NULL DEFAULT 'viewer',
+				workspaces_json TEXT NOT NULL DEFAULT '[]',
+				token_hash TEXT NOT NULL UNIQUE,
+				created_by TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				expires_at TEXT NOT NULL,
+				accepted_at TEXT NOT NULL DEFAULT '',
+				accepted_by TEXT NOT NULL DEFAULT '',
+				revoked_at TEXT NOT NULL DEFAULT ''
+			);`,
+			`ALTER TABLE drafts ADD COLUMN IF NOT EXISTS revision INTEGER NOT NULL DEFAULT 1;`,
+		},
+	},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, dialect sqlDialect) error {

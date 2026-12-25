@@ -23,13 +23,16 @@ func TestSecurityHeadersCORSAndRateLimit(t *testing.T) {
 	defer func() { _ = repo.Close() }()
 
 	srv := NewServer(repo)
+	srv.SetAuthenticator(auth.NewAuthenticator(auth.Config{
+		TrustedProxyCIDRs: []string{"10.0.0.0/8"},
+	}))
 	srv.SetSecurityOptions(SecurityOptions{
 		CORSAllowedOrigins: []string{"https://atlas.internal"},
 		RateLimitRPS:       1,
 		RateLimitBurst:     2,
 	})
 
-	// Allowed origin + HTTPS HSTS + Security Headers
+	// Allowed origin + Security Headers; untrusted X-Forwarded-Proto must NOT set HSTS
 	req := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
 	req.RemoteAddr = "192.0.2.10:5555"
 	req.Header.Set("Origin", "https://atlas.internal")
@@ -49,11 +52,21 @@ func TestSecurityHeadersCORSAndRateLimit(t *testing.T) {
 	if rec.Header().Get("X-Frame-Options") != "DENY" {
 		t.Fatalf("missing X-Frame-Options DENY")
 	}
-	if !strings.Contains(rec.Header().Get("Strict-Transport-Security"), "max-age=") {
-		t.Fatalf("missing HSTS header on https")
+	if rec.Header().Get("Strict-Transport-Security") != "" {
+		t.Fatalf("unexpected HSTS header for untrusted X-Forwarded-Proto")
 	}
 	if rec.Header().Get("X-Request-ID") == "" {
 		t.Fatalf("missing X-Request-ID header")
+	}
+
+	// Trusted proxy sending X-Forwarded-Proto: https MUST emit HSTS
+	reqTrusted := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+	reqTrusted.RemoteAddr = "10.0.0.5:5555"
+	reqTrusted.Header.Set("X-Forwarded-Proto", "https")
+	recTrusted := httptest.NewRecorder()
+	srv.ServeHTTP(recTrusted, reqTrusted)
+	if !strings.Contains(recTrusted.Header().Get("Strict-Transport-Security"), "max-age=") {
+		t.Fatalf("missing HSTS header on trusted proxy https")
 	}
 
 	// Disallowed origin must NOT get Access-Control-Allow-Origin

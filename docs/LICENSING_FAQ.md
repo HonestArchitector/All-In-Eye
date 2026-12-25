@@ -99,10 +99,12 @@ The table below reflects the exact edition boundary implemented via Go build tag
 | **Pure-Go Pull Scrapers** (Kafka, RabbitMQ, PostgreSQL, Docker, K8s) | Included | Included |
 | **Observability Hub, Findings, User Flows & Planning Boards** | Included | Included |
 | **Automation & Sharing** (`aine-pr`, stdio `aine-mcp`, SVG/PNG/Mermaid, webhooks) | Included | Included |
-| **Security & HA** (RBAC, SHA-256 API tokens, HS256 JWT, Proxy SSO, Audit Log, Postgres HA) | Included | Included |
-| **Native OIDC JWKS (`RS256`/`ES256`)** | — | Included |
+| **Security & HA** (RBAC, Local Auth for small teams, SHA-256 API tokens, HS256 JWT, Proxy SSO, Audit Log, Postgres HA) | Included | Included |
+| **Native OIDC JWKS (`RS256`/`ES256`) & SAML** | — | Included |
+| **SSO-Only / MFA Policies** | — | Included |
 | **SCIM 2.0 Directory Provisioning** | — | Included |
 | **PostgreSQL Row-Level Security (RLS)** | — | Included |
+| **SIEM Audit Export** | — | Included |
 | **Multi-Cluster Federation** | — | Included |
 | **Cloud Managed Scrapers (AWS / GCP / Azure)** | — | Included |
 | **Remote HTTP/SSE MCP Server** | — | Included |

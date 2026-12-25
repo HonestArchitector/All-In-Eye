@@ -15,6 +15,14 @@ auth:
   # Keep false for single-team local Docker mode (open access).
   # Set true for shared or production environments.
   enabled: false
+  # Optional local email/password accounts with HttpOnly server-side sessions (for small teams).
+  # Requires auth.enabled: true (or set env AINE_LOCAL_AUTH=1 to enable both automatically).
+  # localAuth:
+  #   enabled: false
+  #   sessionTtl: "168h"   # absolute session lifetime (7 days)
+  #   idleTtl: "24h"       # sliding idle session timeout
+  #   inviteTtl: "72h"     # default invite link lifetime (capped at 168h)
+  #   cookieSecure: "auto" # "auto" | "true" | "false" (auto trusts X-Forwarded-Proto only from trustedProxyCidrs)
   # HS256 secret for JWT Bearer tokens (optional; prefer security.jwtSecretFile in production).
   jwtSecret: "${AINE_JWT_SECRET}"
   # Optional JWT claim checks (exp is always mandatory).

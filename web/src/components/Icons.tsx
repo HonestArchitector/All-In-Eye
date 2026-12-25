@@ -383,3 +383,22 @@ export const RestoreIcon: React.FC<IconProps> = ({ size = 14, color = "currentCo
     <path d="M9.5 6.5H13M9.5 6.5V3M6.5 9.5H3M6.5 9.5V13M13 3L9.5 6.5M3 13L6.5 9.5" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
+
+export const CommentPinIcon: React.FC<IconProps> = ({ size = 14, color = "currentColor" }) => (
+  <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+    <path
+      d="M4 4.5C4 3.67 4.67 3 5.5 3H14.5C15.33 3 16 3.67 16 4.5V11.5C16 12.33 15.33 13 14.5 13H9L5 16.5V13H5.5C4.67 13 4 12.33 4 11.5V4.5Z"
+      stroke={color}
+      strokeWidth="1.6"
+      strokeLinejoin="round"
+    />
+    <path d="M7.5 7H12.5M7.5 9.5H10.5" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
+  </svg>
+);
+
+export const UnlockIcon: React.FC<IconProps> = ({ size = 13, color = "currentColor" }) => (
+  <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+    <rect x="4.5" y="9" width="11" height="8" rx="2" stroke={color} strokeWidth="1.7" />
+    <path d="M7 9V6.5C7 4.84 8.34 3.5 10 3.5C11.3 3.5 12.4 4.32 12.82 5.46" stroke={color} strokeWidth="1.7" strokeLinecap="round" />
+  </svg>
+);

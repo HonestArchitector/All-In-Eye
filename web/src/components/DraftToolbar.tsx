@@ -1,6 +1,7 @@
 import React, { useState } from "react";
-import type { DraftOverlay } from "../domain/types";
-import { CloseIcon, MoreHorizontalIcon } from "./Icons";
+import { dedupePresenceParticipants, getInitials } from "../domain/collaboration";
+import type { BoardEditLock, BoardPresenceEntry, DraftOverlay } from "../domain/types";
+import { CloseIcon, LockIcon, MoreHorizontalIcon, UnlockIcon } from "./Icons";
 
 interface DraftToolbarProps {
   draft: DraftOverlay;
@@ -13,6 +14,15 @@ interface DraftToolbarProps {
   onOpenBoardInfo?: () => void;
   boardInfoOpen?: boolean;
   saving: boolean;
+  participants?: BoardPresenceEntry[];
+  boardLock?: BoardEditLock | null;
+  clientId?: string;
+  canEdit?: boolean;
+  onAcquireLock?: () => void;
+  onReleaseLock?: () => void;
+  resolvedPinsCount?: number;
+  hideResolvedPins?: boolean;
+  onToggleHideResolvedPins?: () => void;
 }
 
 type PopoverTool = "share" | "more" | null;
@@ -33,9 +43,24 @@ export const DraftToolbar: React.FC<DraftToolbarProps> = ({
   onOpenBoardInfo,
   boardInfoOpen = false,
   saving,
+  participants = [],
+  boardLock = null,
+  clientId = "",
+  canEdit = true,
+  onAcquireLock,
+  onReleaseLock,
+  resolvedPinsCount = 0,
+  hideResolvedPins = false,
+  onToggleHideResolvedPins,
 }) => {
   const [activeTool, setActiveTool] = useState<PopoverTool>(null);
   const [copiedShare, setCopiedShare] = useState(false);
+
+  const deduped = dedupePresenceParticipants(participants, boardLock?.clientId ?? null);
+  const visibleAvatars = deduped.slice(0, 5);
+  const overflowCount = Math.max(0, deduped.length - visibleAvatars.length);
+  const holdsLock = Boolean(boardLock && clientId && boardLock.clientId === clientId);
+  const lockedByOther = Boolean(boardLock && clientId && boardLock.clientId !== clientId);
 
   const totalChanges =
     draft.addedNodes.length +
@@ -163,6 +188,72 @@ export const DraftToolbar: React.FC<DraftToolbarProps> = ({
       )}
 
       <div className="dock-edit-group">
+        {visibleAvatars.length > 0 && (
+          <div className="presence-avatar-stack" aria-label={`${deduped.length} active viewers`}>
+            {visibleAvatars.map((p) => {
+              const title = p.isEditing
+                ? `${p.displayName} — Editing`
+                : p.tabCount > 1
+                  ? `${p.displayName} (${p.tabCount} tabs)`
+                  : p.displayName;
+              return (
+                <span
+                  key={p.key}
+                  className={`presence-avatar ${p.isEditing ? "presence-avatar-editing" : ""}`}
+                  title={title}
+                  aria-label={title}
+                >
+                  {getInitials(p.displayName || p.subject)}
+                  {p.isEditing && <span className="presence-editing-dot" aria-hidden="true" />}
+                </span>
+              );
+            })}
+            {overflowCount > 0 && (
+              <span
+                className="presence-avatar presence-avatar-overflow"
+                title={`${overflowCount} more viewer${overflowCount === 1 ? "" : "s"}`}
+              >
+                +{overflowCount}
+              </span>
+            )}
+          </div>
+        )}
+
+        {canEdit && onAcquireLock && onReleaseLock && !lockedByOther && (
+          holdsLock ? (
+            <button
+              type="button"
+              className="btn btn-sm lock-chip-editing"
+              onClick={onReleaseLock}
+              title="You hold the advisory edit lock — click to release"
+            >
+              <LockIcon size={11} />
+              <span>Editing · Unlock</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={onAcquireLock}
+              title="Acquire advisory edit lock to prevent overlapping edits"
+            >
+              <UnlockIcon size={11} />
+              <span>Lock</span>
+            </button>
+          )
+        )}
+
+        {resolvedPinsCount > 0 && onToggleHideResolvedPins && (
+          <button
+            type="button"
+            className={`btn btn-sm ${hideResolvedPins ? "btn-findings-active" : ""}`}
+            onClick={onToggleHideResolvedPins}
+            title={hideResolvedPins ? "Show resolved comment pins" : "Hide resolved comment pins"}
+          >
+            {hideResolvedPins ? `Show resolved (${resolvedPinsCount})` : "Hide resolved"}
+          </button>
+        )}
+
         {totalChanges > 0 && (
           <span className="dock-changes-pill" title="Planned changes on this board">
             {totalChanges}

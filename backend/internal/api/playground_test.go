@@ -178,6 +178,16 @@ func TestPlaygroundBlocksMutationsAndSensitiveEndpoints(t *testing.T) {
 		{http.MethodPost, "//v1/traces", `{}`},
 		{http.MethodPost, "/api/../api/workspaces", `{}`},
 		{http.MethodPost, "/scim/v2/Users", `{}`},
+		{http.MethodPost, "/api/auth/setup", `{}`},
+		{http.MethodPost, "/api/auth/login", `{}`},
+		{http.MethodPost, "/api/auth/logout", `{}`},
+		{http.MethodPost, "/api/auth/invites/accept", `{}`},
+		{http.MethodPost, "/api/drafts/d1/presence", `{"clientId":"c1"}`},
+		{http.MethodDelete, "/api/drafts/d1/presence?clientId=c1", ""},
+		{http.MethodPost, "/api/drafts/d1/lock", `{"clientId":"c1"}`},
+		{http.MethodDelete, "/api/drafts/d1/lock?clientId=c1", ""},
+		{http.MethodPost, "//api/auth/login", `{}`},
+		{http.MethodPost, "/api/../api/users", `{}`},
 	}
 	for _, tc := range mutations {
 		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
@@ -203,6 +213,26 @@ func TestPlaygroundBlocksMutationsAndSensitiveEndpoints(t *testing.T) {
 		"/api/../metrics",
 		"/scim",
 		"/scim/v2/Users",
+		"/api/users",
+		"/api/users/u1",
+		"/api/users/invites",
+		"/api/sessions",
+		"/api/sessions/s1",
+		"/api/invites",
+		"/api/invites/i1",
+		"/api/auth/setup",
+		"/api/auth/login",
+		"/api/auth/logout",
+		"/api/auth/invites",
+		"/api/auth/invites/tok123",
+		"/api/drafts/d1/presence",
+		"/api/drafts/d1/lock",
+		"//api/users",
+		"/api/../api/users",
+		"/api/../api/auth/login",
+		"/api/./sessions",
+		"/api/drafts/d1/../d1/presence",
+		"/api/drafts/d1/../d1/lock",
 	}
 	for _, p := range blockedReads {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {

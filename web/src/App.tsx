@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { atlasApi, setApiWorkspace } from "./api/client";
+import { ApiError, atlasApi, setApiWorkspace } from "./api/client";
 import { AtlasCanvas } from "./components/AtlasCanvas";
+import { AuthGateModal } from "./components/AuthGateModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConnectModal } from "./components/ConnectModal";
 import { DropzoneView } from "./components/DropzoneView";
@@ -9,6 +10,7 @@ import { FlowPlayerBar } from "./components/FlowPlayerBar";
 import { InspectorPanel, type Selection } from "./components/InspectorPanel";
 import { PlaygroundBar } from "./components/PlaygroundBar";
 import { ServiceDrilldown } from "./components/ServiceDrilldown";
+import { TeamSettingsModal } from "./components/TeamSettingsModal";
 import { TelemetryDrawer } from "./components/TelemetryDrawer";
 import { TopBar } from "./components/TopBar";
 import type { CommandPaletteItem } from "./domain/commandPalette";
@@ -32,6 +34,7 @@ import type {
   AuthMe,
   DraftOverlay,
   HeuristicFinding,
+  LocalUser,
   ResourceBinding,
   ScrapeTargetStatus,
   Service,
@@ -81,6 +84,36 @@ function loadInitialTheme(): "light" | "dark" {
   return "dark";
 }
 
+function createTabClientId(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // fall through
+  }
+  const bytes = new Uint8Array(12);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `tab-${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+function readAndStripInviteToken(): string | null {
+  try {
+    const url = new URL(window.location.href);
+    const token = url.searchParams.get("invite")?.trim() || null;
+    if (token) {
+      url.searchParams.delete("invite");
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    }
+    return token;
+  } catch {
+    return null;
+  }
+}
+
 export const App: React.FC = () => {
   const [topology, setTopology] = useState<Topology>(EMPTY_TOPOLOGY);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
@@ -89,6 +122,20 @@ export const App: React.FC = () => {
   const [search, setSearch] = useState("");
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [teamModalOpen, setTeamModalOpen] = useState(false);
+  const [inviteToken, setInviteToken] = useState<string | null>(() => readAndStripInviteToken());
+  const [authGate, setAuthGate] = useState<{
+    required: boolean;
+    setupRequired: boolean;
+    localAuthEnabled: boolean;
+    sessionExpired: boolean;
+  }>({
+    required: false,
+    setupRequired: false,
+    localAuthEnabled: false,
+    sessionExpired: false,
+  });
+  const tabClientId = useMemo(() => createTabClientId(), []);
   const [hasSelectedDraft, setHasSelectedDraft] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">(loadInitialTheme);
   const [liveRefresh, setLiveRefresh] = useState(false);
@@ -167,10 +214,26 @@ export const App: React.FC = () => {
   const clearSelection = useCallback(() => setSelection(null), []);
 
   const playgroundMode = Boolean(authMe?.playground);
+  const localAuthActive = Boolean(authMe?.authEnabled && authMe?.localAuthEnabled && !playgroundMode);
+  const handleAuthExpired = useCallback(() => {
+    setAuthGate({
+      required: true,
+      setupRequired: false,
+      localAuthEnabled: true,
+      sessionExpired: true,
+    });
+  }, []);
+  const collaborationEnabled =
+    !dropzoneMode && !playgroundMode && sharedView === null && !embedMode && activeDiff === null;
   const telemetry = useTelemetryState();
   const board = useBoardState({
     dropzoneMode,
-    readOnly: playgroundMode,
+    readOnly: playgroundMode || (authMe?.role === "viewer"),
+    collaborationEnabled,
+    clientId: tabClientId,
+    displayName: authMe?.user?.displayName || authMe?.email || authMe?.subject,
+    localAuthEnabled: localAuthActive,
+    onAuthExpired: handleAuthExpired,
     showToast,
     onClearDiff: clearDiff,
     onClearFocus: clearFocus,
@@ -217,8 +280,69 @@ export const App: React.FC = () => {
     setSharedView(null);
 
     try {
-      const me = await atlasApi.getAuthMe().catch(() => null as AuthMe | null);
+      let me: AuthMe | null = null;
+      const status = await atlasApi.getAuthStatus().catch(() => null);
       if (gen !== loadGenRef.current) return;
+
+      if (inviteToken) {
+        if (status && status.localAuthEnabled && !status.playground) {
+          setAuthGate({
+            required: true,
+            setupRequired: Boolean(status.setupRequired),
+            localAuthEnabled: true,
+            sessionExpired: false,
+          });
+          return;
+        }
+        setInviteToken(null);
+      }
+
+      if (
+        status &&
+        status.authEnabled &&
+        status.localAuthEnabled &&
+        !status.playground &&
+        status.setupRequired
+      ) {
+        setAuthGate({
+          required: true,
+          setupRequired: true,
+          localAuthEnabled: true,
+          sessionExpired: false,
+        });
+        return;
+      }
+
+      try {
+        me = await atlasApi.getAuthMe();
+      } catch (err) {
+        if (gen !== loadGenRef.current) return;
+        if (err instanceof ApiError && err.status === 401) {
+          const data = err.data ?? {};
+          const localEnabled = Boolean(data.localAuthEnabled);
+          const isPg = Boolean(data.playground);
+          const needsSetup = Boolean(data.needsSetup);
+          if (localEnabled && !isPg) {
+            setAuthGate({
+              required: true,
+              setupRequired: needsSetup,
+              localAuthEnabled: true,
+              sessionExpired: false,
+            });
+            return;
+          }
+        }
+        me = null;
+      }
+      if (gen !== loadGenRef.current) return;
+      if (me) {
+        setAuthGate({
+          required: false,
+          setupRequired: Boolean(me.needsSetup),
+          localAuthEnabled: Boolean(me.localAuthEnabled),
+          sessionExpired: false,
+        });
+      }
       const isPlayground = Boolean(me?.playground);
       const [topo, drafts, heuristics, codeBindings, scrapers, relSnaps, wsList, flowList, teleSummary] =
         await Promise.all([
@@ -280,7 +404,7 @@ export const App: React.FC = () => {
       if (gen !== loadGenRef.current) return;
       showToast(`Failed to load topology: ${(err as Error).message}`);
     }
-  }, [dropzoneMode, showToast, board.setActiveBoardId, board.setBoards, telemetry.setTelemetrySummary]);
+  }, [dropzoneMode, inviteToken, showToast, board.setActiveBoardId, board.setBoards, telemetry.setTelemetrySummary]);
 
   const enterDropzoneMode = useCallback(() => {
     if (isDropzoneDisabled(window.location.search)) {
@@ -341,17 +465,32 @@ export const App: React.FC = () => {
     activeDiff !== null ||
     sharedView !== null ||
     embedMode ||
-    playgroundMode;
+    playgroundMode ||
+    authMe?.role === "viewer";
   const currentDraft = sharedView ? sharedView.draft : (board.activeBoard ?? EMPTY_BOARD);
   const showDraftOverlay =
     (board.activeBoard !== null && activeDiff === null && !embedMode) || sharedView !== null;
 
   const canEdit = !playgroundMode && (!authMe || authMe.role === "editor" || authMe.role === "admin");
   const isAdmin = !playgroundMode && (!authMe || authMe.role === "admin");
+  const canCommentPins =
+    board.activeBoard !== null &&
+    sharedView === null &&
+    activeDiff === null &&
+    !embedMode &&
+    !playgroundMode &&
+    !dropzoneMode;
   const showPlaygroundBar = playgroundMode && !drilldownService && !embedMode && !dropzoneMode;
+  const showAuthGate =
+    authGate.required &&
+    authGate.localAuthEnabled &&
+    !dropzoneMode &&
+    !playgroundMode &&
+    sharedView === null &&
+    !embedMode;
 
   useKeyboardShortcuts({
-    disabled: dropzoneMode || connectModalOpen,
+    disabled: dropzoneMode || connectModalOpen || teamModalOpen || showAuthGate,
     isDrilldown: Boolean(drilldownService),
     embedMode,
     commandPaletteOpen,
@@ -682,6 +821,84 @@ export const App: React.FC = () => {
     url.searchParams.delete("share");
     window.history.replaceState({}, "", url.pathname + url.search);
     setSharedView(null);
+    void loadAll();
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await atlasApi.logout();
+    } catch {
+      // clear client state regardless
+    }
+    loadGenRef.current += 1;
+    setTeamModalOpen(false);
+    setConnectModalOpen(false);
+    setCommandPaletteOpen(false);
+    setInspectorOpen(false);
+    setExplorerOpen(false);
+    setLiveRefresh(false);
+    setTopology(EMPTY_TOPOLOGY);
+    setExpandedGroups(new Set());
+    setSelection(null);
+    setSearch("");
+    setActiveDomain(null);
+    setCollapsedDomains(new Set());
+    setFocusTarget(null);
+    setFindings([]);
+    setActiveFindingId(null);
+    setBindings([]);
+    setScrapeStatuses([]);
+    setReleaseSnapshots([]);
+    setActiveDiff(null);
+    setWorkspaces([]);
+    setFlows([]);
+    setActiveFlowId(null);
+    setSharedView(null);
+    setDrilldownService(null);
+    setDrilldownModuleId(null);
+    setSnapshot(null);
+    setSnapshotError(null);
+    board.setBoards([]);
+    board.setActiveBoardId(null);
+    telemetry.setTelemetrySummary(null);
+    telemetry.clearTraceHighlight();
+    telemetry.setTelemetryOpen(false);
+    setAuthMe(null);
+    setAuthGate({
+      required: true,
+      setupRequired: false,
+      localAuthEnabled: true,
+      sessionExpired: false,
+    });
+    showToast("Signed out");
+  };
+
+  const handleAuthenticated = (user: LocalUser) => {
+    const wasExpired = authGate.sessionExpired;
+    const prevUserId = authMe?.user?.id;
+    const sameUser = Boolean(prevUserId && user?.id && prevUserId === user.id);
+    setAuthGate({
+      required: false,
+      setupRequired: false,
+      localAuthEnabled: true,
+      sessionExpired: false,
+    });
+    if (wasExpired && board.boardDirty) {
+      if (sameUser) {
+        void atlasApi.getAuthMe().then((me) => setAuthMe(me)).catch(() => {});
+        showToast("Signed back in — unsaved changes preserved");
+        return;
+      }
+      board.setBoards([]);
+      board.setActiveBoardId(null);
+      setSelection(null);
+      setActiveDiff(null);
+      setFocusTarget(null);
+      setTopology(EMPTY_TOPOLOGY);
+      telemetry.setTelemetrySummary(null);
+      telemetry.clearTraceHighlight();
+      showToast("Signed in as a different user — previous unsaved edits discarded");
+    }
     void loadAll();
   };
 
@@ -1380,6 +1597,10 @@ export const App: React.FC = () => {
             setFlowStepIndex(0);
           }}
           onCopyEmbedSnippet={() => void handleCopyEmbedSnippet()}
+          onOpenTeamSettings={
+            isAdmin && localAuthActive ? () => setTeamModalOpen(true) : undefined
+          }
+          onSignOut={localAuthActive ? () => void handleSignOut() : undefined}
           isBusy={isBusy}
         />
       )}
@@ -1758,8 +1979,23 @@ export const App: React.FC = () => {
                 const DOCK_H = 40;
                 const DOCK_BOTTOM_GAP = 14;
                 const PANEL_GAP = 16;
+                const hasRevisionConflict = Boolean(
+                  board.revisionConflict && board.revisionConflict.boardId === board.activeBoardId
+                );
+                const lockedByOther = Boolean(
+                  collaborationEnabled &&
+                    board.boardLock &&
+                    tabClientId &&
+                    board.boardLock.clientId !== tabClientId
+                );
+                const collabBannerExtraTop =
+                  hasRevisionConflict && lockedByOther
+                    ? 88
+                    : hasRevisionConflict || lockedByOther
+                      ? 46
+                      : 0;
                 return {
-                  top: embedMode ? 24 : showPlaygroundBar ? 20 : 68,
+                  top: (embedMode ? 24 : showPlaygroundBar ? 20 : 68) + (embedMode ? 0 : collabBannerExtraTop),
                   right: inspectorOpen && !embedMode ? 12 + 312 + PANEL_GAP : 24,
                   bottom: telemetryOpenVisible
                     ? compactTelemetryHeight + DOCK_BOTTOM_GAP + DOCK_H + 44
@@ -1790,8 +2026,40 @@ export const App: React.FC = () => {
                 telemetry.setTelemetryOpen(true);
               }}
               centerNodeRequest={centerNodeRequest}
-              shortcutsDisabled={commandPaletteOpen}
+              shortcutsDisabled={commandPaletteOpen || teamModalOpen || showAuthGate}
               onDraftSelectionChange={setHasSelectedDraft}
+              participants={collaborationEnabled ? board.participants : []}
+              boardLock={collaborationEnabled ? board.boardLock : null}
+              clientId={tabClientId}
+              canComment={canCommentPins}
+              canResolveComments={canCommentPins && canEdit}
+              onAcquireLock={
+                collaborationEnabled && canEdit ? () => void board.handleAcquireLock() : undefined
+              }
+              onReleaseLock={
+                collaborationEnabled && canEdit ? () => void board.handleReleaseLock() : undefined
+              }
+              onTakeOverLock={
+                collaborationEnabled && canEdit ? () => void board.handleTakeOverLock() : undefined
+              }
+              onForkBoard={
+                collaborationEnabled && canEdit ? () => void board.handleForkBoard() : undefined
+              }
+              hasRevisionConflict={
+                Boolean(board.revisionConflict && board.revisionConflict.boardId === board.activeBoardId)
+              }
+              conflictRevision={board.revisionConflict?.currentRevision ?? 0}
+              onReloadLatestFromConflict={board.handleReloadLatestFromConflict}
+              onAddPinComment={
+                canCommentPins
+                  ? (text, x, y) => void board.handleAddBoardComment("board", text, { x, y })
+                  : undefined
+              }
+              onResolveComment={
+                canCommentPins && canEdit
+                  ? (commentId, resolved) => void board.handleResolveBoardComment(commentId, resolved)
+                  : undefined
+              }
             />
           )}
 
@@ -1898,6 +2166,30 @@ export const App: React.FC = () => {
             }
           }}
           onNotify={showToast}
+        />
+      )}
+
+      {!drilldownService && !embedMode && !sharedView && !playgroundMode && isAdmin && localAuthActive && (
+        <TeamSettingsModal
+          open={teamModalOpen}
+          currentUserId={authMe?.user?.id}
+          onClose={() => setTeamModalOpen(false)}
+          onNotify={showToast}
+        />
+      )}
+
+      {showAuthGate && (
+        <AuthGateModal
+          setupRequired={authGate.setupRequired}
+          inviteToken={inviteToken}
+          sessionExpired={authGate.sessionExpired}
+          onAuthenticated={handleAuthenticated}
+          onClearInvite={() => {
+            setInviteToken(null);
+            void atlasApi.getAuthStatus().then((st) => {
+              setAuthGate((prev) => ({ ...prev, setupRequired: Boolean(st.setupRequired) }));
+            }).catch(() => {});
+          }}
         />
       )}
 

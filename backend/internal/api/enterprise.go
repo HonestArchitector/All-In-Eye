@@ -19,6 +19,10 @@ import (
 func (s *Server) SetAuthenticator(a *auth.Authenticator) {
 	if a != nil {
 		a.SetTokenVerifier(s.verifyDBToken)
+		a.SetSessionVerifier(s.verifySessionToken)
+		if a.LocalAuthEnabled() {
+			s.localAuthEnabled = true
+		}
 	}
 	s.auth = a
 }
@@ -47,6 +51,12 @@ func (s *Server) withRole(required auth.Role, next http.HandlerFunc) http.Handle
 			writeError(w, http.StatusUnauthorized, "authentication required")
 			return
 		}
+		if p.AuthMethod == "session" && isMutatingMethod(r.Method) {
+			if err := s.checkCSRF(r); err != nil {
+				writeError(w, http.StatusForbidden, err.Error())
+				return
+			}
+		}
 		if !p.Role.Allows(required) {
 			writeError(w, http.StatusForbidden, "insufficient role: requires "+string(required))
 			return
@@ -73,20 +83,40 @@ func extractWorkspaceID(r *http.Request) string {
 }
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
+	localActive := s.isLocalAuthActive()
+	needsSetup := s.needsSetup(r.Context())
+
 	p, err := s.auth.Authenticate(r)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "authentication required")
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"error":            "authentication required",
+			"authEnabled":      s.auth.Enabled(),
+			"localAuthEnabled": localActive,
+			"needsSetup":       needsSetup,
+			"authenticated":    false,
+			"playground":       s.playground,
+		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"authEnabled": s.auth.Enabled(),
-		"playground":  s.playground,
-		"subject":     p.Subject,
-		"email":       p.Email,
-		"role":        p.Role,
-		"workspaces":  p.Workspaces,
-		"authMethod":  p.AuthMethod,
-	})
+	resp := map[string]any{
+		"authEnabled":      s.auth.Enabled(),
+		"localAuthEnabled": localActive,
+		"needsSetup":       needsSetup,
+		"authenticated":    true,
+		"playground":       s.playground,
+		"subject":          p.Subject,
+		"displayName":      p.DisplayName,
+		"email":            p.Email,
+		"role":             p.Role,
+		"workspaces":       p.Workspaces,
+		"authMethod":       p.AuthMethod,
+	}
+	if p.AuthMethod == "session" && p.Email != "" {
+		if user, lookupErr := s.repo.GetUserByEmail(r.Context(), p.Email); lookupErr == nil {
+			resp["user"] = user
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {

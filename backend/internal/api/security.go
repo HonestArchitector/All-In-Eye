@@ -63,9 +63,12 @@ func newMetrics() *Metrics {
 
 // --- In-memory token-bucket rate limiter per client IP ---
 
+const defaultRateLimitMaxBuckets = 10_000
+
 type rateLimiter struct {
-	rps   float64
-	burst float64
+	rps        float64
+	burst      float64
+	maxBuckets int
 
 	mu      sync.Mutex
 	buckets map[string]*tokenBucket
@@ -78,6 +81,10 @@ type tokenBucket struct {
 }
 
 func newRateLimiter(rps float64, burst int) *rateLimiter {
+	return newBoundedRateLimiter(rps, burst, defaultRateLimitMaxBuckets)
+}
+
+func newBoundedRateLimiter(rps float64, burst int, maxBuckets int) *rateLimiter {
 	if rps <= 0 {
 		return nil
 	}
@@ -87,11 +94,15 @@ func newRateLimiter(rps float64, burst int) *rateLimiter {
 			burst = 1
 		}
 	}
+	if maxBuckets <= 0 {
+		maxBuckets = defaultRateLimitMaxBuckets
+	}
 	return &rateLimiter{
-		rps:     rps,
-		burst:   float64(burst),
-		buckets: make(map[string]*tokenBucket),
-		lastGC:  time.Now(),
+		rps:        rps,
+		burst:      float64(burst),
+		maxBuckets: maxBuckets,
+		buckets:    make(map[string]*tokenBucket),
+		lastGC:     time.Now(),
 	}
 }
 
@@ -115,6 +126,30 @@ func (rl *rateLimiter) Allow(key string) bool {
 
 	b, ok := rl.buckets[key]
 	if !ok {
+		if len(rl.buckets) >= rl.maxBuckets {
+			// First evict idle buckets (>10m).
+			for k, entry := range rl.buckets {
+				if now.Sub(entry.lastSeen) > 10*time.Minute {
+					delete(rl.buckets, k)
+				}
+			}
+			// If still at capacity, evict the single oldest entry.
+			if len(rl.buckets) >= rl.maxBuckets {
+				var oldestKey string
+				var oldestTime time.Time
+				first := true
+				for k, entry := range rl.buckets {
+					if first || entry.lastSeen.Before(oldestTime) {
+						oldestKey = k
+						oldestTime = entry.lastSeen
+						first = false
+					}
+				}
+				if !first {
+					delete(rl.buckets, oldestKey)
+				}
+			}
+		}
 		rl.buckets[key] = &tokenBucket{
 			tokens:   rl.burst - 1,
 			lastSeen: now,
@@ -150,7 +185,11 @@ func (s *Server) applySecurityHeaders(w http.ResponseWriter, r *http.Request) {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'")
 	}
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	isHTTPS := r.TLS != nil
+	if !isHTTPS && s.auth != nil && s.auth.IsTrustedProxy(r.RemoteAddr) {
+		isHTTPS = strings.EqualFold(firstCommaValue(r.Header.Get("X-Forwarded-Proto")), "https")
+	}
+	if isHTTPS {
 		h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 	}
 }
@@ -163,8 +202,8 @@ func (s *Server) applyCORS(w http.ResponseWriter, r *http.Request) {
 		if allowed != "*" {
 			w.Header().Set("Vary", "Origin")
 		}
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Atlas-Workspace, X-Atlas-Token, X-Request-ID")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Atlas-Workspace, X-Atlas-Token, X-Request-ID, X-AINE-CSRF")
 	}
 }
 

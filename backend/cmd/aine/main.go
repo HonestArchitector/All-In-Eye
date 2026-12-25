@@ -145,16 +145,26 @@ func main() {
 		apiSrv.SetPlaygroundMode(true)
 	}
 
-	if *configPath != "" {
+	if localEnv := strings.TrimSpace(firstEnv("", "AINE_LOCAL_AUTH")); localEnv != "" {
+		enabled := localEnv == "1" || strings.EqualFold(localEnv, "true")
+		cfg.Auth.LocalAuth.Enabled = enabled
+		if enabled && !cfg.Auth.Enabled {
+			cfg.Auth.Enabled = true
+		}
+	}
+
+	if *configPath != "" || cfg.Auth.Enabled || len(cfg.Auth.TrustedProxyCIDRs) > 0 {
 		if cfg.Auth.Enabled {
 			if cfg.Auth.TrustedProxyHeaders && len(cfg.Auth.TrustedProxyCIDRs) == 0 {
 				logger.Error("auth.trustedProxyHeaders requires non-empty auth.trustedProxyCidrs; refusing to start")
 				os.Exit(1)
 			}
 			apiSrv.SetAuthenticator(auth.NewAuthenticator(cfg.Auth))
+			apiSrv.SetLocalAuthEnabled(cfg.Auth.LocalAuth.Enabled)
 			logger.Info("RBAC/SSO authentication enabled",
 				"tokens", len(cfg.Auth.Tokens),
 				"jwt", cfg.Auth.JWTSecret != "",
+				"local_auth", cfg.Auth.LocalAuth.Enabled,
 				"proxy_sso", cfg.Auth.TrustedProxyHeaders,
 				"trusted_proxy_cidrs", len(cfg.Auth.TrustedProxyCIDRs),
 			)
@@ -318,6 +328,10 @@ func main() {
 
 	bgCtx, cancelBg := context.WithCancel(context.Background())
 	defer cancelBg()
+
+	if !playgroundMode && cfg.Auth.Enabled && cfg.Auth.LocalAuth.Enabled {
+		go apiSrv.StartSessionPruner(bgCtx, logger)
+	}
 
 	// Pull scrapers & Retention/TTL cleanup run under HA leader election (pg_try_advisory_lock on Postgres).
 	var scrapers []ingest.Scraper

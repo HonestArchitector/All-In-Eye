@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { snapToGrid } from "../domain/boardTemplates";
+import { clampPinCoords, isValidPinCoords } from "../domain/collaboration";
 import type { DiffStatus } from "../domain/diff";
 import { domainNameFromNodeId, isCollapsedDomainNodeId } from "../domain/domains";
 import { getEdgeHealthStatus } from "../domain/edgeHealth";
 import { getServiceActivityStatus } from "../domain/serviceStatus";
 import type {
+  BoardComment,
+  BoardEditLock,
+  BoardPresenceEntry,
   DraftContainer,
   DraftContainerKind,
   DraftNode,
@@ -100,6 +104,20 @@ interface AtlasCanvasProps {
   centerNodeRequest?: { id: string; seq: number } | null;
   shortcutsDisabled?: boolean;
   onDraftSelectionChange?: (hasSelection: boolean) => void;
+  participants?: BoardPresenceEntry[];
+  boardLock?: BoardEditLock | null;
+  clientId?: string;
+  canComment?: boolean;
+  canResolveComments?: boolean;
+  onAcquireLock?: () => void;
+  onReleaseLock?: () => void;
+  onTakeOverLock?: () => void;
+  onForkBoard?: () => void;
+  hasRevisionConflict?: boolean;
+  conflictRevision?: number;
+  onReloadLatestFromConflict?: () => void;
+  onAddPinComment?: (text: string, x: number, y: number) => void;
+  onResolveComment?: (commentId: string, resolved: boolean) => void;
 }
 
 function formatMiniTelemetry(service: Service): string | null {
@@ -197,6 +215,20 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   centerNodeRequest,
   shortcutsDisabled = false,
   onDraftSelectionChange,
+  participants = [],
+  boardLock = null,
+  clientId = "",
+  canComment = false,
+  canResolveComments = false,
+  onAcquireLock,
+  onReleaseLock,
+  onTakeOverLock,
+  onForkBoard,
+  hasRevisionConflict = false,
+  conflictRevision = 0,
+  onReloadLatestFromConflict,
+  onAddPinComment,
+  onResolveComment,
 }) => {
   const [viewport, setViewport] = useState<ViewportTransform>({ x: 0, y: 0, zoom: 1 });
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -204,6 +236,17 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [containerKind, setContainerKind] = useState<DraftContainerKind>("postgres");
   const [resourceKind, setResourceKind] = useState<Exclude<DraftNode["kind"], "service">>("table");
+  const [hideResolvedPins, setHideResolvedPins] = useState(false);
+  const [newPinDraft, setNewPinDraft] = useState<{
+    worldX: number;
+    worldY: number;
+    screenX: number;
+    screenY: number;
+    text: string;
+  } | null>(null);
+  const [openPinId, setOpenPinId] = useState<string | null>(null);
+  const [openPinScreen, setOpenPinScreen] = useState<{ x: number; y: number } | null>(null);
+  const [lockNowMs, setLockNowMs] = useState<number>(() => Date.now());
   const [selectedDraft, setSelectedDraft] = useState<{
     kind: "node" | "container" | "edge" | "note";
     id: string;
@@ -240,13 +283,35 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   // Reset tool when switching to Read-Only mode
   useEffect(() => {
     if (readOnly) {
-      setActiveTool("select");
+      if (!canComment) setActiveTool("select");
       setSelectedDraft(null);
       setInlineEdit(null);
       setConnectPreview(null);
       setGuides({});
     }
-  }, [readOnly]);
+  }, [readOnly, canComment]);
+
+  // Clear open pin popovers when switching boards.
+  useEffect(() => {
+    setNewPinDraft(null);
+    setOpenPinId(null);
+    setOpenPinScreen(null);
+  }, [draft.id]);
+
+  // Live countdown ticker for soft edit lock held by another user/tab.
+  const lockedByOther = Boolean(boardLock && clientId && boardLock.clientId !== clientId);
+  useEffect(() => {
+    if (!lockedByOther || !boardLock?.expiresAt) return;
+    setLockNowMs(Date.now());
+    const id = window.setInterval(() => setLockNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [lockedByOther, boardLock?.expiresAt]);
+
+  const lockExpiresInSec = useMemo(() => {
+    if (!lockedByOther || !boardLock?.expiresAt) return 0;
+    const ms = Date.parse(boardLock.expiresAt) - lockNowMs;
+    return Math.max(0, Math.ceil(ms / 1000));
+  }, [lockedByOther, boardLock?.expiresAt, lockNowMs]);
 
   useEffect(() => {
     onDraftSelectionChange?.(Boolean(selectedDraft));
@@ -260,7 +325,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
 
   // Keyboard shortcuts for Board Editor 2.0 (undo/redo owned by useKeyboardShortcuts)
   useEffect(() => {
-    if (readOnly || shortcutsDisabled) return;
+    if ((readOnly && !canComment) || shortcutsDisabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -270,9 +335,30 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
           target.tagName === "SELECT" ||
           target.isContentEditable)
       ) {
+        if (e.key === "Escape" && newPinDraft) {
+          setNewPinDraft(null);
+        }
         return;
       }
       const mod = e.ctrlKey || e.metaKey;
+      if (e.key === "Escape") {
+        setActiveTool("select");
+        setTemplatesOpen(false);
+        setSelectedDraft(null);
+        setInlineEdit(null);
+        setConnectPreview(null);
+        setNewPinDraft(null);
+        setOpenPinId(null);
+        return;
+      }
+      if (!mod && canComment && e.key.toLowerCase() === "m") {
+        setActiveTool((t) => (t === "comment" ? "select" : "comment"));
+        return;
+      }
+      if (readOnly) {
+        if (!mod && e.key.toLowerCase() === "v") setActiveTool("select");
+        return;
+      }
       if (mod && e.key.toLowerCase() === "d" && selectedDraft?.kind === "node") {
         e.preventDefault();
         onDuplicateDraftNode?.(selectedDraft.id);
@@ -285,14 +371,6 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
         else if (selectedDraft.kind === "edge") onRemoveDraftEdge?.(selectedDraft.id);
         else if (selectedDraft.kind === "note") onRemoveDraftNote(selectedDraft.id);
         setSelectedDraft(null);
-        return;
-      }
-      if (e.key === "Escape") {
-        setActiveTool("select");
-        setTemplatesOpen(false);
-        setSelectedDraft(null);
-        setInlineEdit(null);
-        setConnectPreview(null);
         return;
       }
       if (mod) return;
@@ -324,8 +402,10 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     readOnly,
+    canComment,
     shortcutsDisabled,
     selectedDraft,
+    newPinDraft,
     onDuplicateDraftNode,
     onRemoveDraftNode,
     onRemoveDraftContainer,
@@ -921,13 +1001,56 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     }
   };
 
+  const pinnedComments = useMemo<BoardComment[]>(() => {
+    if (!renderDraftLayer) return [];
+    return (draft.comments ?? []).filter((c) => isValidPinCoords(c.x, c.y));
+  }, [renderDraftLayer, draft.comments]);
+
+  const resolvedPinsCount = useMemo(
+    () => pinnedComments.filter((c) => c.resolved).length,
+    [pinnedComments]
+  );
+
+  const visiblePinnedComments = useMemo(
+    () => (hideResolvedPins ? pinnedComments.filter((c) => !c.resolved) : pinnedComments),
+    [pinnedComments, hideResolvedPins]
+  );
+
+  const activePinComment = useMemo(
+    () => (openPinId ? pinnedComments.find((c) => c.id === openPinId) ?? null : null),
+    [openPinId, pinnedComments]
+  );
+
+  const clampPopoverPos = (clientX: number, clientY: number, popW = 264, popH = 170) => {
+    const pad = 16;
+    const x = Math.max(pad, Math.min(window.innerWidth - popW - pad, clientX + 12));
+    const y = Math.max(64, Math.min(window.innerHeight - popH - pad, clientY + 12));
+    return { x, y };
+  };
+
   const handlePointerDownBg = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.target !== e.currentTarget) return;
+    if (canComment && activeTool === "comment") {
+      const world = clientToWorld(e.clientX, e.clientY);
+      const clamped = clampPinCoords(world.x, world.y);
+      const pos = clampPopoverPos(e.clientX, e.clientY);
+      setOpenPinId(null);
+      setNewPinDraft({
+        worldX: clamped.x,
+        worldY: clamped.y,
+        screenX: pos.x,
+        screenY: pos.y,
+        text: "",
+      });
+      setActiveTool("select");
+      return;
+    }
     if (!readOnly && activeTool !== "select" && activeTool !== "connect") {
       const world = clientToWorld(e.clientX, e.clientY);
       placeItemAtWorld(world.x, world.y);
       return;
     }
+    setOpenPinId(null);
     dragRef.current = {
       kind: "pan",
       startClientX: e.clientX,
@@ -1122,6 +1245,61 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
 
   return (
     <div className="canvas-wrap">
+      {/* Collaboration banners: Soft Edit Lock & Revision Conflict */}
+      {(hasRevisionConflict || lockedByOther) && (
+        <div className="collab-banner-stack">
+          {hasRevisionConflict && (
+            <div className="collab-banner collab-banner-conflict" role="alert">
+              <div className="collab-banner-text">
+                <strong>Revision conflict</strong> — another user saved a newer version
+                {conflictRevision > 0 ? ` (rev ${conflictRevision})` : ""}. Your local edits are safe.
+              </div>
+              <div className="collab-banner-actions">
+                {onReloadLatestFromConflict && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={onReloadLatestFromConflict}
+                  >
+                    Reload Latest
+                  </button>
+                )}
+                {onForkBoard && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-accent"
+                    onClick={onForkBoard}
+                  >
+                    Fork as New Board
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {lockedByOther && boardLock && (
+            <div className="collab-banner collab-banner-lock" role="status">
+              <div className="collab-banner-text">
+                <strong>Locked by {boardLock.displayName || boardLock.subject}</strong>
+                {lockExpiresInSec > 0 ? ` (expires in ${lockExpiresInSec}s)` : " (expiring soon)"}
+              </div>
+              <div className="collab-banner-actions">
+                {onForkBoard && (
+                  <button type="button" className="btn btn-sm" onClick={onForkBoard}>
+                    Fork Board
+                  </button>
+                )}
+                {!readOnly && onTakeOverLock && (
+                  <button type="button" className="btn btn-sm collab-btn-warn" onClick={onTakeOverLock}>
+                    Take Over
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Clean floating bottom-center dock: navigation + contextual board lifecycle controls */}
       <div className="dock-wrap">
         <div className="canvas-dock">
@@ -1174,13 +1352,22 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                 onOpenBoardInfo={onOpenBoardInfo}
                 boardInfoOpen={boardInfoOpen}
                 saving={savingBoard}
+                participants={participants}
+                boardLock={boardLock}
+                clientId={clientId}
+                canEdit={!readOnly}
+                onAcquireLock={onAcquireLock}
+                onReleaseLock={onReleaseLock}
+                resolvedPinsCount={resolvedPinsCount}
+                hideResolvedPins={hideResolvedPins}
+                onToggleHideResolvedPins={() => setHideResolvedPins((v) => !v)}
               />
             </>
           )}
         </div>
       </div>
 
-      {!readOnly && (
+      {(!readOnly || canComment) && (
         <BoardToolPalette
           activeTool={activeTool}
           onSelectTool={setActiveTool}
@@ -1196,6 +1383,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
           onInsertTemplate={(tplId) => onInsertTemplate?.(tplId)}
           templatesOpen={templatesOpen}
           onToggleTemplates={() => setTemplatesOpen((v) => !v)}
+          canComment={canComment}
+          commentOnly={readOnly && canComment}
           shifted={explorerOpen}
         />
       )}
@@ -1205,7 +1394,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
         className="atlas-svg"
         style={{
           cursor:
-            !readOnly && activeTool !== "select"
+            activeTool === "comment" || (!readOnly && activeTool !== "select")
               ? "crosshair"
               : connectPreview
                 ? "crosshair"
@@ -2333,6 +2522,77 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
               );
             })}
 
+          {/* 7.5. Canvas Comment Pins */}
+          {renderDraftLayer &&
+            visiblePinnedComments.map((pin, idx) => {
+              const px = pin.x!;
+              const py = pin.y!;
+              const isOpen = openPinId === pin.id;
+              const fill = pin.resolved
+                ? theme === "light"
+                  ? "#cbd5e1"
+                  : "#334155"
+                : theme === "light"
+                  ? "#1d4ed8"
+                  : "#2563eb";
+              const stroke = isOpen
+                ? tokens.text
+                : pin.resolved
+                  ? theme === "light"
+                    ? "#64748b"
+                    : "#64748b"
+                  : theme === "light"
+                    ? "#ffffff"
+                    : "#0f172a";
+              const ink = pin.resolved
+                ? theme === "light"
+                  ? "#334155"
+                  : "#e2e8f0"
+                : "#ffffff";
+              return (
+                <g
+                  key={pin.id}
+                  transform={`translate(${px}, ${py})`}
+                  style={{ cursor: "pointer" }}
+                  filter="url(#pill-shadow)"
+                  opacity={pin.resolved && !isOpen ? 0.82 : 1}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const pos = clampPopoverPos(e.clientX, e.clientY, 272, 176);
+                    setNewPinDraft(null);
+                    setOpenPinId(isOpen ? null : pin.id);
+                    setOpenPinScreen(pos);
+                  }}
+                >
+                  <title>{`${pin.author}: ${pin.text}${pin.resolved ? " (resolved)" : ""}`}</title>
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={isOpen ? 13 : 11.5}
+                    fill={fill}
+                    stroke={stroke}
+                    strokeWidth={isOpen ? 2.2 : 1.8}
+                  />
+                  <path
+                    d="M -4 10 L 0 15.5 L 4 10 Z"
+                    fill={fill}
+                  />
+                  <text
+                    x={0}
+                    y={0.5}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize={pin.resolved ? "11" : "10"}
+                    fontWeight="700"
+                    fill={ink}
+                    pointerEvents="none"
+                  >
+                    {pin.resolved ? "✓" : String(idx + 1)}
+                  </text>
+                </g>
+              );
+            })}
+
           {/* 8. Inline text editor for nodes, containers, edges & notes */}
           {inlineEdit && !readOnly && (
             <foreignObject x={inlineEdit.x} y={inlineEdit.y} width={inlineEdit.w} height={32}>
@@ -2362,6 +2622,121 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
           )}
         </g>
       </svg>
+
+      {/* New comment pin composer popover */}
+      {newPinDraft && canComment && (
+        <div
+          className="pin-popover"
+          role="dialog"
+          aria-label="Add comment pin"
+          style={{ left: newPinDraft.screenX, top: newPinDraft.screenY }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="pin-popover-header">
+            <span>New Comment Pin</span>
+            <button
+              type="button"
+              className="pin-popover-close"
+              onClick={() => setNewPinDraft(null)}
+              aria-label="Cancel comment pin"
+            >
+              ×
+            </button>
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const text = newPinDraft.text.trim();
+              if (!text) return;
+              onAddPinComment?.(text, newPinDraft.worldX, newPinDraft.worldY);
+              setNewPinDraft(null);
+            }}
+          >
+            <textarea
+              autoFocus
+              className="pin-popover-textarea"
+              rows={3}
+              maxLength={4096}
+              placeholder="Leave feedback at this spot on the board..."
+              value={newPinDraft.text}
+              onChange={(e) => setNewPinDraft({ ...newPinDraft, text: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setNewPinDraft(null);
+                } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  const text = newPinDraft.text.trim();
+                  if (text) {
+                    onAddPinComment?.(text, newPinDraft.worldX, newPinDraft.worldY);
+                    setNewPinDraft(null);
+                  }
+                }
+              }}
+            />
+            <div className="pin-popover-footer">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setNewPinDraft(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="btn btn-sm btn-accent"
+                disabled={!newPinDraft.text.trim()}
+              >
+                Post Pin
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Existing comment pin viewer popover */}
+      {activePinComment && openPinScreen && (
+        <div
+          className="pin-popover"
+          role="dialog"
+          aria-label="Comment pin details"
+          style={{ left: openPinScreen.x, top: openPinScreen.y }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="pin-popover-header">
+            <span className="pin-popover-author">{activePinComment.author}</span>
+            <button
+              type="button"
+              className="pin-popover-close"
+              onClick={() => setOpenPinId(null)}
+              aria-label="Close comment pin"
+            >
+              ×
+            </button>
+          </div>
+          <div className="pin-popover-meta">
+            {new Date(activePinComment.createdAt).toLocaleString()}
+            {activePinComment.resolved ? " · Resolved" : ""}
+          </div>
+          <div className="pin-popover-body">{activePinComment.text}</div>
+          {canResolveComments && onResolveComment && (
+            <div className="pin-popover-footer">
+              <button
+                type="button"
+                className={`btn btn-sm ${activePinComment.resolved ? "" : "btn-accent"}`}
+                onClick={() => {
+                  onResolveComment(activePinComment.id, !activePinComment.resolved);
+                  if (!activePinComment.resolved && hideResolvedPins) {
+                    setOpenPinId(null);
+                  }
+                }}
+              >
+                {activePinComment.resolved ? "Reopen" : "Resolve"}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

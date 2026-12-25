@@ -10,9 +10,27 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("not found")
-	ErrConflict = errors.New("already exists")
+	ErrNotFound           = errors.New("not found")
+	ErrConflict           = errors.New("already exists")
+	ErrRevisionConflict   = errors.New("draft revision conflict")
+	ErrAlreadyInitialized = errors.New("instance already initialized")
+	ErrLastAdmin          = errors.New("cannot remove or demote the last active admin")
+	ErrInviteNotFound     = errors.New("invite not found")
+	ErrInviteInvalid      = errors.New("invite is invalid")
+	ErrInviteExpired      = errors.New("invite has expired")
+	ErrInviteRevoked      = errors.New("invite has been revoked")
+	ErrInviteUsed         = errors.New("invite has already been used")
+	ErrEmailExists        = errors.New("email already exists")
 )
+
+// UserUpdate holds optional fields to update on an existing LocalUser.
+type UserUpdate struct {
+	Role            *string
+	Workspaces      *[]string
+	DisplayName     *string
+	DisabledAt      *string
+	NewPasswordHash *string
+}
 
 type workspaceContextKey struct{}
 
@@ -63,6 +81,8 @@ type Repository interface {
 	ListDrafts(ctx context.Context) ([]domain.DraftOverlay, error)
 	GetDraft(ctx context.Context, id string) (domain.DraftOverlay, error)
 	SaveDraft(ctx context.Context, draft domain.DraftOverlay) error
+	SaveDraftChecked(ctx context.Context, draft domain.DraftOverlay) (domain.DraftOverlay, error)
+	UpdateDraftComments(ctx context.Context, draftID string, mutate func([]domain.BoardComment) ([]domain.BoardComment, error)) (domain.DraftOverlay, error)
 	DeleteDraft(ctx context.Context, id string) error
 	SetDraftShareToken(ctx context.Context, draftID, shareToken string) (domain.DraftOverlay, error)
 	SetDraftShare(ctx context.Context, draftID, shareToken string, expiresAt *time.Time) (domain.DraftOverlay, error)
@@ -91,6 +111,28 @@ type Repository interface {
 	// Immutable audit log
 	AppendAuditEvent(ctx context.Context, ev domain.AuditEvent) error
 	ListAuditEvents(ctx context.Context, q domain.AuditQuery) ([]domain.AuditEvent, error)
+
+	// Local auth users, sessions, and single-use invites (instance-global)
+	CountUsers(ctx context.Context) (int, error)
+	CountActiveUsers(ctx context.Context) (int, error)
+	BootstrapFirstAdmin(ctx context.Context, user domain.LocalUser) error
+	GetUserByEmail(ctx context.Context, email string) (domain.LocalUser, error)
+	GetUserByID(ctx context.Context, id string) (domain.LocalUser, error)
+	ListUsers(ctx context.Context) ([]domain.LocalUser, error)
+	UpdateUser(ctx context.Context, id string, patch UserUpdate) (domain.LocalUser, error)
+	DeleteUser(ctx context.Context, id string) error
+	TouchUserLogin(ctx context.Context, id string, at time.Time) error
+	CreateSession(ctx context.Context, session domain.UserSession) error
+	LookupActiveSession(ctx context.Context, tokenHash string, now, idleCutoff time.Time) (domain.UserSession, domain.LocalUser, error)
+	TouchSession(ctx context.Context, sessionID string, now time.Time) error
+	RevokeSessionByHash(ctx context.Context, tokenHash string) error
+	RevokeUserSessions(ctx context.Context, userID string) error
+	PruneExpiredSessions(ctx context.Context, now, idleCutoff time.Time) (int64, error)
+	CreateInvite(ctx context.Context, invite domain.UserInvite) error
+	ListInvites(ctx context.Context) ([]domain.UserInvite, error)
+	GetInviteByTokenHash(ctx context.Context, hash string) (domain.UserInvite, error)
+	RevokeInvite(ctx context.Context, id string) error
+	AcceptInviteAtomic(ctx context.Context, tokenHash string, user domain.LocalUser, now time.Time) (domain.LocalUser, error)
 
 	// Manually attached infrastructure scrape targets (+ Connect)
 	ListScrapeTargets(ctx context.Context) ([]domain.ScrapeTarget, error)

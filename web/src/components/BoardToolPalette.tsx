@@ -5,6 +5,7 @@ import {
   ArrowConnectIcon,
   AutoLayoutIcon,
   BoxNodeIcon,
+  CommentPinIcon,
   FrameContainerIcon,
   NoteIcon,
   PointerIcon,
@@ -14,7 +15,14 @@ import {
   UndoIcon,
 } from "./Icons";
 
-export type BoardEditorTool = "select" | "service" | "container" | "resource" | "connect" | "note";
+export type BoardEditorTool =
+  | "select"
+  | "service"
+  | "container"
+  | "resource"
+  | "connect"
+  | "note"
+  | "comment";
 
 interface BoardToolPaletteProps {
   activeTool: BoardEditorTool;
@@ -31,6 +39,8 @@ interface BoardToolPaletteProps {
   onInsertTemplate: (templateId: string) => void;
   templatesOpen?: boolean;
   onToggleTemplates?: () => void;
+  canComment?: boolean;
+  commentOnly?: boolean;
   shifted?: boolean;
 }
 
@@ -65,6 +75,8 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = ({
   onInsertTemplate,
   templatesOpen: controlledTemplatesOpen,
   onToggleTemplates,
+  canComment = false,
+  commentOnly = false,
   shifted = false,
 }) => {
   const [localTemplatesOpen, setLocalTemplatesOpen] = useState(false);
@@ -77,6 +89,29 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = ({
     if (onToggleTemplates && templatesOpen) onToggleTemplates();
     else setLocalTemplatesOpen(false);
   };
+
+  if (commentOnly) {
+    return (
+      <aside className={`board-palette ${shifted ? "board-palette-shifted" : ""}`} aria-label="Board comment tools">
+        <button
+          className={`palette-btn ${activeTool === "select" ? "palette-btn-active" : ""}`}
+          onClick={() => onSelectTool("select")}
+          title="Select & Pan (V)"
+        >
+          <PointerIcon size={15} />
+          <span className="palette-kbd">V</span>
+        </button>
+        <button
+          className={`palette-btn ${activeTool === "comment" ? "palette-btn-active" : ""}`}
+          onClick={() => onSelectTool("comment")}
+          title="Drop Comment Pin on canvas (M)"
+        >
+          <CommentPinIcon size={15} />
+          <span className="palette-kbd">M</span>
+        </button>
+      </aside>
+    );
+  }
 
   return (
     <aside className={`board-palette ${shifted ? "board-palette-shifted" : ""}`} aria-label="Board drawing tools">
@@ -133,6 +168,17 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = ({
         <NoteIcon size={15} />
         <span className="palette-kbd">N</span>
       </button>
+
+      {canComment && (
+        <button
+          className={`palette-btn ${activeTool === "comment" ? "palette-btn-active" : ""}`}
+          onClick={() => onSelectTool("comment")}
+          title="Drop Comment Pin on canvas (M)"
+        >
+          <CommentPinIcon size={15} />
+          <span className="palette-kbd">M</span>
+        </button>
+      )}
 
       <div className="palette-sep" />
 

@@ -35,6 +35,8 @@ type BoardComment struct {
 	TargetID  string    `json:"targetId"` // node ID, edge ID, or "board" for general comment
 	Author    string    `json:"author"`
 	Text      string    `json:"text"`
+	X         *float64  `json:"x,omitempty"`
+	Y         *float64  `json:"y,omitempty"`
 	Resolved  bool      `json:"resolved"`
 	CreatedAt time.Time `json:"createdAt"`
 }

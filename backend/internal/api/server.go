@@ -31,31 +31,41 @@ type Server struct {
 	telemetry  *telemetry.RingBuffer
 	notifier   *notify.Dispatcher
 	enterpriseState
-	auth       *auth.Authenticator
-	sec        SecurityOptions
-	connect    ConnectOptions
-	connectMu  sync.Mutex
-	apiLimiter *rateLimiter
-	otlpLimit  *rateLimiter
-	metrics    *Metrics
-	logger     *slog.Logger
-	playground bool
-	mux        *http.ServeMux
+	auth              *auth.Authenticator
+	localAuthEnabled  bool
+	dummyPasswordHash string
+	authIPLimiter     *rateLimiter
+	emailFailures     *emailFailTracker
+	presence          *BoardPresenceHub
+	sec               SecurityOptions
+	connect           ConnectOptions
+	connectMu         sync.Mutex
+	apiLimiter        *rateLimiter
+	otlpLimit         *rateLimiter
+	metrics           *Metrics
+	logger            *slog.Logger
+	playground        bool
+	mux               *http.ServeMux
 }
 
 func NewServer(repo store.Repository) *Server {
 	a := auth.NewAuthenticator(auth.Config{Enabled: false})
 	s := &Server{
-		repo:            repo,
-		telemetry:       telemetry.NewRingBuffer(telemetry.Options{}),
-		enterpriseState: newEnterpriseState(),
-		auth:            a,
-		connect:         defaultConnectOptions(),
-		metrics:         newMetrics(),
-		logger:    slog.Default(),
-		mux:       http.NewServeMux(),
+		repo:              repo,
+		telemetry:         telemetry.NewRingBuffer(telemetry.Options{}),
+		enterpriseState:   newEnterpriseState(),
+		auth:              a,
+		dummyPasswordHash: startupDummyHash(),
+		authIPLimiter:     newBoundedRateLimiter(10.0/60.0, 10, authRateLimitMax),
+		emailFailures:     newEmailFailTracker(emailFailMaxAttempts, emailFailWindow, authRateLimitMax),
+		presence:          newBoardPresenceHub(),
+		connect:           defaultConnectOptions(),
+		metrics:           newMetrics(),
+		logger:            slog.Default(),
+		mux:               http.NewServeMux(),
 	}
 	a.SetTokenVerifier(s.verifyDBToken)
+	a.SetSessionVerifier(s.verifySessionToken)
 	s.registerRoutes()
 	return s
 }
@@ -188,6 +198,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /metrics", s.withRole(auth.RoleViewer, s.handleMetrics))
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/auth/me", s.handleAuthMe)
+	s.registerLocalAuthRoutes()
 	s.mux.HandleFunc("GET /api/share/{token}", s.handleGetSharedDraft)
 
 	s.mux.HandleFunc("GET /api/tokens", s.withRole(auth.RoleAdmin, s.handleListAPITokens))
@@ -232,6 +243,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/drafts/{id}/comments/{commentId}", s.withRole(auth.RoleEditor, s.handleResolveDraftComment))
 	s.mux.HandleFunc("GET /api/drafts/{id}/versions", s.withRole(auth.RoleViewer, s.handleListDraftVersions))
 	s.mux.HandleFunc("POST /api/drafts/{id}/versions/{versionId}/restore", s.withRole(auth.RoleEditor, s.handleRestoreDraftVersion))
+	s.registerPresenceRoutes()
 
 	s.mux.HandleFunc("GET /api/flows", s.withRole(auth.RoleViewer, s.handleListUserFlows))
 	s.mux.HandleFunc("PUT /api/flows/{id}", s.withRole(auth.RoleEditor, s.handleSaveUserFlow))
@@ -265,12 +277,24 @@ func (s *Server) rejectPlaygroundRequest(w http.ResponseWriter, r *http.Request)
 	cleanPath := path.Clean("/" + rawPath)
 
 	isBlockedReadPath := func(p string) bool {
+		if strings.HasPrefix(p, "/api/drafts/") &&
+			(strings.HasSuffix(p, "/presence") || strings.Contains(p, "/presence/") ||
+				strings.HasSuffix(p, "/lock") || strings.Contains(p, "/lock/")) {
+			return true
+		}
 		return p == "/metrics" || strings.HasPrefix(p, "/metrics/") ||
 			p == "/scim" || strings.HasPrefix(p, "/scim/") ||
 			p == "/api/tokens" || strings.HasPrefix(p, "/api/tokens/") ||
 			p == "/api/audit" || strings.HasPrefix(p, "/api/audit/") ||
 			p == "/api/connect" || strings.HasPrefix(p, "/api/connect/") ||
-			p == "/api/scrape" || strings.HasPrefix(p, "/api/scrape/")
+			p == "/api/scrape" || strings.HasPrefix(p, "/api/scrape/") ||
+			p == "/api/users" || strings.HasPrefix(p, "/api/users/") ||
+			p == "/api/sessions" || strings.HasPrefix(p, "/api/sessions/") ||
+			p == "/api/invites" || strings.HasPrefix(p, "/api/invites/") ||
+			p == "/api/auth/setup" || strings.HasPrefix(p, "/api/auth/setup/") ||
+			p == "/api/auth/login" || strings.HasPrefix(p, "/api/auth/login/") ||
+			p == "/api/auth/logout" || strings.HasPrefix(p, "/api/auth/logout/") ||
+			p == "/api/auth/invites" || strings.HasPrefix(p, "/api/auth/invites/")
 	}
 	if isBlockedReadPath(rawPath) || isBlockedReadPath(cleanPath) {
 		writeError(w, http.StatusForbidden, "endpoint is disabled in read-only playground mode")
@@ -657,7 +681,18 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		draft.Status = domain.BoardStatusDraft
 	}
 	draft.UpdatedAt = time.Now().UTC()
-	if err := s.repo.SaveDraft(r.Context(), draft); err != nil {
+	saved, err := s.repo.SaveDraftChecked(r.Context(), draft)
+	if errors.Is(err, store.ErrRevisionConflict) {
+		latest, _ := s.repo.GetDraft(r.Context(), id)
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":           "draft was modified by another user",
+			"code":            "revision_conflict",
+			"currentRevision": latest.Revision,
+			"draft":           latest,
+		})
+		return
+	}
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -666,11 +701,11 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		DraftID:  id,
 		Author:   p.Subject,
 		Summary:  "Saved board snapshot",
-		Status:   draft.Status,
-		Snapshot: draft,
+		Status:   saved.Status,
+		Snapshot: saved,
 	})
 	s.recordAudit(r, "draft.save", id, http.StatusOK)
-	writeJSON(w, http.StatusOK, draft)
+	writeJSON(w, http.StatusOK, saved)
 }
 
 func (s *Server) handleGetHeuristics(w http.ResponseWriter, r *http.Request) {

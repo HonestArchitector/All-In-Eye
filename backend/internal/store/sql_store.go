@@ -616,7 +616,7 @@ func (s *sqlStore) ListDrafts(ctx context.Context) ([]domain.DraftOverlay, error
 	wsID := WorkspaceFromContext(ctx)
 	drafts := []domain.DraftOverlay{}
 	rows, err := s.db.QueryContext(ctx, s.q(`
-		SELECT payload_json, share_token
+		SELECT payload_json, share_token, revision
 		FROM drafts
 		WHERE workspace_id = ?
 		ORDER BY updated_at DESC, id ASC
@@ -628,13 +628,18 @@ func (s *sqlStore) ListDrafts(ctx context.Context) ([]domain.DraftOverlay, error
 
 	for rows.Next() {
 		var raw, shareToken string
-		if err := rows.Scan(&raw, &shareToken); err != nil {
+		var rev int
+		if err := rows.Scan(&raw, &shareToken, &rev); err != nil {
 			return drafts, err
 		}
 		var d domain.DraftOverlay
 		if err := json.Unmarshal([]byte(raw), &d); err == nil {
 			d.IsShared = strings.TrimSpace(shareToken) != ""
 			d.ShareToken = ""
+			if rev <= 0 {
+				rev = 1
+			}
+			d.Revision = rev
 			drafts = append(drafts, d)
 		}
 	}
@@ -644,11 +649,12 @@ func (s *sqlStore) ListDrafts(ctx context.Context) ([]domain.DraftOverlay, error
 func (s *sqlStore) GetDraft(ctx context.Context, id string) (domain.DraftOverlay, error) {
 	wsID := WorkspaceFromContext(ctx)
 	var raw, shareToken string
+	var rev int
 	err := s.db.QueryRowContext(ctx, s.q(`
-		SELECT payload_json, share_token
+		SELECT payload_json, share_token, revision
 		FROM drafts
 		WHERE workspace_id = ? AND id = ?
-	`), wsID, id).Scan(&raw, &shareToken)
+	`), wsID, id).Scan(&raw, &shareToken, &rev)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.DraftOverlay{}, ErrNotFound
 	}
@@ -661,10 +667,19 @@ func (s *sqlStore) GetDraft(ctx context.Context, id string) (domain.DraftOverlay
 	}
 	d.IsShared = strings.TrimSpace(shareToken) != ""
 	d.ShareToken = ""
+	if rev <= 0 {
+		rev = 1
+	}
+	d.Revision = rev
 	return d, nil
 }
 
 func (s *sqlStore) SaveDraft(ctx context.Context, draft domain.DraftOverlay) error {
+	_, err := s.SaveDraftChecked(ctx, draft)
+	return err
+}
+
+func (s *sqlStore) SaveDraftChecked(ctx context.Context, draft domain.DraftOverlay) (domain.DraftOverlay, error) {
 	wsID := WorkspaceFromContext(ctx)
 	if draft.UpdatedAt.IsZero() {
 		draft.UpdatedAt = time.Now().UTC()
@@ -681,22 +696,153 @@ func (s *sqlStore) SaveDraft(ctx context.Context, draft domain.DraftOverlay) err
 	if draft.Notes == nil {
 		draft.Notes = []domain.DraftNote{}
 	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.DraftOverlay{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existingRev int
+	var existingShareToken, existingPayload string
+	selectQuery := `
+		SELECT revision, share_token, payload_json FROM drafts WHERE workspace_id = ? AND id = ?
+	`
+	if s.dialect == dialectPostgres {
+		selectQuery += ` FOR UPDATE`
+	}
+	scanErr := tx.QueryRowContext(ctx, s.q(selectQuery), wsID, draft.ID).Scan(&existingRev, &existingShareToken, &existingPayload)
+
 	// Never persist plaintext share tokens inside payload_json.
 	draft.ShareToken = ""
 	draft.IsShared = false
+
+	if errors.Is(scanErr, sql.ErrNoRows) {
+		draft.Revision = 1
+		payload, err := json.Marshal(draft)
+		if err != nil {
+			return domain.DraftOverlay{}, err
+		}
+		if _, err := tx.ExecContext(ctx, s.q(`
+			INSERT INTO drafts (workspace_id, id, name, share_token, payload_json, updated_at, revision)
+			VALUES (?, ?, ?, '', ?, ?, 1)
+		`), wsID, draft.ID, draft.Name, string(payload), draft.UpdatedAt.Format(time.RFC3339)); err != nil {
+			if isUniqueConstraintErr(err) {
+				return domain.DraftOverlay{}, ErrRevisionConflict
+			}
+			return domain.DraftOverlay{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return domain.DraftOverlay{}, err
+		}
+		return draft, nil
+	}
+	if scanErr != nil {
+		return domain.DraftOverlay{}, scanErr
+	}
+
+	if existingRev <= 0 {
+		existingRev = 1
+	}
+	if draft.Revision == 0 || draft.Revision != existingRev {
+		return domain.DraftOverlay{}, ErrRevisionConflict
+	}
+
+	var existingDraft domain.DraftOverlay
+	if err := json.Unmarshal([]byte(existingPayload), &existingDraft); err != nil {
+		return domain.DraftOverlay{}, err
+	}
+	// Preserve existing comments so PUT /api/drafts/{id} cannot clobber concurrent
+	// comments or bypass handleAddDraftComment validation.
+	draft.Comments = existingDraft.Comments
+
+	nextRev := existingRev + 1
+	draft.Revision = nextRev
 	payload, err := json.Marshal(draft)
 	if err != nil {
-		return err
+		return domain.DraftOverlay{}, err
 	}
-	_, err = s.db.ExecContext(ctx, s.q(`
-		INSERT INTO drafts (workspace_id, id, name, share_token, payload_json, updated_at)
-		VALUES (?, ?, ?, '', ?, ?)
-		ON CONFLICT(workspace_id, id) DO UPDATE SET
-			name = excluded.name,
-			payload_json = excluded.payload_json,
-			updated_at = excluded.updated_at
-	`), wsID, draft.ID, draft.Name, string(payload), draft.UpdatedAt.Format(time.RFC3339))
-	return err
+	res, err := tx.ExecContext(ctx, s.q(`
+		UPDATE drafts
+		SET name = ?, payload_json = ?, updated_at = ?, revision = ?
+		WHERE workspace_id = ? AND id = ? AND revision = ?
+	`), draft.Name, string(payload), draft.UpdatedAt.Format(time.RFC3339), nextRev, wsID, draft.ID, existingRev)
+	if err != nil {
+		return domain.DraftOverlay{}, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil || affected != 1 {
+		return domain.DraftOverlay{}, ErrRevisionConflict
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.DraftOverlay{}, err
+	}
+	draft.IsShared = strings.TrimSpace(existingShareToken) != ""
+	draft.ShareToken = ""
+	return draft, nil
+}
+
+// UpdateDraftComments mutates only the comments slice of a draft without incrementing its revision.
+func (s *sqlStore) UpdateDraftComments(ctx context.Context, draftID string, mutate func([]domain.BoardComment) ([]domain.BoardComment, error)) (domain.DraftOverlay, error) {
+	wsID := WorkspaceFromContext(ctx)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.DraftOverlay{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var raw, shareToken string
+	var rev int
+	selectQuery := `
+		SELECT payload_json, share_token, revision
+		FROM drafts
+		WHERE workspace_id = ? AND id = ?
+	`
+	if s.dialect == dialectPostgres {
+		selectQuery += ` FOR UPDATE`
+	}
+	err = tx.QueryRowContext(ctx, s.q(selectQuery), wsID, draftID).Scan(&raw, &shareToken, &rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.DraftOverlay{}, ErrNotFound
+	}
+	if err != nil {
+		return domain.DraftOverlay{}, err
+	}
+	var draft domain.DraftOverlay
+	if err := json.Unmarshal([]byte(raw), &draft); err != nil {
+		return domain.DraftOverlay{}, err
+	}
+	if rev <= 0 {
+		rev = 1
+	}
+
+	updatedComments, err := mutate(draft.Comments)
+	if err != nil {
+		return domain.DraftOverlay{}, err
+	}
+	draft.Comments = updatedComments
+	draft.Revision = rev
+	draft.UpdatedAt = time.Now().UTC()
+	draft.ShareToken = ""
+	draft.IsShared = false
+
+	payload, err := json.Marshal(draft)
+	if err != nil {
+		return domain.DraftOverlay{}, err
+	}
+	if _, err := tx.ExecContext(ctx, s.q(`
+		UPDATE drafts
+		SET payload_json = ?, updated_at = ?
+		WHERE workspace_id = ? AND id = ?
+	`), string(payload), draft.UpdatedAt.Format(time.RFC3339), wsID, draftID); err != nil {
+		return domain.DraftOverlay{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.DraftOverlay{}, err
+	}
+	draft.IsShared = strings.TrimSpace(shareToken) != ""
+	draft.ShareToken = ""
+	return draft, nil
 }
 
 func (s *sqlStore) DeleteDraft(ctx context.Context, id string) error {

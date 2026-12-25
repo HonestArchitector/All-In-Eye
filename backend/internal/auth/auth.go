@@ -28,6 +28,8 @@ const (
 	RoleViewer Role = "viewer"
 	RoleEditor Role = "editor"
 	RoleAdmin  Role = "admin"
+
+	SessionCookieName = "aine_session"
 )
 
 func roleRank(r Role) int {
@@ -64,11 +66,12 @@ func (r Role) Allows(required Role) bool {
 
 // Principal represents an authenticated caller.
 type Principal struct {
-	Subject    string   `json:"subject"`
-	Email      string   `json:"email,omitempty"`
-	Role       Role     `json:"role"`
-	Workspaces []string `json:"workspaces,omitempty"` // empty means access to all workspaces
-	AuthMethod string   `json:"authMethod"`
+	Subject     string   `json:"subject"`
+	Email       string   `json:"email,omitempty"`
+	DisplayName string   `json:"displayName,omitempty"`
+	Role        Role     `json:"role"`
+	Workspaces  []string `json:"workspaces,omitempty"` // empty means access to all workspaces
+	AuthMethod  string   `json:"authMethod"`
 }
 
 // AllowsWorkspace checks whether the principal can access workspaceID.
@@ -93,24 +96,95 @@ type TokenEntry struct {
 	Workspaces []string `yaml:"workspaces"`
 }
 
+// LocalAuthConfig configures optional local email/password authentication and server-side browser sessions.
+type LocalAuthConfig struct {
+	Enabled      bool   `yaml:"enabled"`
+	SessionTTL   string `yaml:"sessionTtl"`   // default "168h"
+	IdleTTL      string `yaml:"idleTtl"`      // default "24h"
+	InviteTTL    string `yaml:"inviteTtl"`    // default "72h"
+	CookieSecure string `yaml:"cookieSecure"` // "auto" | "true" | "false", default "auto"
+}
+
+// ParseSessionTTL returns the configured session lifetime (default 168h).
+func (c LocalAuthConfig) ParseSessionTTL() time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(c.SessionTTL)); err == nil && d > 0 {
+		return d
+	}
+	return 168 * time.Hour
+}
+
+// ParseIdleTTL returns the configured idle session timeout (default 24h).
+func (c LocalAuthConfig) ParseIdleTTL() time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(c.IdleTTL)); err == nil && d > 0 {
+		return d
+	}
+	return 24 * time.Hour
+}
+
+// ParseInviteTTL returns the configured default invite lifetime (default 72h).
+func (c LocalAuthConfig) ParseInviteTTL() time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(c.InviteTTL)); err == nil && d > 0 {
+		return d
+	}
+	return 72 * time.Hour
+}
+
+// EffectiveCookieSecure returns the normalized cookieSecure mode ("auto", "true", or "false").
+func (c LocalAuthConfig) EffectiveCookieSecure() string {
+	switch strings.ToLower(strings.TrimSpace(c.CookieSecure)) {
+	case "true", "1", "yes":
+		return "true"
+	case "false", "0", "no":
+		return "false"
+	default:
+		return "auto"
+	}
+}
+
+// NormalizeEmail normalizes and validates an email address for local auth.
+func NormalizeEmail(raw string) (string, error) {
+	email := strings.ToLower(strings.TrimSpace(raw))
+	if email == "" {
+		return "", errors.New("email is required")
+	}
+	if len(email) > 254 {
+		return "", errors.New("email must not exceed 254 characters")
+	}
+	for i := 0; i < len(email); i++ {
+		ch := email[i]
+		if ch < 0x20 || ch == 0x7f || ch == ' ' || ch == '\t' {
+			return "", errors.New("email contains invalid characters")
+		}
+	}
+	at := strings.IndexByte(email, '@')
+	if at <= 0 || at >= len(email)-1 || strings.IndexByte(email[at+1:], '@') != -1 {
+		return "", errors.New("invalid email address")
+	}
+	return email, nil
+}
+
 // Config controls optional RBAC and SSO authentication.
 // When Enabled is false, Atlas operates in open single-team Docker mode (local admin).
 type Config struct {
-	Enabled             bool         `yaml:"enabled"`
-	JWTSecret           string       `yaml:"jwtSecret"`
-	JWTIssuer           string       `yaml:"jwtIssuer"`
-	JWTAudience         string       `yaml:"jwtAudience"`
-	OIDC                OIDCConfig   `yaml:"oidc"`
-	TrustedProxyHeaders bool         `yaml:"trustedProxyHeaders"`
-	TrustedProxyCIDRs   []string     `yaml:"trustedProxyCidrs"`
-	DefaultRole         string       `yaml:"defaultRole"`
-	AdminGroups         []string     `yaml:"adminGroups"`
-	EditorGroups        []string     `yaml:"editorGroups"`
-	Tokens              []TokenEntry `yaml:"tokens"`
+	Enabled             bool            `yaml:"enabled"`
+	JWTSecret           string          `yaml:"jwtSecret"`
+	JWTIssuer           string          `yaml:"jwtIssuer"`
+	JWTAudience         string          `yaml:"jwtAudience"`
+	OIDC                OIDCConfig      `yaml:"oidc"`
+	LocalAuth           LocalAuthConfig `yaml:"localAuth"`
+	TrustedProxyHeaders bool            `yaml:"trustedProxyHeaders"`
+	TrustedProxyCIDRs   []string        `yaml:"trustedProxyCidrs"`
+	DefaultRole         string          `yaml:"defaultRole"`
+	AdminGroups         []string        `yaml:"adminGroups"`
+	EditorGroups        []string        `yaml:"editorGroups"`
+	Tokens              []TokenEntry    `yaml:"tokens"`
 }
 
 // TokenVerifier validates a raw bearer token against an external store (e.g. hashed DB tokens).
 type TokenVerifier func(ctx context.Context, rawToken string) (Principal, bool)
+
+// SessionVerifier validates a raw browser session cookie token against an external store.
+type SessionVerifier func(ctx context.Context, rawToken string) (Principal, bool)
 
 // HashToken returns the lowercase hex-encoded SHA-256 digest of a raw API token.
 func HashToken(raw string) string {
@@ -120,10 +194,11 @@ func HashToken(raw string) string {
 
 // Authenticator validates HTTP requests according to Config.
 type Authenticator struct {
-	cfg           Config
-	trustedCIDRs  []netip.Prefix
-	tokenVerifier TokenVerifier
-	oidc          *oidcVerifier
+	cfg             Config
+	trustedCIDRs    []netip.Prefix
+	tokenVerifier   TokenVerifier
+	sessionVerifier SessionVerifier
+	oidc            *oidcVerifier
 }
 
 func NewAuthenticator(cfg Config) *Authenticator {
@@ -158,6 +233,26 @@ func (a *Authenticator) SetTokenVerifier(fn TokenVerifier) {
 	if a != nil {
 		a.tokenVerifier = fn
 	}
+}
+
+// SetSessionVerifier attaches a dynamic browser session cookie verifier to the authenticator.
+func (a *Authenticator) SetSessionVerifier(fn SessionVerifier) {
+	if a != nil {
+		a.sessionVerifier = fn
+	}
+}
+
+// LocalAuthConfig returns the configured local authentication settings.
+func (a *Authenticator) LocalAuthConfig() LocalAuthConfig {
+	if a == nil {
+		return LocalAuthConfig{}
+	}
+	return a.cfg.LocalAuth
+}
+
+// LocalAuthEnabled reports whether local email/password auth is enabled together with RBAC.
+func (a *Authenticator) LocalAuthEnabled() bool {
+	return a != nil && a.cfg.Enabled && a.cfg.LocalAuth.Enabled
 }
 
 // IsTrustedProxy reports whether remoteAddr belongs to one of the configured TrustedProxyCIDRs.
@@ -259,6 +354,18 @@ func (a *Authenticator) Authenticate(r *http.Request) (Principal, error) {
 				Workspaces: workspaces,
 				AuthMethod: "proxy-sso",
 			}, nil
+		}
+	}
+
+	// 4. Local browser session cookie (aine_session)
+	if a.sessionVerifier != nil {
+		if cookie, err := r.Cookie(SessionCookieName); err == nil {
+			if rawToken := strings.TrimSpace(cookie.Value); rawToken != "" {
+				if p, ok := a.sessionVerifier(r.Context(), rawToken); ok {
+					p.AuthMethod = "session"
+					return p, nil
+				}
+			}
 		}
 	}
 

@@ -255,7 +255,7 @@ func TestShareTokenHashedInDBAndScopedSharedView(t *testing.T) {
 	}
 
 	// Saving a draft that includes shareToken in PUT body must NOT leak it into draft_versions
-	leakedBody := `{"name":"Fork Plan Updated","mode":"fork","isShared":true,"shareToken":"` + forkTok + `"}`
+	leakedBody := `{"name":"Fork Plan Updated","mode":"fork","revision":1,"isShared":true,"shareToken":"` + forkTok + `"}`
 	recPut := httptest.NewRecorder()
 	srv.ServeHTTP(recPut, httptest.NewRequest(http.MethodPut, "/api/drafts/fork-1", strings.NewReader(leakedBody)))
 	if recPut.Code != http.StatusOK {

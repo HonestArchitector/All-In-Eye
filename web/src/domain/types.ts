@@ -136,6 +136,8 @@ export interface BoardComment {
   targetId: string;
   author: string;
   text: string;
+  x?: number;
+  y?: number;
   resolved: boolean;
   createdAt: string;
 }
@@ -145,6 +147,7 @@ export interface DraftOverlay {
   name: string;
   mode?: "fork" | "blank";
   status?: BoardStatus;
+  revision?: number;
   isShared?: boolean;
   shareToken?: string;
   shareExpiresAt?: string;
@@ -201,14 +204,74 @@ export interface SharedDraftView {
 
 export type AuthRole = "viewer" | "editor" | "admin";
 
+export interface AuthStatus {
+  authEnabled: boolean;
+  localAuthEnabled: boolean;
+  setupRequired: boolean;
+  playground: boolean;
+}
+
+export interface LocalUser {
+  id: string;
+  email: string;
+  displayName?: string;
+  role: AuthRole;
+  workspaces?: string[];
+  source?: string;
+  externalId?: string;
+  disabledAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt?: string;
+}
+
+export interface UserInvite {
+  id: string;
+  email?: string;
+  role: AuthRole;
+  workspaces?: string[];
+  createdBy?: string;
+  createdAt: string;
+  expiresAt: string;
+  acceptedAt?: string;
+  acceptedBy?: string;
+  revokedAt?: string;
+}
+
+export interface InvitePreview {
+  valid: boolean;
+  email?: string;
+  role: AuthRole;
+  expiresAt: string;
+}
+
 export interface AuthMe {
   authEnabled: boolean;
+  localAuthEnabled?: boolean;
+  needsSetup?: boolean;
+  authenticated?: boolean;
   playground?: boolean;
   subject: string;
   email?: string;
   role: AuthRole;
   workspaces?: string[];
   authMethod: string;
+  user?: LocalUser;
+}
+
+export interface BoardPresenceEntry {
+  clientId: string;
+  subject: string;
+  displayName: string;
+  lastSeenAt: string;
+}
+
+export interface BoardEditLock {
+  clientId: string;
+  subject: string;
+  displayName: string;
+  acquiredAt: string;
+  expiresAt: string;
 }
 
 export interface FactModule {
