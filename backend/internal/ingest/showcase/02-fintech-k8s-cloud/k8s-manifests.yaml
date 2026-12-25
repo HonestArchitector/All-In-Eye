@@ -1,0 +1,228 @@
+# All In Eye (AINE) Example 02 — Multi-Domain FinTech Platform (Kubernetes)
+# Covers: K8s YAML ingest, Domains / LOD, Service Catalog (Tier/Repo/Runbook/Grafana/OnCall),
+#         Ingress routing, Blast Radius analysis.
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fintech-edge
+  namespace: payments
+spec:
+  rules:
+    - host: api.fintech.example
+      http:
+        paths:
+          - path: /v1/transfers
+            pathType: Prefix
+            backend:
+              service:
+                name: transfer-gateway
+                port:
+                  number: 8080
+          - path: /v1/cards
+            pathType: Prefix
+            backend:
+              service:
+                name: card-processor
+                port:
+                  number: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: transfer-gateway
+  namespace: payments
+  labels:
+    team: team-payments
+    aine.dev/domain: payments
+  annotations:
+    aine.dev/description: "Public SEPA/SWIFT transfer entry point with idempotency checks."
+    aine.dev/tier: "tier-0"
+    aine.dev/repo: "https://github.com/fintech-demo/transfer-gateway"
+    aine.dev/runbook: "https://runbooks.fintech.example/transfer-gateway"
+    aine.dev/dashboard: "https://grafana.fintech.example/d/transfer-gateway"
+    aine.dev/oncall: "#oncall-payments"
+spec:
+  replicas: 4
+  template:
+    spec:
+      containers:
+        - name: transfer-gateway
+          image: ghcr.io/fintech-demo/transfer-gateway:3.2.1
+          env:
+            - name: FRAUD_ENGINE_URL
+              value: "http://fraud-engine.risk-fraud.svc:8080"
+            - name: LEDGER_CORE_URL
+              value: "http://ledger-core.core-banking.svc:8080"
+            - name: REDIS_URL
+              value: "redis://redis-cluster.payments.svc:6379"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: card-processor
+  namespace: payments
+  labels:
+    team: team-cards
+    aine.dev/domain: payments
+  annotations:
+    aine.dev/description: "ISO-8583 card authorization and 3DS2 clearing gateway."
+    aine.dev/tier: "tier-0"
+    aine.dev/repo: "https://github.com/fintech-demo/card-processor"
+    aine.dev/runbook: "https://runbooks.fintech.example/card-processor"
+    aine.dev/dashboard: "https://grafana.fintech.example/d/card-processor"
+    aine.dev/oncall: "#oncall-cards"
+spec:
+  replicas: 3
+  template:
+    spec:
+      containers:
+        - name: card-processor
+          image: ghcr.io/fintech-demo/card-processor:2.8.0
+          env:
+            - name: FRAUD_ENGINE_URL
+              value: "http://fraud-engine.risk-fraud.svc:8080"
+            - name: LEDGER_CORE_URL
+              value: "http://ledger-core.core-banking.svc:8080"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraud-engine
+  namespace: risk-fraud
+  labels:
+    team: team-risk
+    aine.dev/domain: risk-fraud
+  annotations:
+    aine.dev/description: "Real-time ML scoring and velocity rules for every transaction."
+    aine.dev/tier: "tier-0"
+    aine.dev/repo: "https://github.com/fintech-demo/fraud-engine"
+    aine.dev/runbook: "https://runbooks.fintech.example/fraud-engine"
+    aine.dev/dashboard: "https://grafana.fintech.example/d/fraud-engine"
+    aine.dev/oncall: "#oncall-risk"
+spec:
+  replicas: 4
+  template:
+    spec:
+      containers:
+        - name: fraud-engine
+          image: ghcr.io/fintech-demo/fraud-engine:4.1.0
+          env:
+            - name: REDIS_URL
+              value: "redis://redis-cluster.payments.svc:6379"
+            - name: COMPLIANCE_SERVICE_URL
+              value: "http://compliance-aml.risk-fraud.svc:8080"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: compliance-aml
+  namespace: risk-fraud
+  labels:
+    team: team-compliance
+    aine.dev/domain: risk-fraud
+  annotations:
+    aine.dev/description: "Sanctions screening and AML suspicious activity reporting."
+    aine.dev/tier: "tier-1"
+    aine.dev/repo: "https://github.com/fintech-demo/compliance-aml"
+    aine.dev/runbook: "https://runbooks.fintech.example/compliance-aml"
+    aine.dev/dashboard: "https://grafana.fintech.example/d/compliance-aml"
+    aine.dev/oncall: "#oncall-compliance"
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: compliance-aml
+          image: ghcr.io/fintech-demo/compliance-aml:1.9.4
+          env:
+            - name: LEDGER_CORE_URL
+              value: "http://ledger-core.core-banking.svc:8080"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ledger-core
+  namespace: core-banking
+  labels:
+    team: team-core-banking
+    aine.dev/domain: core-banking
+  annotations:
+    aine.dev/description: "Double-entry immutable accounting ledger (system of record)."
+    aine.dev/tier: "tier-0"
+    aine.dev/repo: "https://github.com/fintech-demo/ledger-core"
+    aine.dev/runbook: "https://runbooks.fintech.example/ledger-core"
+    aine.dev/dashboard: "https://grafana.fintech.example/d/ledger-core"
+    aine.dev/oncall: "#oncall-core-banking"
+spec:
+  replicas: 5
+  template:
+    spec:
+      containers:
+        - name: ledger-core
+          image: ghcr.io/fintech-demo/ledger-core:5.0.2
+          env:
+            - name: SETTLEMENT_URL
+              value: "http://settlement-worker.core-banking.svc:8080"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: settlement-worker
+  namespace: core-banking
+  labels:
+    team: team-core-banking
+    aine.dev/domain: core-banking
+  annotations:
+    aine.dev/description: "End-of-day clearing batches and reconciliation with central banks."
+    aine.dev/tier: "tier-1"
+    aine.dev/repo: "https://github.com/fintech-demo/settlement-worker"
+    aine.dev/runbook: "https://runbooks.fintech.example/settlement-worker"
+    aine.dev/dashboard: "https://grafana.fintech.example/d/settlement-worker"
+    aine.dev/oncall: "#oncall-core-banking"
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: settlement-worker
+          image: ghcr.io/fintech-demo/settlement-worker:2.3.0
+          env:
+            - name: REPORTING_URL
+              value: "http://regulatory-reporting.analytics.svc:8080"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: regulatory-reporting
+  namespace: analytics
+  labels:
+    team: team-data
+    aine.dev/domain: analytics
+  annotations:
+    aine.dev/description: "Generates PSD2 / DORA regulatory reports and audit exports."
+    aine.dev/tier: "tier-2"
+    aine.dev/repo: "https://github.com/fintech-demo/regulatory-reporting"
+    aine.dev/runbook: "https://runbooks.fintech.example/regulatory-reporting"
+    aine.dev/dashboard: "https://grafana.fintech.example/d/regulatory-reporting"
+    aine.dev/oncall: "#oncall-data"
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: regulatory-reporting
+          image: ghcr.io/fintech-demo/regulatory-reporting:1.4.0
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-cluster
+  namespace: payments
+spec:
+  replicas: 3
+  template:
+    spec:
+      containers:
+        - name: redis
+          image: redis:7.2-alpine

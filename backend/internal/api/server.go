@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,7 @@ type Server struct {
 	otlpLimit  *rateLimiter
 	metrics    *Metrics
 	logger     *slog.Logger
+	playground bool
 	mux        *http.ServeMux
 }
 
@@ -58,9 +60,20 @@ func NewServer(repo store.Repository) *Server {
 	return s
 }
 
+// SetPlaygroundMode enables or disables strict read-only public playground mode.
+func (s *Server) SetPlaygroundMode(enabled bool) {
+	s.playground = enabled
+}
+
 // SeedDemoTelemetry populates the live telemetry ring buffer with realistic demo traces, logs, and errors.
 func (s *Server) SeedDemoTelemetry(workspaceID string) {
 	spans, logs := ingest.DemoTelemetrySeed(time.Now().UTC())
+	s.telemetry.RecordDemoData(workspaceID, spans, logs)
+}
+
+// RecordDemoTelemetry appends curated synthetic telemetry (e.g. demo or playground showcases)
+// while keeping readable PII-scrubbed text regardless of StoreRawLogs.
+func (s *Server) RecordDemoTelemetry(workspaceID string, spans []domain.TraceSpan, logs []domain.LogRecord) {
 	s.telemetry.RecordDemoData(workspaceID, spans, logs)
 }
 
@@ -86,6 +99,11 @@ func (s *Server) AllowOTLPRequest(r *http.Request) bool {
 // RecordTelemetrySpans appends normalized trace spans into the workspace's live telemetry ring buffer.
 func (s *Server) RecordTelemetrySpans(workspaceID string, spans []domain.TraceSpan) {
 	s.telemetry.RecordSpans(workspaceID, spans)
+}
+
+// RecordTelemetryLogs appends normalized log records into the workspace's live telemetry ring buffer.
+func (s *Server) RecordTelemetryLogs(workspaceID string, logs []domain.LogRecord) {
+	s.telemetry.RecordLogs(workspaceID, logs)
 }
 
 func (s *Server) SetScrapeManager(m *ingest.ScrapeManager) {
@@ -123,6 +141,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	if s.playground && s.rejectPlaygroundRequest(w, r) {
 		return
 	}
 
@@ -231,10 +253,41 @@ func (s *Server) registerRoutes() {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"status":        "ok",
 		"schemaVersion": domain.SchemaVersion,
+		"playground":    s.playground,
 	})
+}
+
+func (s *Server) rejectPlaygroundRequest(w http.ResponseWriter, r *http.Request) bool {
+	rawPath := r.URL.Path
+	cleanPath := path.Clean("/" + rawPath)
+
+	isBlockedReadPath := func(p string) bool {
+		return p == "/metrics" || strings.HasPrefix(p, "/metrics/") ||
+			p == "/scim" || strings.HasPrefix(p, "/scim/") ||
+			p == "/api/tokens" || strings.HasPrefix(p, "/api/tokens/") ||
+			p == "/api/audit" || strings.HasPrefix(p, "/api/audit/") ||
+			p == "/api/connect" || strings.HasPrefix(p, "/api/connect/") ||
+			p == "/api/scrape" || strings.HasPrefix(p, "/api/scrape/")
+	}
+	if isBlockedReadPath(rawPath) || isBlockedReadPath(cleanPath) {
+		writeError(w, http.StatusForbidden, "endpoint is disabled in read-only playground mode")
+		return true
+	}
+
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		isAPIPath := func(p string) bool {
+			return p == "/api" || strings.HasPrefix(p, "/api/") ||
+				p == "/v1" || strings.HasPrefix(p, "/v1/")
+		}
+		if isAPIPath(rawPath) || isAPIPath(cleanPath) {
+			writeError(w, http.StatusForbidden, "write operations are disabled in read-only playground mode")
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleResetTopology(w http.ResponseWriter, r *http.Request) {

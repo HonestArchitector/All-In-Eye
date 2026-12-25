@@ -64,6 +64,13 @@ func (s *DockerScraper) Scrape(ctx context.Context) (domain.IngestBatch, error) 
 
 	now := time.Now().UTC()
 	var batch domain.IngestBatch
+	claimedContainers := make(map[string]bool)
+
+	type pendingContainer struct {
+		name string
+		kind domain.ContainerKind
+	}
+	var pendingContainers []pendingContainer
 
 	for _, c := range containers {
 		name := cleanDockerName(c)
@@ -71,11 +78,7 @@ func (s *DockerScraper) Scrape(ctx context.Context) (domain.IngestBatch, error) 
 			continue
 		}
 		if kind, ok := detectContainerKind(name, c.Image); ok {
-			batch.Containers = append(batch.Containers, domain.Container{
-				ID:   SlugifyID("container", name),
-				Name: formatDisplayName(name, kind),
-				Kind: kind,
-			})
+			pendingContainers = append(pendingContainers, pendingContainer{name: name, kind: kind})
 		} else {
 			health := "healthy"
 			if c.State != "" && !strings.EqualFold(c.State, "running") {
@@ -95,6 +98,24 @@ func (s *DockerScraper) Scrape(ctx context.Context) (domain.IngestBatch, error) 
 				LastSeen: now,
 			})
 		}
+	}
+
+	resolvedIDs := make([]string, len(pendingContainers))
+	for i, pc := range pendingContainers {
+		if SlugifyID("container", pc.name) == SlugifyID("container", string(pc.kind)) {
+			resolvedIDs[i] = canonicalContainerID(pc.name, pc.kind, claimedContainers)
+		}
+	}
+	for i, pc := range pendingContainers {
+		id := resolvedIDs[i]
+		if id == "" {
+			id = canonicalContainerID(pc.name, pc.kind, claimedContainers)
+		}
+		batch.Containers = append(batch.Containers, domain.Container{
+			ID:   id,
+			Name: formatDisplayName(pc.name, pc.kind),
+			Kind: pc.kind,
+		})
 	}
 
 	return batch, nil

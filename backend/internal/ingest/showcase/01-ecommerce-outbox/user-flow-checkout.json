@@ -1,0 +1,37 @@
+{
+  "id": "flow-checkout",
+  "name": "Checkout & Order Fulfillment",
+  "description": "End-to-end synchronous checkout followed by Transactional Outbox and Kafka event choreography.",
+  "steps": [
+    {
+      "order": 1,
+      "nodeId": "svc:api-gateway",
+      "title": "POST /api/v1/checkout",
+      "note": "Reads cart session from Redis and forwards checkout request to Order Service."
+    },
+    {
+      "order": 2,
+      "nodeId": "svc:order-service",
+      "title": "Commit Order + Transaction Outbox",
+      "note": "Atomically saves order state and appends event to PostgreSQL Transaction Outbox."
+    },
+    {
+      "order": 3,
+      "nodeId": "svc:payment-service",
+      "title": "Consume orders.created & Charge Card",
+      "note": "Deduplicates via Transaction Inbox, charges PSP, and publishes payments.settled."
+    },
+    {
+      "order": 4,
+      "nodeId": "svc:inventory-service",
+      "title": "Reserve Stock",
+      "note": "Consumes payments.settled from Kafka and locks warehouse items."
+    },
+    {
+      "order": 5,
+      "nodeId": "svc:notification-service",
+      "title": "Send Receipt",
+      "note": "Sends order confirmation email/push to customer."
+    }
+  ]
+}

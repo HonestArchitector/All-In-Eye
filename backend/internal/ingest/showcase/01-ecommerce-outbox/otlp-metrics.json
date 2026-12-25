@@ -1,0 +1,34 @@
+{
+  "resourceMetrics": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "api-gateway" } }
+        ]
+      },
+      "scopeMetrics": [
+        {
+          "metrics": [
+            { "name": "http.server.request.duration" },
+            { "name": "http.server.active_requests" }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "order-service" } }
+        ]
+      },
+      "scopeMetrics": [
+        {
+          "metrics": [
+            { "name": "outbox.pending.messages" },
+            { "name": "db.client.connections.usage" }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -45,19 +45,19 @@ func ParseCompose(data []byte) (domain.IngestBatch, error) {
 
 	containerByName := make(map[string]domain.Container)
 	serviceByName := make(map[string]domain.Service)
+	claimedContainers := make(map[string]bool)
 
+	type pendingContainer struct {
+		name string
+		kind domain.ContainerKind
+	}
+	var pendingContainers []pendingContainer
 	var batch domain.IngestBatch
 
 	for _, name := range names {
 		def := cf.Services[name]
 		if kind, ok := detectContainerKind(name, def.Image); ok {
-			c := domain.Container{
-				ID:   SlugifyID("container", name),
-				Name: formatDisplayName(name, kind),
-				Kind: kind,
-			}
-			containerByName[name] = c
-			batch.Containers = append(batch.Containers, c)
+			pendingContainers = append(pendingContainers, pendingContainer{name: name, kind: kind})
 		} else {
 			labels := extractLabels(def.Labels)
 			owner := extractOwnerFromLabels(labels)
@@ -75,6 +75,27 @@ func ParseCompose(data []byte) (domain.IngestBatch, error) {
 			serviceByName[name] = svc
 			batch.Services = append(batch.Services, svc)
 		}
+	}
+
+	// Claim exact canonical kind matches first (e.g. "postgres" before "db").
+	resolvedContainerIDs := make(map[string]string, len(pendingContainers))
+	for _, pc := range pendingContainers {
+		if SlugifyID("container", pc.name) == SlugifyID("container", string(pc.kind)) {
+			resolvedContainerIDs[pc.name] = canonicalContainerID(pc.name, pc.kind, claimedContainers)
+		}
+	}
+	for _, pc := range pendingContainers {
+		id, ok := resolvedContainerIDs[pc.name]
+		if !ok {
+			id = canonicalContainerID(pc.name, pc.kind, claimedContainers)
+		}
+		c := domain.Container{
+			ID:   id,
+			Name: formatDisplayName(pc.name, pc.kind),
+			Kind: pc.kind,
+		}
+		containerByName[pc.name] = c
+		batch.Containers = append(batch.Containers, c)
 	}
 
 	// Build edges from depends_on and environment references.
@@ -147,31 +168,62 @@ func detectContainerKind(name, image string) (domain.ContainerKind, bool) {
 	}
 }
 
-func formatDisplayName(name string, kind domain.ContainerKind) string {
-	lower := strings.ToLower(name)
+func isCanonicalContainerAlias(name string, kind domain.ContainerKind) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
 	switch kind {
 	case domain.ContainerPostgres:
-		if lower == "postgres" || lower == "postgresql" || lower == "db" {
-			return "PostgreSQL"
-		}
+		return lower == "postgres" || lower == "postgresql" || lower == "db" || lower == "database" || lower == "pg"
 	case domain.ContainerRedis:
-		if lower == "redis" || lower == "cache" {
-			return "Redis"
-		}
+		return lower == "redis" || lower == "cache" || lower == "valkey" || lower == "keydb"
 	case domain.ContainerKafka:
-		if lower == "kafka" || lower == "redpanda" {
-			return "Kafka"
-		}
+		return lower == "kafka" || lower == "redpanda" || lower == "broker"
 	case domain.ContainerRabbitMQ:
-		if lower == "rabbitmq" || lower == "rabbit" {
-			return "RabbitMQ"
-		}
+		return lower == "rabbitmq" || lower == "rabbit" || lower == "amqp"
 	case domain.ContainerMySQL:
-		if lower == "mysql" || lower == "mariadb" {
-			return "MySQL"
-		}
+		return lower == "mysql" || lower == "mariadb"
 	case domain.ContainerMongoDB:
-		if lower == "mongo" || lower == "mongodb" {
+		return lower == "mongo" || lower == "mongodb"
+	default:
+		return false
+	}
+}
+
+func canonicalContainerID(name string, kind domain.ContainerKind, claimed map[string]bool) string {
+	canonicalID := SlugifyID("container", string(kind))
+	rawID := SlugifyID("container", name)
+
+	chosen := rawID
+	if isCanonicalContainerAlias(name, kind) && !claimed[canonicalID] {
+		chosen = canonicalID
+	} else if claimed[chosen] {
+		for i := 2; ; i++ {
+			candidate := fmt.Sprintf("%s-%d", rawID, i)
+			if !claimed[candidate] {
+				chosen = candidate
+				break
+			}
+		}
+	}
+	if claimed != nil {
+		claimed[chosen] = true
+	}
+	return chosen
+}
+
+func formatDisplayName(name string, kind domain.ContainerKind) string {
+	if isCanonicalContainerAlias(name, kind) {
+		switch kind {
+		case domain.ContainerPostgres:
+			return "PostgreSQL"
+		case domain.ContainerRedis:
+			return "Redis"
+		case domain.ContainerKafka:
+			return "Kafka"
+		case domain.ContainerRabbitMQ:
+			return "RabbitMQ"
+		case domain.ContainerMySQL:
+			return "MySQL"
+		case domain.ContainerMongoDB:
 			return "MongoDB"
 		}
 	}

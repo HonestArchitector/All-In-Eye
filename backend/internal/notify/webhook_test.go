@@ -147,3 +147,42 @@ func TestWebhookCheckRedirectBlocksHTTPSDowngrade(t *testing.T) {
 		t.Fatalf("expected https->http redirect downgrade error, got %v", err)
 	}
 }
+
+func TestTelegramMarkdownV2Escaping(t *testing.T) {
+	raw, err := BuildPayload(
+		WebhookConfig{Format: "telegram", ChatID: "-100999"},
+		Event{
+			Type:        "topology.drift",
+			WorkspaceID: "fintech-k8s`prod\\1",
+			Title:       "[prod] *drift* on orders_db!",
+			Summary:     "edge (a-b) -> c.d [v1+2]=3~4>5#6|{7}",
+			Actor:       "ci`bot\\agent",
+			Link:        "https://aine.example.com/ws/fintech-k8s?a=1&b=2.0",
+		},
+	)
+	if err != nil {
+		t.Fatalf("BuildPayload failed: %v", err)
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal payload failed: %v", err)
+	}
+	if mode, _ := payload["parse_mode"].(string); mode != "MarkdownV2" {
+		t.Fatalf("expected parse_mode MarkdownV2, got %q", mode)
+	}
+	txt, _ := payload["text"].(string)
+
+	wantParts := []string{
+		`*All In Eye — \[prod\] \*drift\* on orders\_db\!*`,
+		`edge \(a\-b\) \-\> c\.d \[v1\+2\]\=3\~4\>5\#6\|\{7\}`,
+		"Workspace: `fintech-k8s\\`prod\\\\1`",
+		" · Actor: `ci\\`bot\\\\agent`",
+		`https://aine\.example\.com/ws/fintech\-k8s?a\=1&b\=2\.0`,
+	}
+	for _, part := range wantParts {
+		if !strings.Contains(txt, part) {
+			t.Fatalf("expected telegram text to contain %q, got:\n%s", part, txt)
+		}
+	}
+}

@@ -85,6 +85,74 @@ jobs:
       - name: Build aine-pr binary
         run: go build -trimpath -o /tmp/aine-pr ./cmd/aine-pr
 
+  licenses:
+    name: Licenses (Dependency Allowlist)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Check web production dependency licenses
+        working-directory: web
+        # TODO: pin license-checker-rseidelsohn to an exact verified version when updating CI online.
+        run: npx --yes license-checker-rseidelsohn --production --excludePrivatePackages --onlyAllow "MIT;Apache-2.0;BSD-2-Clause;BSD-3-Clause;ISC;0BSD;OFL-1.1;Unlicense;CC0-1.0;MPL-2.0;Zlib"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: backend/go.sum
+
+      - name: Check backend Go module licenses
+        working-directory: backend
+        run: go run github.com/google/go-licenses/v2@v2.0.1 check ./... --ignore=github.com/HonestArchitector/All-In-Eye --allowed_licenses=MIT,Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MPL-2.0,0BSD,Unlicense,CC0-1.0,Zlib
+
+  hygiene:
+    name: Hygiene (OSS Boundaries & Secret Patterns)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check OSS build tags and secret patterns
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 1. Fail on positive //go:build or legacy // +build enterprise tags (allow //go:build !enterprise OSS stubs).
+          if grep -rInE '^\s*//go:build\b.*\benterprise\b' backend/ web/ 2>/dev/null | grep -vE '^\S+:\s*//go:build\s+!enterprise(\s|$)'; then
+            echo "ERROR: Found positive enterprise build tag inside OSS repository." >&2
+            exit 1
+          fi
+          if grep -rInE '^\s*//\s*\+build\b.*\benterprise\b' backend/ web/ 2>/dev/null | grep -vE '^\S+:\s*//\s*\+build\s+!enterprise(\s|$)'; then
+            echo "ERROR: Found legacy enterprise +build tag inside OSS repository." >&2
+            exit 1
+          fi
+          # 2. Fail on private key headers outside *_test.go files.
+          if grep -rInE --exclude='*_test.go' --exclude-dir='.git' --exclude-dir='node_modules' --exclude-dir='dist' '-----BEGIN ((RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----' .; then
+            echo "ERROR: Found private key header outside test files." >&2
+            exit 1
+          fi
+          # 3. Fail on hardcoded real-looking nat_ tokens.
+          if grep -rInE --exclude-dir='.git' --exclude-dir='node_modules' --exclude-dir='dist' 'nat_[0-9a-f]{24,}' .; then
+            echo "ERROR: Found hardcoded nat_ token." >&2
+            exit 1
+          fi
+
   docker:
     name: Docker Build Check
     needs: [web, backend]

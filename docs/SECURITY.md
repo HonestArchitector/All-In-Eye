@@ -255,6 +255,33 @@ When opened in Dropzone mode (`?dropzone=1`, `?mode=dropzone`, `Sources ▾ → 
   - **SVG / PNG (`web/src/export/svgSanitize.ts`):** `sanitizeSvgElement()` strips `<script>`, `<foreignObject>`, `<iframe>`, `<object>`, `<embed>`, `<link>`, `<meta>`, `<base>`, `<style>`, SMIL animation elements (`<animate>`, `<animateTransform>`, `<animateMotion>`, `<set>`), and `<feImage>`. It also removes `on*` event attributes, unsafe `style` values (`\`, `/*`, `@import`, `behavior:`, `-moz-binding:`, `javascript:`, `expression(`, non-fragment `url(...)`), unsafe `href` attributes under any namespace prefix, and external `http:`/`https:` references on `<use>` and `<image>` (allowing empty or internal `#fragment` refs only).
   - **Mermaid (`web/src/domain/mermaid.ts`):** `exportToMermaid()` normalizes node/subgraph IDs, strips CR/LF and ASCII control characters, neutralizes Mermaid directives (`%%` → `% %`), escapes delimiters and HTML/special characters (`#`, `;`, `"`, `'`, `<`, `>`, `[`, `]`, `(`, `)`, `|`, `` ` ``), and caps label length at `120` characters.
 
+### Read-Only Live Playground Mode (`-playground`)
+
+Enable the isolated, read-only public showcase mode via the `-playground` CLI flag, environment variable `AINE_PLAYGROUND=1` (or `true`), or `playground: true` in `aine.yaml`. On startup, AINE seeds 4 embedded showcase workspaces (`ecommerce-outbox`, `fintech-k8s`, `monolith-migration`, `ai-streaming`) and warms their in-memory telemetry ring buffers.
+
+- **Ephemeral database default:** When neither `-db`, `AINE_DB`, nor `ATLAS_DB` is set, `-playground` automatically uses SQLite `:memory:`.
+
+> [!WARNING]
+> The published `Dockerfile` sets `ENV AINE_DB="/data/aine.db"`. When running the container image in playground mode, you **must** explicitly pass `-e AINE_DB=:memory:` (otherwise the server logs a warning and opens the persistent path on disk instead of an ephemeral database).
+
+- **Server-side read-only guardrail (`rejectPlaygroundRequest`):** Evaluated on **both** the raw request path (`r.URL.Path`) and the normalized path (`path.Clean("/" + r.URL.Path)`) to prevent path-traversal bypasses:
+  - Rejects any non-`GET` / `HEAD` / `OPTIONS` method targeting `/api`, `/api/*`, `/v1`, or `/v1/*` with **`403 Forbidden`**.
+  - Blocks sensitive read endpoints with **`403 Forbidden`**: `/metrics`, `/metrics/*`, `/scim`, `/scim/*`, `/api/tokens`, `/api/tokens/*`, `/api/audit`, `/api/audit/*`, `/api/connect`, `/api/connect/*`, `/api/scrape`, and `/api/scrape/*`.
+- **Zero-outbound & reduced surface:** Forcibly disables `+ Connect` (`/api/connect/*` and background syncing), pull scrapers, notification webhooks, TTL retention jobs, startup Compose/demo seeding, the `OTLP/gRPC` listener (`:4317`), and the dedicated Prometheus `/metrics` listener.
+- **Default per-IP rate limiting:** When `security.rateLimitRps` is unset (`<= 0`), playground mode applies a default API token bucket of **`15 RPS` / `40 burst`**. When running behind a reverse proxy or ingress controller, configure `auth.trustedProxyCidrs` so `clientIP()` resolves visitors right-to-left from `X-Forwarded-For` instead of placing all visitors in one shared bucket (honored even when `auth.enabled: false`).
+- **Hardened Compose deployment:** [`deploy/playground/docker-compose.playground.yml`](../deploy/playground/docker-compose.playground.yml) runs the container with `read_only: true`, `tmpfs: [/tmp]`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 128`, CPU limit `"1.0"`, memory limit `512M`, `AINE_PLAYGROUND=1`, and `AINE_DB=:memory:`.
+
+### CI & Release Supply-Chain Controls
+
+Automated GitHub Actions workflows and Dependabot enforce baseline supply-chain hygiene on every pull request and tagged release:
+
+- **License allowlist (`.github/workflows/ci.yml` → `licenses`):** Checks both frontend production packages (`license-checker-rseidelsohn`) and backend Go modules (`go-licenses/v2`) against an explicit permissive allowlist (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `MPL-2.0`, `0BSD`, `Unlicense`, `CC0-1.0`, `Zlib`).
+- **OSS boundary & secret hygiene (`.github/workflows/ci.yml` → `hygiene`):** Fails CI if positive `//go:build` or legacy `// +build` `enterprise` tags appear in OSS source, if private key headers appear outside `*_test.go`, or if hardcoded `nat_` tokens (`nat_[0-9a-f]{24,}`) are committed.
+- **Automated dependency updates (`.github/dependabot.yml`):** Weekly update PRs configured for `docker` (`/`), `github-actions` (`/`), `gomod` (`/backend`), and `npm` (`/web`).
+- **Verified release artifacts (`.github/workflows/release.yml`):**
+  - Cross-platform static Go archives (`CGO_ENABLED=0`, `-trimpath`, `-ldflags="-s -w"`) built for `linux`, `darwin`, and `windows` across `amd64` and `arm64`, accompanied by **`SHA256SUMS.txt`**.
+  - Multi-arch container images (`linux/amd64`, `linux/arm64`) pushed to `ghcr.io/honestarchitector/aine` with **SBOM** (`sbom: true`) and **provenance attestations** (`provenance: mode=max`).
+
 ### PostgreSQL Pull Scraper TLS & SCRAM-SHA-256 Hardening
 
 `backend/internal/ingest/scrape_postgres.go` implements a pure-stdlib PostgreSQL Wire Protocol v3 client supporting `trust`, `cleartext`, `md5`, and **`SCRAM-SHA-256`** authentication (with PBKDF2 iteration bounds of `4096`–`1,000,000` and mandatory **server-signature verification** on `AuthenticationSASLFinal` before proceeding):

@@ -394,29 +394,59 @@ function detectK8sInfraKind(raw: string): ContainerKind | null {
   return null;
 }
 
-function formatComposeContainerName(name: string, kind: ContainerKind): string {
-  const lower = name.toLowerCase();
+function isCanonicalContainerAlias(name: string, kind: ContainerKind): boolean {
+  const lower = name.trim().toLowerCase();
   switch (kind) {
     case "postgres":
-      if (lower === "postgres" || lower === "postgresql" || lower === "db") return "PostgreSQL";
-      break;
+      return (
+        lower === "postgres" ||
+        lower === "postgresql" ||
+        lower === "db" ||
+        lower === "database" ||
+        lower === "pg"
+      );
     case "redis":
-      if (lower === "redis" || lower === "cache") return "Redis";
-      break;
+      return lower === "redis" || lower === "cache" || lower === "valkey" || lower === "keydb";
     case "kafka":
-      if (lower === "kafka" || lower === "redpanda") return "Kafka";
-      break;
+      return lower === "kafka" || lower === "redpanda" || lower === "broker";
     case "rabbitmq":
-      if (lower === "rabbitmq" || lower === "rabbit") return "RabbitMQ";
-      break;
+      return lower === "rabbitmq" || lower === "rabbit" || lower === "amqp";
     case "mysql":
-      if (lower === "mysql" || lower === "mariadb") return "MySQL";
-      break;
+      return lower === "mysql" || lower === "mariadb";
     case "mongodb":
-      if (lower === "mongo" || lower === "mongodb") return "MongoDB";
-      break;
+      return lower === "mongo" || lower === "mongodb";
     default:
-      break;
+      return false;
+  }
+}
+
+function canonicalContainerId(name: string, kind: ContainerKind, usedIds: Set<string>): string {
+  const canonicalId = slugifyId("container", kind);
+  if (isCanonicalContainerAlias(name, kind) && !usedIds.has(canonicalId)) {
+    usedIds.add(canonicalId);
+    return canonicalId;
+  }
+  return allocateUniqueId(slugifyId("container", name), usedIds);
+}
+
+function formatComposeContainerName(name: string, kind: ContainerKind): string {
+  if (isCanonicalContainerAlias(name, kind)) {
+    switch (kind) {
+      case "postgres":
+        return "PostgreSQL";
+      case "redis":
+        return "Redis";
+      case "kafka":
+        return "Kafka";
+      case "rabbitmq":
+        return "RabbitMQ";
+      case "mysql":
+        return "MySQL";
+      case "mongodb":
+        return "MongoDB";
+      default:
+        break;
+    }
   }
   return name;
 }
@@ -571,6 +601,8 @@ export function parseComposeClient(
   const containers: Container[] = [];
   const edges = new Map<string, Edge>();
 
+  const pendingContainers: Array<{ name: string; kind: ContainerKind }> = [];
+
   for (const [name, rawDef] of serviceEntries) {
     const def = isMap(rawDef) ? rawDef : null;
     if (def) defByName.set(name, def);
@@ -582,14 +614,7 @@ export function parseComposeClient(
     const kind = detectComposeContainerKind(name, image);
 
     if (kind) {
-      const container: Container = {
-        id: allocateUniqueId(slugifyId("container", name), usedIds),
-        name: formatComposeContainerName(name, kind),
-        kind,
-        resources: [],
-      };
-      containerByName.set(name, container);
-      containers.push(container);
+      pendingContainers.push({ name, kind });
     } else {
       const owner = firstNonEmpty(
         labels.get("aine.dev/owner"),
@@ -617,6 +642,25 @@ export function parseComposeClient(
       serviceByName.set(name, svc);
       services.push(svc);
     }
+  }
+
+  // Claim exact canonical kind matches first (e.g. "postgres" before "db").
+  const resolvedContainerIds = new Map<string, string>();
+  for (const pc of pendingContainers) {
+    if (slugifyId("container", pc.name) === slugifyId("container", pc.kind)) {
+      resolvedContainerIds.set(pc.name, canonicalContainerId(pc.name, pc.kind, usedIds));
+    }
+  }
+  for (const pc of pendingContainers) {
+    const id = resolvedContainerIds.get(pc.name) ?? canonicalContainerId(pc.name, pc.kind, usedIds);
+    const container: Container = {
+      id,
+      name: formatComposeContainerName(pc.name, pc.kind),
+      kind: pc.kind,
+      resources: [],
+    };
+    containerByName.set(pc.name, container);
+    containers.push(container);
   }
 
   for (const name of allNames) {

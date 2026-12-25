@@ -1,0 +1,93 @@
+{
+  "id": "blank-loyalty-greenfield",
+  "name": "Greenfield RFC: Loyalty & Cashback Engine",
+  "mode": "blank",
+  "status": "draft",
+  "removedEdges": [],
+  "addedContainers": [
+    {
+      "id": "gf-pg",
+      "name": "PostgreSQL (Loyalty)",
+      "kind": "postgres",
+      "x": 420,
+      "y": 80,
+      "w": 260,
+      "h": 140
+    },
+    {
+      "id": "gf-redis",
+      "name": "Redis (Tier Cache)",
+      "kind": "redis",
+      "x": 420,
+      "y": 280,
+      "w": 260,
+      "h": 130
+    }
+  ],
+  "addedNodes": [
+    {
+      "id": "gf-api",
+      "name": "loyalty-api",
+      "kind": "service",
+      "x": 100,
+      "y": 180
+    },
+    {
+      "id": "gf-tbl-points",
+      "name": "points_ledger",
+      "kind": "table",
+      "containerId": "gf-pg",
+      "x": 444,
+      "y": 136
+    },
+    {
+      "id": "gf-cache-tiers",
+      "name": "user:tier:*",
+      "kind": "cache",
+      "containerId": "gf-redis",
+      "x": 444,
+      "y": 334
+    },
+    {
+      "id": "gf-worker",
+      "name": "cashback-settlement",
+      "kind": "service",
+      "x": 760,
+      "y": 180
+    }
+  ],
+  "addedEdges": [
+    {
+      "id": "gf-e1",
+      "from": "gf-api",
+      "to": "gf-tbl-points",
+      "label": "SQL INSERT",
+      "protocol": "postgres",
+      "direction": "out"
+    },
+    {
+      "id": "gf-e2",
+      "from": "gf-api",
+      "to": "gf-cache-tiers",
+      "label": "GET/SET",
+      "protocol": "redis",
+      "direction": "both"
+    },
+    {
+      "id": "gf-e3",
+      "from": "gf-worker",
+      "to": "gf-tbl-points",
+      "label": "SQL SELECT",
+      "protocol": "postgres",
+      "direction": "in"
+    }
+  ],
+  "notes": [
+    {
+      "id": "gf-note-1",
+      "text": "Blank Board RFC: Designed from scratch in AINE Board Editor 2.0 before writing a single line of code.",
+      "x": 100,
+      "y": 60
+    }
+  ]
+}

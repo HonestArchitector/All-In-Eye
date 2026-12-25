@@ -38,6 +38,7 @@ interface InspectorPanelProps {
   bindings: ResourceBinding[];
   draftMode: boolean;
   dropzoneMode?: boolean;
+  playgroundMode?: boolean;
   canEdit?: boolean;
   onUpdateServiceOwner?: (serviceId: string, owner: string) => Promise<void> | void;
   focusTarget: FocusTarget | null;
@@ -73,6 +74,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   bindings,
   draftMode,
   dropzoneMode = false,
+  playgroundMode = false,
   canEdit = false,
   onUpdateServiceOwner,
   focusTarget,
@@ -92,6 +94,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onRestoreBoardVersion,
   onClose,
 }) => {
+  const effectiveDraftMode = draftMode && !playgroundMode;
+  const effectiveCanEdit = canEdit && !playgroundMode && !dropzoneMode;
   const [commentText, setCommentText] = useState("");
   const [editingOwner, setEditingOwner] = useState(false);
   const [ownerDraft, setOwnerDraft] = useState("");
@@ -143,7 +147,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   for (const s of topology.services) serviceById.set(s.id, s);
 
   const renderCollaborationSection = (targetId: string) => {
-    if (!draftMode) return null;
+    if (!effectiveDraftMode) return null;
     const items = (boardComments ?? []).filter((c) => c.targetId === targetId || (targetId === "board" && c.targetId === "board"));
     return (
       <div style={{ marginTop: 14 }}>
@@ -266,13 +270,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <span className="stat-lbl">Connections</span>
           </div>
         </div>
-        {heuristicsEnabled && findings.length === 0 && (
-          <p className="muted" style={{ marginTop: 12 }}>
-            No cross-service heuristic findings observed for the current topology.
-          </p>
-        )}
+        {heuristicsEnabled && findings.length === 0 && (() => {
+          const totalResources = topology.containers.reduce((acc, c) => acc + c.resources.length, 0);
+          return topology.services.length > 0 && totalResources === 0 ? (
+            <p className="muted" style={{ marginTop: 12 }}>
+              Static YAML only captures service-to-container links. Connect OTLP telemetry or use + Connect live discovery to unlock table-level Shared DB, Orphan Topic/Queue, and runtime cycle findings.
+            </p>
+          ) : (
+            <p className="muted" style={{ marginTop: 12 }}>
+              No cross-service heuristic findings observed for the current topology.
+            </p>
+          );
+        })()}
         {renderFindingsList(findings, "Architectural Findings")}
-        {draftMode && onUpdateBoardStatus && (
+        {effectiveDraftMode && onUpdateBoardStatus && (
           <div style={{ marginTop: 14 }}>
             <h4>Approval Workflow</h4>
             <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 6 }}>
@@ -288,7 +299,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
           </div>
         )}
-        {draftMode && boardVersions && boardVersions.length > 0 && (
+        {effectiveDraftMode && boardVersions && boardVersions.length > 0 && (
           <div style={{ marginTop: 14 }}>
             <h4>Version History ({boardVersions.length})</h4>
             <ul className="edge-list">
@@ -378,7 +389,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           )}
           <dt>Owner</dt>
           <dd className="owner-meta-cell">
-            {editingOwner && !dropzoneMode && canEdit && onUpdateServiceOwner ? (
+            {editingOwner && effectiveCanEdit && onUpdateServiceOwner ? (
               <form
                 className="owner-edit-form"
                 onSubmit={async (e) => {
@@ -443,7 +454,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     Manual
                   </span>
                 )}
-                {!dropzoneMode && canEdit && onUpdateServiceOwner && (
+                {effectiveCanEdit && onUpdateServiceOwner && (
                   <button
                     type="button"
                     className="owner-edit-btn"
@@ -865,7 +876,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </div>
       )}
 
-      {draftMode && (
+      {effectiveDraftMode && (
         <button
           className={`btn full-width ${removed ? "" : "btn-danger"}`}
           onClick={() => onToggleRemoveEdge(edge.id)}

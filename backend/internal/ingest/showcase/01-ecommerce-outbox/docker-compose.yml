@@ -1,0 +1,60 @@
+# All In Eye (AINE) Example 01 — Event-Driven E-Commerce (Baseline v1.0)
+# Covers: Docker Compose ingest, Kafka + PostgreSQL (Outbox/Inbox) + Redis,
+#         OTLP Traces/Logs/Metrics, Iris drill-down, User Flows, Release Diff.
+
+services:
+  api-gateway:
+    image: ghcr.io/aine-demo/api-gateway:1.0.0
+    environment:
+      ORDER_SERVICE_URL: http://order-service:8081
+      PAYMENT_SERVICE_URL: http://payment-service:8082
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      - order-service
+      - payment-service
+      - redis
+
+  order-service:
+    image: ghcr.io/aine-demo/order-service:1.0.0
+    environment:
+      POSTGRES_DSN: postgres://postgres:5432/orders
+      KAFKA_BROKERS: kafka:9092
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      - postgres
+      - kafka
+      - redis
+
+  payment-service:
+    image: ghcr.io/aine-demo/payment-service:1.0.0
+    environment:
+      POSTGRES_DSN: postgres://postgres:5432/payments
+      KAFKA_BROKERS: kafka:9092
+    depends_on:
+      - postgres
+      - kafka
+
+  inventory-service:
+    image: ghcr.io/aine-demo/inventory-service:1.0.0
+    environment:
+      POSTGRES_DSN: postgres://postgres:5432/inventory
+      KAFKA_BROKERS: kafka:9092
+    depends_on:
+      - postgres
+      - kafka
+
+  notification-service:
+    image: ghcr.io/aine-demo/notification-service:1.0.0
+    environment:
+      KAFKA_BROKERS: kafka:9092
+    depends_on:
+      - kafka
+
+  postgres:
+    image: postgres:16-alpine
+
+  kafka:
+    image: bitnami/kafka:3.7
+
+  redis:
+    image: redis:7-alpine

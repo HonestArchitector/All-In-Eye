@@ -4,6 +4,18 @@
 
 All In Eye (AINE) turns your running services, **Kafka/RabbitMQ** topics & queues, **Redis** caches, and **PostgreSQL/MySQL/MongoDB** tables into a clean, interactive system map — built with a **single Go 1.24 binary** and a **pure SVG React 19 UI** (**zero phone-home**, zero heavy graph libraries, zero vendor lock-in).
 
+Hand-drawn diagrams go stale fast, and trace waterfalls hide how services actually share tables, caches, and topics. **Try AINE in under 60 seconds** — no `git clone`, no `--build`, and no cluster required:
+
+| 1. 1-Line Docker Playground | 2. Browser Dropzone (`0` Bytes Uploaded) | 3. Connect Your Own Stack |
+| :--- | :--- | :--- |
+| Read-only, ephemeral `:memory:` DB, **zero outbound network**. Pre-loads 4 showcase architectures (**E-Commerce Outbox**, **FinTech K8s**, **Monolith Migration**, **AI / RAG**) with fresh telemetry, Release Diff, User Flows & Iris drill-down. | Open AINE with **`?dropzone=1`** and drop `docker-compose.yml` or Kubernetes YAML directly in your browser. Parsed 100% locally in an isolated Web Worker — **0 bytes uploaded** — with instant `SVG`, `PNG (2×)`, and `Mermaid` exports. | Run the self-hosted binary (`GHCR` or GitHub Releases with `SHA256SUMS.txt`), stream **`OTLP/HTTP`** & **`OTLP/gRPC`**, attach brokers via the **`+ Connect`** Smart Paste Wizard, or wire **`HonestArchitector/All-In-Eye@v1`** (`aine-pr`) into Pull Requests. |
+
+```bash
+docker run --rm -p 8080:8080 -e AINE_DB=:memory: ghcr.io/honestarchitector/aine:latest -playground
+```
+
+Open **`http://localhost:8080`** — you land directly in the **E-Commerce Outbox** showcase with switcher tabs for all 4 architectures. *(Read-only mode disables all write/admin APIs and outbound connections; see [Security Guide](./docs/SECURITY.md#read-only-live-playground-mode--playground).)*
+
 ![All In Eye (AINE) interactive architecture & observability demo](./docs/assets/demo.gif)
 
 ---
@@ -169,9 +181,28 @@ curl -sf -X PATCH "http://localhost:8080/api/services/svc:payments/owner" \
 
 ---
 
-## Quick Start (3 Minutes)
+## Quick Start
 
-### Option A: Interactive Docker Demo (Fastest)
+### Option A: 1-Line Docker Run (Playground — No Clone Required)
+
+Launch all 4 embedded showcase architectures (**E-Commerce Outbox**, **FinTech K8s**, **Monolith Migration**, and **AI / RAG**) with warm telemetry, Release Diff snapshots, User Flows, and Iris code-level drill-down in a single command:
+
+```bash
+docker run --rm -p 8080:8080 -e AINE_DB=:memory: ghcr.io/honestarchitector/aine:latest -playground
+```
+
+Open **`http://localhost:8080`**.
+
+> [!IMPORTANT]
+> The container image sets `ENV AINE_DB="/data/aine.db"` by default. Always pass `-e AINE_DB=:memory:` for an ephemeral in-memory playground (otherwise the server logs a warning and writes to the persistent path).
+
+For a hardened public-facing or shared deployment, use [`deploy/playground/docker-compose.playground.yml`](./deploy/playground/docker-compose.playground.yml), which enforces `read_only: true`, `tmpfs: [/tmp]`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 128`, CPU/memory caps (`1.0` CPU / `512M`), and `AINE_DB=:memory:`:
+
+```bash
+docker compose -f deploy/playground/docker-compose.playground.yml up -d
+```
+
+### Option B: Interactive Docker Demo (With Live OTLP Generator)
 
 ```bash
 docker compose -f docker-compose.demo.yml up --build
@@ -179,7 +210,7 @@ docker compose -f docker-compose.demo.yml up --build
 
 Open **`http://localhost:8080`** in your browser. The demo stack starts AINE alongside a live OTLP trace generator (`-generate-demo-otlp`) so you can immediately explore the Live map, Observability Hub, Service Drill-Down, User Flows, and Planning Boards.
 
-### Option B: Explore 4 Realistic Showcase Workspaces
+### Option C: Explore 4 Realistic Showcase Workspaces (From Source)
 
 Load four complete, multi-service reference architectures (**E-Commerce Outbox**, **FinTech K8s + Cloud**, **Monolith-to-Microservices Migration**, and **AI Data Streaming / RAG**) into separate workspaces:
 
@@ -196,17 +227,24 @@ cd backend && go run ./cmd/aine -addr :8080
 
 See [`examples/README.md`](./examples/README.md) for the full walkthrough of each workspace.
 
-### Option C: Connect Your Own Services
+### Option D: Connect Your Own Services
 
 Ready to point your own apps, Docker Compose stack, Kubernetes cluster, or brokers at AINE? Follow the step-by-step **[Connecting Services & Infrastructure Guide](./docs/CONNECTING_SERVICES.md)**.
 
-### Option D: Local Browser Dropzone (0 Bytes Uploaded)
+### Option E: Local Browser Dropzone (0 Bytes Uploaded)
 
 Want to visualize a `docker-compose.yml` or Kubernetes YAML manifest without ingesting anything into the server? Open AINE with **`?dropzone=1`** (or **`?mode=dropzone`**), select **`Sources ▾ → Local Browser Dropzone (0 bytes)`**, or click **`Local Dropzone (Private)`** on the empty onboarding screen.
 
 - **100% client-side:** Drop or paste `.yml` / `.yaml` manifests (up to `2 MiB`) to parse them locally inside an isolated Web Worker — **0 bytes sent to any server** and zero backend API calls while in Dropzone mode.
 - **Instant map & exports:** Explore the interactive architecture map, inspect local heuristic **Findings**, and export sanitized **`SVG`**, **`PNG (2×)`**, or **`Mermaid`** diagrams.
 - **Admin kill switch:** Append `?dropzone=0` (or `?dropzone=false`, or set `window.__AINE_DROPZONE_DISABLED__ = true`) to disable Dropzone access. See **[Security, Privacy & HA Guide](./docs/SECURITY.md#client-side-browser-dropzone)** for full parser and export safeguards.
+
+### Pre-Built Binaries & Container Releases
+
+Every tagged release publishes verified artifacts with zero compilation needed:
+
+- **Cross-platform static archives (GitHub Releases):** `linux`, `darwin`, and `windows` × `amd64` and `arm64` (`.tar.gz` on Linux/macOS, `.zip` on Windows), each bundling `aine`, `aine-pr`, and `aine-mcp` alongside **`SHA256SUMS.txt`**.
+- **Multi-arch container images (`ghcr.io/honestarchitector/aine:latest`):** `linux/amd64` and `linux/arm64` images built with **SBOM** (`sbom: true`) and **provenance attestations** (`provenance: mode=max`).
 
 <details>
 <summary>Local Development & Building the Single Embedded Binary</summary>

@@ -181,12 +181,57 @@ func BuildPayload(wh WebhookConfig, ev Event) ([]byte, error) {
 	case "telegram":
 		return json.Marshal(map[string]any{
 			"chat_id":    wh.ChatID,
-			"text":       text,
-			"parse_mode": "Markdown",
+			"text":       formatTelegramMarkdownV2(ev),
+			"parse_mode": "MarkdownV2",
 		})
 	default:
 		return json.Marshal(ev)
 	}
+}
+
+func escapeTelegramMarkdownV2(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		switch ch {
+		case '\\', '_', '*', '[', ']', '(', ')', '~', '`', '>', '#', '+', '-', '=', '|', '{', '}', '.', '!':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+func escapeTelegramCodeSpan(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '\\' || ch == '`' {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+func formatTelegramMarkdownV2(ev Event) string {
+	var b strings.Builder
+	b.WriteString("*All In Eye — " + escapeTelegramMarkdownV2(ev.Title) + "*\n")
+	if ev.Summary != "" {
+		b.WriteString(escapeTelegramMarkdownV2(ev.Summary) + "\n")
+	}
+	if ev.WorkspaceID != "" {
+		b.WriteString("Workspace: `" + escapeTelegramCodeSpan(ev.WorkspaceID) + "`")
+	}
+	if ev.Actor != "" {
+		b.WriteString(" · Actor: `" + escapeTelegramCodeSpan(ev.Actor) + "`")
+	}
+	if ev.Link != "" {
+		b.WriteString("\n" + escapeTelegramMarkdownV2(ev.Link))
+	}
+	return b.String()
 }
 
 func formatMarkdownSummary(ev Event) string {

@@ -80,6 +80,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authEnabled": s.auth.Enabled(),
+		"playground":  s.playground,
 		"subject":     p.Subject,
 		"email":       p.Email,
 		"role":        p.Role,

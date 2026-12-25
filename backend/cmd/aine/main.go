@@ -35,15 +35,42 @@ func main() {
 	configPath := flag.String("config", firstEnv("", "AINE_CONFIG", "ATLAS_CONFIG"), "Optional aine.yaml config file for infrastructure pull scrapers & security")
 	demoEnv := firstEnv("", "AINE_DEMO", "ATLAS_DEMO")
 	seedDemo := flag.Bool("demo", demoEnv == "1" || demoEnv == "true", "Seed demo topology on startup if database is empty")
+	playgroundEnv := strings.TrimSpace(firstEnv("", "AINE_PLAYGROUND"))
+	playgroundFlag := flag.Bool("playground", playgroundEnv == "1" || strings.EqualFold(playgroundEnv, "true"), "Run in strict read-only public playground mode with 4 embedded showcase workspaces and zero outbound connections")
 	genOTLPTarget := flag.String("generate-demo-otlp", firstEnv("", "AINE_GENERATE_DEMO_OTLP", "ATLAS_GENERATE_DEMO_OTLP"), "Run as a demo OTLP/HTTP trace generator targeting the given /v1/traces URL")
 	genInterval := flag.Duration("generate-interval", 5*time.Second, "Interval between demo OTLP batches when -generate-demo-otlp is set")
 	flag.Parse()
+
+	dbExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "db" {
+			dbExplicit = true
+		}
+	})
+	dbEnvSet := strings.TrimSpace(firstEnv("", "AINE_DB", "ATLAS_DB")) != ""
 
 	logger := initLogger()
 
 	if *genOTLPTarget != "" {
 		runDemoOTLPGenerator(logger, *genOTLPTarget, *genInterval)
 		return
+	}
+
+	var cfg config.AtlasConfig
+	if *configPath != "" {
+		loaded, err := config.LoadFile(*configPath)
+		if err != nil {
+			logger.Error("failed to load config", "path", *configPath, "error", err)
+			os.Exit(1)
+		}
+		cfg = loaded
+	}
+
+	playgroundMode := *playgroundFlag || cfg.Playground
+	if playgroundMode && !dbExplicit && !dbEnvSet {
+		*dbPath = ":memory:"
+	} else if playgroundMode && strings.TrimSpace(*dbPath) != ":memory:" {
+		logger.Warn("playground mode running with explicit persistent database instead of ephemeral :memory:", "db", redactDSN(*dbPath))
 	}
 
 	repo, err := store.Open(*dbPath)
@@ -55,72 +82,70 @@ func main() {
 
 	ctx := context.Background()
 
-	if *composePath != "" {
-		raw, err := os.ReadFile(*composePath)
-		if err != nil {
-			logger.Error("failed to read compose file", "path", *composePath, "error", err)
-			os.Exit(1)
-		}
-		batch, err := ingest.ParseCompose(raw)
-		if err != nil {
-			logger.Error("failed to parse compose file", "path", *composePath, "error", err)
-			os.Exit(1)
-		}
-		if err := repo.ApplyBatch(ctx, batch); err != nil {
-			logger.Error("failed to apply compose batch", "error", err)
-			os.Exit(1)
-		}
-		logger.Info("ingested docker-compose", "path", *composePath)
-	} else if *seedDemo {
-		demoWS := domain.Workspace{
-			ID:          "demo",
-			Name:        "Interactive Demo",
-			Description: "Isolated sample architecture and live telemetry workspace",
-		}
-		if err := repo.CreateWorkspace(ctx, demoWS); err != nil && !errors.Is(err, store.ErrConflict) {
-			logger.Error("failed to create demo workspace", "error", err)
-			os.Exit(1)
-		}
-		demoCtx := store.WithWorkspace(ctx, demoWS.ID)
-		topo, err := repo.GetTopology(demoCtx)
-		if err == nil && len(topo.Services) == 0 && len(topo.Containers) == 0 {
-			batch, snapshots := ingest.DemoSeed()
-			if err := repo.ApplyBatch(demoCtx, batch); err != nil {
-				logger.Error("failed to seed demo topology", "error", err)
+	if !playgroundMode {
+		if *composePath != "" {
+			raw, err := os.ReadFile(*composePath)
+			if err != nil {
+				logger.Error("failed to read compose file", "path", *composePath, "error", err)
 				os.Exit(1)
 			}
-			for _, snap := range snapshots {
-				if err := repo.SaveSnapshot(demoCtx, snap); err != nil {
-					logger.Error("failed to seed demo snapshot", "error", err)
+			batch, err := ingest.ParseCompose(raw)
+			if err != nil {
+				logger.Error("failed to parse compose file", "path", *composePath, "error", err)
+				os.Exit(1)
+			}
+			if err := repo.ApplyBatch(ctx, batch); err != nil {
+				logger.Error("failed to apply compose batch", "error", err)
+				os.Exit(1)
+			}
+			logger.Info("ingested docker-compose", "path", *composePath)
+		} else if *seedDemo {
+			demoWS := domain.Workspace{
+				ID:          "demo",
+				Name:        "Interactive Demo",
+				Description: "Isolated sample architecture and live telemetry workspace",
+			}
+			if err := repo.CreateWorkspace(ctx, demoWS); err != nil && !errors.Is(err, store.ErrConflict) {
+				logger.Error("failed to create demo workspace", "error", err)
+				os.Exit(1)
+			}
+			demoCtx := store.WithWorkspace(ctx, demoWS.ID)
+			topo, err := repo.GetTopology(demoCtx)
+			if err == nil && len(topo.Services) == 0 && len(topo.Containers) == 0 {
+				batch, snapshots := ingest.DemoSeed()
+				if err := repo.ApplyBatch(demoCtx, batch); err != nil {
+					logger.Error("failed to seed demo topology", "error", err)
 					os.Exit(1)
 				}
+				for _, snap := range snapshots {
+					if err := repo.SaveSnapshot(demoCtx, snap); err != nil {
+						logger.Error("failed to seed demo snapshot", "error", err)
+						os.Exit(1)
+					}
+				}
+				_ = repo.SaveUserFlow(demoCtx, domain.UserFlow{
+					ID:          "flow-order-checkout",
+					Name:        "Order Checkout Flow",
+					Description: "End-to-end Transactional Outbox -> Kafka -> Inbox fulfillment path.",
+					Steps: []domain.UserFlowStep{
+						{Order: 1, NodeID: "svc:service-a", EdgeID: "edge:svc:service-a:res:container:postgres:transaction-outbox", Title: "Create Order & Write Outbox", Note: "Service A persists order + outbox event in PostgreSQL."},
+						{Order: 2, NodeID: "res:container:postgres:transaction-outbox", EdgeID: "edge:svc:service-a:res:container:kafka:order-1", Title: "Relay Outbox to Kafka", Note: "OutboxRelay publishes event to Order 1 topic."},
+						{Order: 3, NodeID: "res:container:kafka:order-1", EdgeID: "edge:res:container:kafka:order-1:svc:service-b", Title: "Consume in Fulfillment", Note: "Service B consumes Order 1 from Kafka."},
+						{Order: 4, NodeID: "svc:service-b", EdgeID: "edge:svc:service-b:res:container:postgres:transaction-inbox", Title: "Idempotent Inbox Write", Note: "Service B records message in Transaction Inbox."},
+					},
+					UpdatedAt: time.Now().UTC(),
+				})
+				logger.Info("seeded demo topology", "workspace", demoWS.ID, "services", len(batch.Services))
 			}
-			_ = repo.SaveUserFlow(demoCtx, domain.UserFlow{
-				ID:          "flow-order-checkout",
-				Name:        "Order Checkout Flow",
-				Description: "End-to-end Transactional Outbox -> Kafka -> Inbox fulfillment path.",
-				Steps: []domain.UserFlowStep{
-					{Order: 1, NodeID: "svc:service-a", EdgeID: "edge:svc:service-a:res:container:postgres:transaction-outbox", Title: "Create Order & Write Outbox", Note: "Service A persists order + outbox event in PostgreSQL."},
-					{Order: 2, NodeID: "res:container:postgres:transaction-outbox", EdgeID: "edge:svc:service-a:res:container:kafka:order-1", Title: "Relay Outbox to Kafka", Note: "OutboxRelay publishes event to Order 1 topic."},
-					{Order: 3, NodeID: "res:container:kafka:order-1", EdgeID: "edge:res:container:kafka:order-1:svc:service-b", Title: "Consume in Fulfillment", Note: "Service B consumes Order 1 from Kafka."},
-					{Order: 4, NodeID: "svc:service-b", EdgeID: "edge:svc:service-b:res:container:postgres:transaction-inbox", Title: "Idempotent Inbox Write", Note: "Service B records message in Transaction Inbox."},
-				},
-				UpdatedAt: time.Now().UTC(),
-			})
-			logger.Info("seeded demo topology", "workspace", demoWS.ID, "services", len(batch.Services))
 		}
 	}
 
 	apiSrv := api.NewServer(repo)
+	if playgroundMode {
+		apiSrv.SetPlaygroundMode(true)
+	}
 
-	var cfg config.AtlasConfig
 	if *configPath != "" {
-		loaded, err := config.LoadFile(*configPath)
-		if err != nil {
-			logger.Error("failed to load config", "path", *configPath, "error", err)
-			os.Exit(1)
-		}
-		cfg = loaded
 		if cfg.Auth.Enabled {
 			if cfg.Auth.TrustedProxyHeaders && len(cfg.Auth.TrustedProxyCIDRs) == 0 {
 				logger.Error("auth.trustedProxyHeaders requires non-empty auth.trustedProxyCidrs; refusing to start")
@@ -153,20 +178,46 @@ func main() {
 		StoreRawLogs:     storeRawLogs,
 	})
 
-	if *seedDemo && *composePath == "" {
+	if playgroundMode {
+		if err := ingest.SeedPlayground(
+			ctx,
+			repo,
+			func(wsID string, spans []domain.TraceSpan) {
+				apiSrv.RecordDemoTelemetry(wsID, spans, nil)
+			},
+			func(wsID string, logs []domain.LogRecord) {
+				apiSrv.RecordDemoTelemetry(wsID, nil, logs)
+			},
+		); err != nil {
+			logger.Error("failed to seed playground showcase workspaces", "error", err)
+			os.Exit(1)
+		}
+		logger.Info("playground mode enabled",
+			"read_only", true,
+			"zero_outbound", true,
+			"workspaces", len(ingest.PlaygroundWorkspaces),
+			"db", redactDSN(*dbPath),
+		)
+	} else if *seedDemo && *composePath == "" {
 		apiSrv.SeedDemoTelemetry("demo")
 	}
 
+	rateLimitRPS := cfg.Security.RateLimitRPS
+	rateLimitBurst := cfg.Security.RateLimitBurst
+	if playgroundMode && rateLimitRPS <= 0 {
+		rateLimitRPS = 15
+		rateLimitBurst = 40
+	}
 	apiSrv.SetSecurityOptions(api.SecurityOptions{
 		CORSAllowedOrigins:  cfg.Security.CORSAllowedOrigins,
 		EmbedAllowedOrigins: cfg.Security.EmbedAllowedOrigins,
-		RateLimitRPS:        cfg.Security.RateLimitRPS,
-		RateLimitBurst:      cfg.Security.RateLimitBurst,
+		RateLimitRPS:        rateLimitRPS,
+		RateLimitBurst:      rateLimitBurst,
 		OTLPRateLimitRPS:    cfg.Security.OTLPRateLimitRPS,
 		OTLPRateLimitBurst:  cfg.Security.OTLPRateLimitBurst,
 		Logger:              logger,
 	})
-	if len(cfg.Notifications.Webhooks) > 0 {
+	if !playgroundMode && len(cfg.Notifications.Webhooks) > 0 {
 		apiSrv.SetNotifier(notify.NewDispatcherWithOptions(cfg.Notifications.Webhooks, notify.Options{
 			AllowPrivateNetworks: cfg.Notifications.AllowPrivateWebhooks,
 		}))
@@ -181,6 +232,9 @@ func main() {
 	}
 	if raw := strings.TrimSpace(firstEnv("", "AINE_CONNECT_ENABLED")); raw != "" {
 		connectEnabled = raw == "1" || strings.EqualFold(raw, "true")
+	}
+	if playgroundMode {
+		connectEnabled = false
 	}
 	connectAllowPrivate := cfg.Connect.AllowPrivateNetworks
 	if raw := strings.TrimSpace(firstEnv("", "AINE_CONNECT_ALLOW_PRIVATE")); raw != "" {
@@ -204,7 +258,13 @@ func main() {
 		allowPlaintextSecrets = raw == "1" || strings.EqualFold(raw, "true")
 	}
 	var secretBox *netguard.SecretBox
-	if connectKey != "" {
+	if playgroundMode {
+		secretBox, err = netguard.NewSecretBox("", true)
+		if err != nil {
+			logger.Error("failed to initialize fallback secret box", "error", err)
+			os.Exit(1)
+		}
+	} else if connectKey != "" {
 		secretBox, err = netguard.NewSecretBox(connectKey, false)
 		if err != nil {
 			logger.Error("failed to initialize connect encryption key", "error", err)
@@ -260,16 +320,19 @@ func main() {
 	defer cancelBg()
 
 	// Pull scrapers & Retention/TTL cleanup run under HA leader election (pg_try_advisory_lock on Postgres).
-	scrapers := buildScrapers(cfg)
+	var scrapers []ingest.Scraper
 	var scrapeMgr *ingest.ScrapeManager
-	if len(scrapers) > 0 {
-		scrapeMgr = ingest.NewScrapeManager(repo, scrapers...)
-		apiSrv.SetScrapeManager(scrapeMgr)
-		logger.Info("configured pull scrapers", "count", len(scrapers), "interval", cfg.Scrape.ParseInterval().String())
+	if !playgroundMode {
+		scrapers = buildScrapers(cfg)
+		if len(scrapers) > 0 {
+			scrapeMgr = ingest.NewScrapeManager(repo, scrapers...)
+			apiSrv.SetScrapeManager(scrapeMgr)
+			logger.Info("configured pull scrapers", "count", len(scrapers), "interval", cfg.Scrape.ParseInterval().String())
+		}
 	}
 
 	retPolicy := cfg.Retention.ParseRetentionPolicy()
-	hasRetention := retPolicy.NodeTTL > 0 || retPolicy.SnapshotTTL > 0 || retPolicy.AuditTTL > 0
+	hasRetention := !playgroundMode && (retPolicy.NodeTTL > 0 || retPolicy.SnapshotTTL > 0 || retPolicy.AuditTTL > 0)
 
 	if scrapeMgr != nil || connectEnabled || hasRetention {
 		var syncConnectFn func(context.Context)
@@ -283,6 +346,9 @@ func main() {
 	effectiveGRPCAddr := strings.TrimSpace(*grpcAddr)
 	if effectiveGRPCAddr == "" {
 		effectiveGRPCAddr = strings.TrimSpace(cfg.OTLP.GRPCAddr)
+	}
+	if playgroundMode {
+		effectiveGRPCAddr = ""
 	}
 	var grpcSrv *http.Server
 	if effectiveGRPCAddr != "" {
@@ -310,6 +376,9 @@ func main() {
 	effectiveMetricsAddr := strings.TrimSpace(*metricsAddr)
 	if effectiveMetricsAddr == "" {
 		effectiveMetricsAddr = strings.TrimSpace(cfg.Security.MetricsAddr)
+	}
+	if playgroundMode {
+		effectiveMetricsAddr = ""
 	}
 	var metricsSrv *http.Server
 	if effectiveMetricsAddr != "" {

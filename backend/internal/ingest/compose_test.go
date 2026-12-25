@@ -132,3 +132,67 @@ services:
 		t.Fatalf("unexpected delta owner: %q", byName["delta"].Owner)
 	}
 }
+
+func TestParseCompose_CanonicalContainerAliases(t *testing.T) {
+	t.Run("normalizes generic aliases and preserves named containers", func(t *testing.T) {
+		yamlData := []byte(`
+services:
+  db:
+    image: postgres:16
+  cache:
+    image: redis:7
+  orders-db:
+    image: postgres:16
+  api:
+    image: acme/api:1
+    depends_on:
+      - db
+      - cache
+      - orders-db
+`)
+		batch, err := ParseCompose(yamlData)
+		if err != nil {
+			t.Fatalf("ParseCompose failed: %v", err)
+		}
+		byID := make(map[string]domain.Container, len(batch.Containers))
+		for _, c := range batch.Containers {
+			byID[c.ID] = c
+		}
+		pg, ok := byID["container:postgres"]
+		if !ok || pg.Name != "PostgreSQL" || pg.Kind != domain.ContainerPostgres {
+			t.Fatalf("expected db to normalize to container:postgres (PostgreSQL), got %+v", batch.Containers)
+		}
+		redis, ok := byID["container:redis"]
+		if !ok || redis.Name != "Redis" || redis.Kind != domain.ContainerRedis {
+			t.Fatalf("expected cache to normalize to container:redis (Redis), got %+v", batch.Containers)
+		}
+		ordersDB, ok := byID["container:orders-db"]
+		if !ok || ordersDB.Name != "orders-db" || ordersDB.Kind != domain.ContainerPostgres {
+			t.Fatalf("expected orders-db to keep container:orders-db, got %+v", batch.Containers)
+		}
+	})
+
+	t.Run("two generic aliases do not collide", func(t *testing.T) {
+		yamlData := []byte(`
+services:
+  db:
+    image: postgres:16
+  postgres:
+    image: postgres:16
+`)
+		batch, err := ParseCompose(yamlData)
+		if err != nil {
+			t.Fatalf("ParseCompose failed: %v", err)
+		}
+		if len(batch.Containers) != 2 {
+			t.Fatalf("expected 2 containers, got %+v", batch.Containers)
+		}
+		ids := make(map[string]bool, 2)
+		for _, c := range batch.Containers {
+			ids[c.ID] = true
+		}
+		if !ids["container:postgres"] || !ids["container:db"] {
+			t.Fatalf("expected container:postgres and container:db without collision, got %+v", batch.Containers)
+		}
+	})
+}

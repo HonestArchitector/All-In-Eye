@@ -31,6 +31,7 @@ interface TopBarProps {
   onSelectWorkspace: (workspaceId: string) => void;
   onCreateWorkspace: (name: string) => void;
   authMe: AuthMe | null;
+  playgroundMode?: boolean;
   boards: DraftOverlay[];
   activeBoardId: string | null; // null = Live System (Read-Only)
   boardDirty?: boolean;
@@ -96,6 +97,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectWorkspace,
   onCreateWorkspace,
   authMe,
+  playgroundMode = false,
   boards,
   activeBoardId,
   boardDirty = false,
@@ -161,8 +163,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   const catalogInputRef = useRef<HTMLInputElement | null>(null);
   const barRef = useRef<HTMLElement | null>(null);
 
-  const canEdit = !authMe || authMe.role === "editor" || authMe.role === "admin";
-  const isAdmin = !authMe || authMe.role === "admin";
+  const canEdit = !playgroundMode && (!authMe || authMe.role === "editor" || authMe.role === "admin");
+  const isAdmin = !playgroundMode && (!authMe || authMe.role === "admin");
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
   const activeBoard = boards.find((b) => b.id === activeBoardId) ?? null;
   const isMapLensActive = !heuristicsEnabled && !activeFlowId && !activeDiffLabel;
@@ -394,16 +396,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                         <BoardIcon size={13} color="var(--accent)" />
                         <span>{board.name}</span>
                       </span>
-                      <button
-                        className="space-tab-close"
-                        title="Delete board"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteBoard(board.id);
-                        }}
-                      >
-                        ×
-                      </button>
+                      {canEdit && (
+                        <button
+                          className="space-tab-close"
+                          title="Delete board"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteBoard(board.id);
+                          }}
+                        >
+                          ×
+                        </button>
+                      )}
                     </div>
                   ))}
                 </>
@@ -632,92 +636,96 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
             {openMenu === "sources" && (
               <div className="dropdown-menu" style={{ minWidth: 276 }}>
-                {isAdmin && onOpenConnect && (
+                {!playgroundMode && (
                   <>
+                    {isAdmin && onOpenConnect && (
+                      <>
+                        <button
+                          className="dropdown-item"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setOpenMenu(null);
+                            onOpenConnect();
+                          }}
+                        >
+                          <span style={{ fontWeight: 600 }}>+ Connect Infrastructure</span>
+                          <span className="dropdown-hint">Live</span>
+                        </button>
+                        <div className="dropdown-sep" />
+                      </>
+                    )}
                     <button
                       className="dropdown-item"
-                      disabled={isBusy}
+                      disabled={isBusy || !isAdmin}
                       onClick={() => {
                         setOpenMenu(null);
-                        onOpenConnect();
+                        onSeedDemo();
                       }}
                     >
-                      <span style={{ fontWeight: 600 }}>+ Connect Infrastructure</span>
-                      <span className="dropdown-hint">Live</span>
+                      <span>Load Demo Architecture</span>
+                      <span className="dropdown-hint">Replaces</span>
                     </button>
-                    <div className="dropdown-sep" />
+                    <button
+                      className="dropdown-item"
+                      disabled={isBusy || !isAdmin || isEmpty}
+                      style={{ color: "var(--danger)" }}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onResetWorkspace();
+                      }}
+                    >
+                      <span>Reset Workspace</span>
+                      <span className="dropdown-hint">Clear</span>
+                    </button>
+                    <button
+                      className="dropdown-item"
+                      disabled={isBusy || !canEdit}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        fileInputRef.current?.click();
+                      }}
+                    >
+                      <span>Import docker-compose.yml</span>
+                      <span className="dropdown-hint">YAML</span>
+                    </button>
+                    <button
+                      className="dropdown-item"
+                      disabled={isBusy || !canEdit}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        k8sInputRef.current?.click();
+                      }}
+                    >
+                      <span>Import Kubernetes YAML</span>
+                      <span className="dropdown-hint">K8s</span>
+                    </button>
+                    {onUploadCodeowners && (
+                      <button
+                        className="dropdown-item"
+                        disabled={isBusy || !canEdit}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          codeownersInputRef.current?.click();
+                        }}
+                      >
+                        <span>Import CODEOWNERS</span>
+                        <span className="dropdown-hint">OWNERS</span>
+                      </button>
+                    )}
+                    {onUploadCatalog && (
+                      <button
+                        className="dropdown-item"
+                        disabled={isBusy || !canEdit}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          catalogInputRef.current?.click();
+                        }}
+                      >
+                        <span>Import Backstage catalog-info.yaml</span>
+                        <span className="dropdown-hint">Catalog</span>
+                      </button>
+                    )}
                   </>
-                )}
-                <button
-                  className="dropdown-item"
-                  disabled={isBusy || !isAdmin}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onSeedDemo();
-                  }}
-                >
-                  <span>Load Demo Architecture</span>
-                  <span className="dropdown-hint">Replaces</span>
-                </button>
-                <button
-                  className="dropdown-item"
-                  disabled={isBusy || !isAdmin || isEmpty}
-                  style={{ color: "var(--danger)" }}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    onResetWorkspace();
-                  }}
-                >
-                  <span>Reset Workspace</span>
-                  <span className="dropdown-hint">Clear</span>
-                </button>
-                <button
-                  className="dropdown-item"
-                  disabled={isBusy || !canEdit}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    fileInputRef.current?.click();
-                  }}
-                >
-                  <span>Import docker-compose.yml</span>
-                  <span className="dropdown-hint">YAML</span>
-                </button>
-                <button
-                  className="dropdown-item"
-                  disabled={isBusy || !canEdit}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    k8sInputRef.current?.click();
-                  }}
-                >
-                  <span>Import Kubernetes YAML</span>
-                  <span className="dropdown-hint">K8s</span>
-                </button>
-                {onUploadCodeowners && (
-                  <button
-                    className="dropdown-item"
-                    disabled={isBusy || !canEdit}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      codeownersInputRef.current?.click();
-                    }}
-                  >
-                    <span>Import CODEOWNERS</span>
-                    <span className="dropdown-hint">OWNERS</span>
-                  </button>
-                )}
-                {onUploadCatalog && (
-                  <button
-                    className="dropdown-item"
-                    disabled={isBusy || !canEdit}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      catalogInputRef.current?.click();
-                    }}
-                  >
-                    <span>Import Backstage catalog-info.yaml</span>
-                    <span className="dropdown-hint">Catalog</span>
-                  </button>
                 )}
                 {onOpenDropzone && (
                   <button
@@ -727,24 +735,28 @@ export const TopBar: React.FC<TopBarProps> = ({
                       onOpenDropzone();
                     }}
                   >
-                    <span>Local Browser Dropzone (0 bytes)</span>
+                    <span>Drop Your YAML (Browser)</span>
                     <span className="dropdown-hint">Local</span>
                   </button>
                 )}
-                <div className="dropdown-sep" />
-                <button
-                  className="dropdown-item"
-                  onClick={() => {
-                    onToggleLiveRefresh();
-                    setOpenMenu(null);
-                  }}
-                >
-                  <span>Live Auto-Refresh (5s)</span>
-                  <span className={`dropdown-pill ${liveRefresh ? "dropdown-pill-on" : ""}`}>
-                    {liveRefresh ? "ON" : "OFF"}
-                  </span>
-                </button>
-                {scrapeStatuses.length > 0 && (
+                {!playgroundMode && (
+                  <>
+                    <div className="dropdown-sep" />
+                    <button
+                      className="dropdown-item"
+                      onClick={() => {
+                        onToggleLiveRefresh();
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span>Live Auto-Refresh (5s)</span>
+                      <span className={`dropdown-pill ${liveRefresh ? "dropdown-pill-on" : ""}`}>
+                        {liveRefresh ? "ON" : "OFF"}
+                      </span>
+                    </button>
+                  </>
+                )}
+                {!playgroundMode && scrapeStatuses.length > 0 && (
                   <>
                     <div className="dropdown-sep" />
                     <div className="dropdown-label">Pull Scrapers ({scrapeStatuses.length})</div>
@@ -779,8 +791,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                     );
                   }}
                 >
-                  <span>License: AGPL-3.0</span>
-                  <span className="dropdown-hint">Notice</span>
+                  <span>About & License</span>
+                  <span className="dropdown-hint">AGPL-3.0</span>
                 </button>
               </div>
             )}
@@ -929,30 +941,33 @@ export const TopBar: React.FC<TopBarProps> = ({
               </button>
               {openMenu === "diff" && (
                 <div className="dropdown-menu" style={{ minWidth: 250 }}>
-                  <div className="dropdown-label">Save Current Topology</div>
-                  <form
-                    style={{ display: "flex", gap: 6, padding: "4px 8px 8px" }}
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const label = snapshotLabel.trim() || `v1.${releaseSnapshots.length}.0`;
-                      onCreateReleaseSnapshot(label);
-                      setSnapshotLabel("");
-                    }}
-                  >
-                    <input
-                      type="text"
-                      className="input input-sm"
-                      placeholder={`e.g. v1.${releaseSnapshots.length}.0`}
-                      value={snapshotLabel}
-                      onChange={(e) => setSnapshotLabel(e.target.value)}
-                      style={{ flex: 1, minWidth: 0 }}
-                    />
-                    <button type="submit" className="btn btn-sm btn-accent" disabled={isBusy}>
-                      Save
-                    </button>
-                  </form>
-
-                  <div className="dropdown-sep" />
+                  {canEdit && (
+                    <>
+                      <div className="dropdown-label">Save Current Topology</div>
+                      <form
+                        style={{ display: "flex", gap: 6, padding: "4px 8px 8px" }}
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const label = snapshotLabel.trim() || `v1.${releaseSnapshots.length}.0`;
+                          onCreateReleaseSnapshot(label);
+                          setSnapshotLabel("");
+                        }}
+                      >
+                        <input
+                          type="text"
+                          className="input input-sm"
+                          placeholder={`e.g. v1.${releaseSnapshots.length}.0`}
+                          value={snapshotLabel}
+                          onChange={(e) => setSnapshotLabel(e.target.value)}
+                          style={{ flex: 1, minWidth: 0 }}
+                        />
+                        <button type="submit" className="btn btn-sm btn-accent" disabled={isBusy}>
+                          Save
+                        </button>
+                      </form>
+                      <div className="dropdown-sep" />
+                    </>
+                  )}
                   <div className="dropdown-label">Compare Release → Live ({releaseSnapshots.length})</div>
                   {releaseSnapshots.length === 0 ? (
                     <div className="dropdown-item" style={{ cursor: "default", opacity: 0.7 }}>
@@ -973,16 +988,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                             {snap.servicesCount}s · {snap.edgesCount}e
                           </span>
                         </button>
-                        <button
-                          className="dropdown-delete-btn"
-                          title={`Delete snapshot ${snap.label}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteReleaseSnapshot(snap.id);
-                          }}
-                        >
-                          ×
-                        </button>
+                        {canEdit && (
+                          <button
+                            className="dropdown-delete-btn"
+                            title={`Delete snapshot ${snap.label}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteReleaseSnapshot(snap.id);
+                            }}
+                          >
+                            ×
+                          </button>
+                        )}
                       </div>
                     ))
                   )}

@@ -203,6 +203,7 @@ export type AuthRole = "viewer" | "editor" | "admin";
 
 export interface AuthMe {
   authEnabled: boolean;
+  playground?: boolean;
   subject: string;
   email?: string;
   role: AuthRole;

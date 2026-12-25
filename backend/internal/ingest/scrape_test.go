@@ -84,6 +84,52 @@ func TestDockerScraper(t *testing.T) {
 	}
 }
 
+func TestDockerScraper_CanonicalContainerAliases(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/containers/json" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`[
+			{"Id":"1","Names":["/db"],"Image":"postgres:16","State":"running","Labels":{"com.docker.compose.service":"db"}},
+			{"Id":"2","Names":["/cache"],"Image":"redis:7","State":"running","Labels":{"com.docker.compose.service":"cache"}},
+			{"Id":"3","Names":["/orders-db"],"Image":"postgres:16","State":"running","Labels":{"com.docker.compose.service":"orders-db"}},
+			{"Id":"4","Names":["/pg-main"],"Image":"postgres:16","State":"running","Labels":{"com.docker.compose.service":"postgres"}}
+		]`))
+	}))
+	defer srv.Close()
+
+	scraper := &DockerScraper{
+		TargetName: "Local Docker",
+		Host:       srv.URL,
+		Client:     srv.Client(),
+	}
+
+	batch, err := scraper.Scrape(context.Background())
+	if err != nil {
+		t.Fatalf("Docker scrape failed: %v", err)
+	}
+	byID := make(map[string]domain.Container, len(batch.Containers))
+	for _, c := range batch.Containers {
+		byID[c.ID] = c
+	}
+	if len(byID) != 4 {
+		t.Fatalf("expected 4 unique containers, got %+v", batch.Containers)
+	}
+	if byID["container:postgres"].Name != "PostgreSQL" {
+		t.Fatalf("expected container:postgres named PostgreSQL, got %+v", byID["container:postgres"])
+	}
+	if byID["container:db"].Name != "PostgreSQL" {
+		t.Fatalf("expected secondary db alias to stay container:db, got %+v", byID["container:db"])
+	}
+	if byID["container:redis"].Name != "Redis" {
+		t.Fatalf("expected cache alias normalized to container:redis (Redis), got %+v", byID["container:redis"])
+	}
+	if byID["container:orders-db"].Name != "orders-db" {
+		t.Fatalf("expected orders-db to preserve its ID and name, got %+v", byID["container:orders-db"])
+	}
+}
+
 func TestKafkaScraper_WireProtocolV1(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

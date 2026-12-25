@@ -56,9 +56,11 @@ func AnalyzeHeuristics(topo Topology) []HeuristicFinding {
 		serviceMap[s.ID] = s
 	}
 
+	containerMap := make(map[string]Container, len(topo.Containers))
 	resourceMap := make(map[string]Resource)
 	containerByResource := make(map[string]Container)
 	for _, c := range topo.Containers {
+		containerMap[c.ID] = c
 		for _, r := range c.Resources {
 			resourceMap[r.ID] = r
 			containerByResource[r.ID] = c
@@ -69,7 +71,7 @@ func AnalyzeHeuristics(topo Topology) []HeuristicFinding {
 	findings = append(findings, detectSharedDBTables(topo, serviceMap, resourceMap, containerByResource)...)
 	findings = append(findings, detectOrphanResources(topo, serviceMap, resourceMap, containerByResource)...)
 	findings = append(findings, detectDistributedCycles(topo, serviceMap, resourceMap)...)
-	findings = append(findings, detectCrossServiceBlastRadius(topo, serviceMap, resourceMap, containerByResource)...)
+	findings = append(findings, detectCrossServiceBlastRadius(topo, serviceMap, resourceMap, containerMap, containerByResource)...)
 
 	sort.Slice(findings, func(i, j int) bool {
 		if findings[i].Kind != findings[j].Kind {
@@ -519,15 +521,27 @@ func buildCycleFinding(
 	}
 }
 
+func isInfraContainerKind(kind ContainerKind) bool {
+	switch kind {
+	case ContainerPostgres, ContainerMySQL, ContainerMongoDB, ContainerRedis, ContainerKafka, ContainerRabbitMQ:
+		return true
+	default:
+		return false
+	}
+}
+
 func detectCrossServiceBlastRadius(
 	topo Topology,
 	serviceMap map[string]Service,
 	resourceMap map[string]Resource,
+	containerMap map[string]Container,
 	containerByResource map[string]Container,
 ) []HeuristicFinding {
-	// Map each resource -> connected services & edges.
+	// Map each resource and infra container -> connected services & edges.
 	resServices := make(map[string]map[string]bool)
 	resEdges := make(map[string][]string)
+	contServices := make(map[string]map[string]bool)
+	contEdges := make(map[string]map[string]bool)
 	for _, e := range topo.Edges {
 		if _, isRes := resourceMap[e.To]; isRes {
 			if _, isSvc := serviceMap[e.From]; isSvc {
@@ -545,6 +559,26 @@ func detectCrossServiceBlastRadius(
 				}
 				resServices[e.From][e.To] = true
 				resEdges[e.From] = append(resEdges[e.From], e.ID)
+			}
+		}
+
+		if cont, isCont := containerMap[e.To]; isCont && isInfraContainerKind(cont.Kind) {
+			if _, isSvc := serviceMap[e.From]; isSvc {
+				if contServices[e.To] == nil {
+					contServices[e.To] = make(map[string]bool)
+					contEdges[e.To] = make(map[string]bool)
+				}
+				contServices[e.To][e.From] = true
+				contEdges[e.To][e.ID] = true
+			}
+		} else if cont, isCont := containerMap[e.From]; isCont && isInfraContainerKind(cont.Kind) {
+			if _, isSvc := serviceMap[e.To]; isSvc {
+				if contServices[e.From] == nil {
+					contServices[e.From] = make(map[string]bool)
+					contEdges[e.From] = make(map[string]bool)
+				}
+				contServices[e.From][e.To] = true
+				contEdges[e.From][e.ID] = true
 			}
 		}
 	}
@@ -584,6 +618,46 @@ func detectCrossServiceBlastRadius(
 			},
 			NodeIDs: nodeIDs,
 			EdgeIDs: resEdges[resID],
+		})
+	}
+
+	contIDs := make([]string, 0, len(contServices))
+	for contID := range contServices {
+		contIDs = append(contIDs, contID)
+	}
+	sort.Strings(contIDs)
+
+	for _, contID := range contIDs {
+		svcs := contServices[contID]
+		if len(svcs) < 2 {
+			continue
+		}
+		cont := containerMap[contID]
+		names := sortedServiceNames(svcs, serviceMap)
+		nodeIDs := []string{contID}
+		for id := range svcs {
+			nodeIDs = append(nodeIDs, id)
+		}
+		sort.Strings(nodeIDs)
+
+		conf := 0.78
+		if len(svcs) >= 3 {
+			conf = 0.90
+		}
+
+		out = append(out, HeuristicFinding{
+			ID:              "finding:high_blast_radius:" + contID,
+			Kind:            HeuristicHighBlastRadius,
+			Title:           fmt.Sprintf("Shared Infrastructure: %s", cont.Name),
+			Fact:            fmt.Sprintf("%d services (%s) connect directly to shared %s container %q.", len(names), strings.Join(names, ", "), cont.Kind, cont.Name),
+			Confidence:      conf,
+			ConfidenceLevel: confidenceBucket(conf),
+			Evidence: []string{
+				fmt.Sprintf("Connected services (%d): %s", len(names), strings.Join(names, ", ")),
+				fmt.Sprintf("Container: %s (%s)", cont.Name, cont.Kind),
+			},
+			NodeIDs: nodeIDs,
+			EdgeIDs: mapKeysSorted(contEdges[contID]),
 		})
 	}
 	return out

@@ -15,6 +15,7 @@ import (
 
 // AtlasConfig defines optional pull-scraping sources, security, retention, OTLP, telemetry, notifications, and Enterprise auth loaded from atlas.yaml.
 type AtlasConfig struct {
+	Playground    bool                `yaml:"playground"`
 	Auth          auth.Config         `yaml:"auth"`
 	Enterprise    EnterpriseConfig    `yaml:"enterprise"`
 	Security      SecurityConfig      `yaml:"security"`

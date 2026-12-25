@@ -12,6 +12,7 @@ import type {
 
 interface UseBoardStateOptions {
   dropzoneMode: boolean;
+  readOnly?: boolean;
   showToast: (msg: string) => void;
   onClearDiff: () => void;
   onClearFocus: () => void;
@@ -22,6 +23,7 @@ const MAX_HISTORY_ENTRIES = 50;
 
 export function useBoardState({
   dropzoneMode,
+  readOnly = false,
   showToast,
   onClearDiff,
   onClearFocus,
@@ -80,6 +82,7 @@ export function useBoardState({
 
   const updateActiveBoard = useCallback(
     (updater: (board: DraftOverlay) => DraftOverlay, recordHistory = true) => {
+      if (readOnly) return;
       const targetId = activeBoardIdRef.current;
       if (!targetId) return;
       const current = boardsRef.current.find((b) => b.id === targetId);
@@ -101,10 +104,11 @@ export function useBoardState({
       boardsRef.current = nextBoards;
       setBoards(nextBoards);
     },
-    []
+    [readOnly]
   );
 
   const handleCommitMove = useCallback(() => {
+    if (readOnly) return;
     const start = dragStartBoardRef.current;
     if (!start) return;
     dragStartBoardRef.current = null;
@@ -112,9 +116,10 @@ export function useBoardState({
       p.length >= MAX_HISTORY_ENTRIES ? [...p.slice(1), start] : [...p, start]
     );
     setBoardFuture([]);
-  }, []);
+  }, [readOnly]);
 
   const handleUndoBoard = useCallback(() => {
+    if (readOnly) return;
     const targetId = activeBoardIdRef.current;
     if (!targetId || boardPast.length === 0) return;
     const current = boardsRef.current.find((b) => b.id === targetId);
@@ -126,9 +131,10 @@ export function useBoardState({
     const nextBoards = boardsRef.current.map((b) => (b.id === targetId ? previous : b));
     boardsRef.current = nextBoards;
     setBoards(nextBoards);
-  }, [boardPast]);
+  }, [boardPast, readOnly]);
 
   const handleRedoBoard = useCallback(() => {
+    if (readOnly) return;
     const targetId = activeBoardIdRef.current;
     if (!targetId || boardFuture.length === 0) return;
     const current = boardsRef.current.find((b) => b.id === targetId);
@@ -142,9 +148,10 @@ export function useBoardState({
     const nextBoards = boardsRef.current.map((b) => (b.id === targetId ? next : b));
     boardsRef.current = nextBoards;
     setBoards(nextBoards);
-  }, [boardFuture]);
+  }, [boardFuture, readOnly]);
 
   const handleCreateBlankBoard = useCallback(async () => {
+    if (readOnly) return;
     const nextIndex = boardsRef.current.length + 1;
     const newBoard: DraftOverlay = {
       id: `board-${Date.now()}`,
@@ -171,9 +178,10 @@ export function useBoardState({
     } catch (err) {
       showToast(`Created locally (save failed: ${(err as Error).message})`);
     }
-  }, [onClearDiff, onClearFocus, onClearSelection, showToast]);
+  }, [onClearDiff, onClearFocus, onClearSelection, readOnly, showToast]);
 
   const handleDuplicateLive = useCallback(async () => {
+    if (readOnly) return;
     const nextIndex = boardsRef.current.length + 1;
     const newBoard: DraftOverlay = {
       id: `board-${Date.now()}`,
@@ -195,10 +203,11 @@ export function useBoardState({
     } catch (err) {
       showToast(`Created locally (save failed: ${(err as Error).message})`);
     }
-  }, [showToast]);
+  }, [readOnly, showToast]);
 
   const handleDeleteBoard = useCallback(
     async (boardId: string) => {
+      if (readOnly) return;
       const nextBoards = boardsRef.current.filter((b) => b.id !== boardId);
       boardsRef.current = nextBoards;
       setBoards(nextBoards);
@@ -212,7 +221,7 @@ export function useBoardState({
         // ignore if board was never persisted
       }
     },
-    [showToast]
+    [readOnly, showToast]
   );
 
   const handleMoveNode = useCallback(
@@ -269,6 +278,7 @@ export function useBoardState({
   );
 
   const handleSaveBoard = useCallback(async () => {
+    if (readOnly) return;
     const targetId = activeBoardIdRef.current;
     if (!targetId) return;
     const targetBoard = boardsRef.current.find((b) => b.id === targetId);
@@ -294,7 +304,7 @@ export function useBoardState({
     } finally {
       setSavingBoard(false);
     }
-  }, [showToast]);
+  }, [readOnly, showToast]);
 
   const handleAddDraftNodeAt = useCallback(
     (name: string, kind: DraftNode["kind"], x: number, y: number, containerId?: string) => {
@@ -368,6 +378,7 @@ export function useBoardState({
   }, [showToast, updateActiveBoard]);
 
   const handleShareBoard = useCallback(async () => {
+    if (readOnly) return;
     const targetId = activeBoardIdRef.current;
     if (!targetId) return;
     const targetBoard = boardsRef.current.find((b) => b.id === targetId);
@@ -403,9 +414,10 @@ export function useBoardState({
     } finally {
       setSavingBoard(false);
     }
-  }, [showToast]);
+  }, [readOnly, showToast]);
 
   const handleRevokeShareBoard = useCallback(async () => {
+    if (readOnly) return;
     const targetId = activeBoardIdRef.current;
     if (!targetId) return;
     setSavingBoard(true);
@@ -420,10 +432,11 @@ export function useBoardState({
     } finally {
       setSavingBoard(false);
     }
-  }, [showToast]);
+  }, [readOnly, showToast]);
 
   const handleUpdateBoardStatus = useCallback(
     async (status: BoardStatus) => {
+      if (readOnly) return;
       const targetId = activeBoardIdRef.current;
       if (!targetId) return;
       try {
@@ -438,11 +451,12 @@ export function useBoardState({
         showToast(`Status update failed: ${(err as Error).message}`);
       }
     },
-    [boardVersions, showToast]
+    [boardVersions, readOnly, showToast]
   );
 
   const handleAddBoardComment = useCallback(
     async (targetId: string, text: string) => {
+      if (readOnly) return;
       const boardId = activeBoardIdRef.current;
       if (!boardId) return;
       try {
@@ -455,11 +469,12 @@ export function useBoardState({
         showToast(`Comment failed: ${(err as Error).message}`);
       }
     },
-    [showToast]
+    [readOnly, showToast]
   );
 
   const handleResolveBoardComment = useCallback(
     async (commentId: string, resolved: boolean) => {
+      if (readOnly) return;
       const boardId = activeBoardIdRef.current;
       if (!boardId) return;
       try {
@@ -471,11 +486,12 @@ export function useBoardState({
         showToast(`Update comment failed: ${(err as Error).message}`);
       }
     },
-    [showToast]
+    [readOnly, showToast]
   );
 
   const handleRestoreBoardVersion = useCallback(
     async (versionId: string) => {
+      if (readOnly) return;
       const boardId = activeBoardIdRef.current;
       if (!boardId) return;
       try {
@@ -497,7 +513,7 @@ export function useBoardState({
         showToast(`Restore failed: ${(err as Error).message}`);
       }
     },
-    [boardVersions, showToast]
+    [boardVersions, readOnly, showToast]
   );
 
   return {

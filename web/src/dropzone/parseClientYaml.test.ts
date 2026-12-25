@@ -488,4 +488,60 @@ metadata:
     const annSvc = k8sRes.topology.services.find((s) => s.name === "ann-svc");
     assert.equal(annSvc?.catalog?.repoUrl, "https://github.com/acme/ann-svc");
   });
+
+  it("normalizes canonical Compose container aliases, avoids collisions, and merges with K8s", () => {
+    const aliasCompose = `
+services:
+  db:
+    image: postgres:16
+  cache:
+    image: redis:7
+  orders-db:
+    image: postgres:16
+  api:
+    image: acme/api:1
+    depends_on:
+      - db
+      - cache
+      - orders-db
+`;
+    const aliasRes = parseClientYamlFiles([{ name: "docker-compose.yml", content: aliasCompose }]);
+    const byId = new Map(aliasRes.topology.containers.map((c) => [c.id, c]));
+    assert.equal(byId.get("container:postgres")?.name, "PostgreSQL");
+    assert.equal(byId.get("container:redis")?.name, "Redis");
+    assert.equal(byId.get("container:orders-db")?.name, "orders-db");
+    assert.ok(
+      aliasRes.topology.edges.some((e) => e.from === "svc:api" && e.to === "container:postgres")
+    );
+
+    const collidingCompose = `
+services:
+  db:
+    image: postgres:16
+  postgres:
+    image: postgres:16
+`;
+    const collideRes = parseClientYamlFiles([
+      { name: "docker-compose.yml", content: collidingCompose },
+    ]);
+    assert.equal(collideRes.topology.containers.length, 2);
+    assert.deepEqual(
+      collideRes.topology.containers.map((c) => c.id).sort(),
+      ["container:db", "container:postgres"]
+    );
+
+    const mergedRes = parseClientYamlFiles([
+      { name: "docker-compose.yml", content: aliasCompose },
+      { name: "k8s.yaml", content: SAMPLE_K8S_YAML },
+    ]);
+    assert.equal(mergedRes.format, "mixed");
+    assert.equal(
+      mergedRes.topology.containers.filter((c) => c.id === "container:postgres").length,
+      1
+    );
+    assert.equal(
+      mergedRes.topology.containers.filter((c) => c.id === "container:redis").length,
+      1
+    );
+  });
 });

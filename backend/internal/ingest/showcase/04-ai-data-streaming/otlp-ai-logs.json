@@ -1,0 +1,33 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "rag-orchestrator" } }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "logRecords": [
+            {
+              "timeUnixNano": "1734702001361000000",
+              "severityText": "WARN",
+              "severityNumber": 13,
+              "body": { "stringValue": "LLM generation took 1245ms (above 1000ms SLO target), retrieved 8 chunks from pgvector" },
+              "traceId": "a4000000000000000000000000000001",
+              "spanId": "sp-ai-004"
+            },
+            {
+              "timeUnixNano": "1734702050318000000",
+              "severityText": "ERROR",
+              "severityNumber": 17,
+              "body": { "stringValue": "LLMQuotaExceeded: 429 Too Many Requests from upstream provider; falling back to cached semantic answer in Redis" },
+              "traceId": "a4000000000000000000000000000002",
+              "spanId": "sp-ai-err-001"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

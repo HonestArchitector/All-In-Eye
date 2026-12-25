@@ -1,0 +1,37 @@
+{
+  "id": "flow-rag-pipeline",
+  "name": "RAG Indexing & Question Answering",
+  "description": "Async document ingestion via RabbitMQ + pgvector followed by real-time RAG answer generation.",
+  "steps": [
+    {
+      "order": 1,
+      "nodeId": "svc:stream-ingestor",
+      "title": "Ingest & Chunk Documents (Rust)",
+      "note": "Stores raw documents in MongoDB and publishes chunks to RabbitMQ docs.chunk.queue."
+    },
+    {
+      "order": 2,
+      "nodeId": "svc:embedding-worker",
+      "title": "Compute Vector Embeddings (Python)",
+      "note": "Consumes chunks from RabbitMQ and upserts vectors into PostgreSQL pgvector."
+    },
+    {
+      "order": 3,
+      "nodeId": "svc:chat-gateway",
+      "title": "Receive User Prompt (Go)",
+      "note": "Checks Redis semantic cache and forwards prompt to RAG Orchestrator."
+    },
+    {
+      "order": 4,
+      "nodeId": "svc:rag-orchestrator",
+      "title": "Retrieve Context & Generate Answer",
+      "note": "Runs top-K pgvector similarity search and calls upstream LLM."
+    },
+    {
+      "order": 5,
+      "nodeId": "svc:eval-service",
+      "title": "Score Faithfulness (TypeScript)",
+      "note": "Records groundedness and latency metrics into MongoDB eval_scores."
+    }
+  ]
+}

@@ -7,6 +7,7 @@ import { DropzoneView } from "./components/DropzoneView";
 import { ExplorerSidebar } from "./components/ExplorerSidebar";
 import { FlowPlayerBar } from "./components/FlowPlayerBar";
 import { InspectorPanel, type Selection } from "./components/InspectorPanel";
+import { PlaygroundBar } from "./components/PlaygroundBar";
 import { ServiceDrilldown } from "./components/ServiceDrilldown";
 import { TelemetryDrawer } from "./components/TelemetryDrawer";
 import { TopBar } from "./components/TopBar";
@@ -23,6 +24,10 @@ import { exportFlowToMarkdown, getFlowHighlightSets } from "./domain/flows";
 import { filterTopologyByFocus, type FocusTarget } from "./domain/focus";
 import { getFindingHighlightSets } from "./domain/heuristics";
 import { exportToMermaid } from "./domain/mermaid";
+import {
+  PLAYGROUND_DEFAULT_WORKSPACE,
+  shouldRedirectToPlaygroundDefault,
+} from "./domain/playground";
 import type {
   AuthMe,
   DraftOverlay,
@@ -161,9 +166,11 @@ export const App: React.FC = () => {
   const clearFocus = useCallback(() => setFocusTarget(null), []);
   const clearSelection = useCallback(() => setSelection(null), []);
 
+  const playgroundMode = Boolean(authMe?.playground);
   const telemetry = useTelemetryState();
   const board = useBoardState({
     dropzoneMode,
+    readOnly: playgroundMode,
     showToast,
     onClearDiff: clearDiff,
     onClearFocus: clearFocus,
@@ -210,22 +217,41 @@ export const App: React.FC = () => {
     setSharedView(null);
 
     try {
-      const [topo, drafts, heuristics, codeBindings, scrapers, relSnaps, wsList, me, flowList, teleSummary] =
+      const me = await atlasApi.getAuthMe().catch(() => null as AuthMe | null);
+      if (gen !== loadGenRef.current) return;
+      const isPlayground = Boolean(me?.playground);
+      const [topo, drafts, heuristics, codeBindings, scrapers, relSnaps, wsList, flowList, teleSummary] =
         await Promise.all([
           atlasApi.getTopology(),
           atlasApi.listDrafts(),
           atlasApi.getHeuristics().catch(() => [] as HeuristicFinding[]),
           atlasApi.getBindings().catch(() => [] as ResourceBinding[]),
-          atlasApi.getScrapeStatus().catch(() => [] as ScrapeTargetStatus[]),
+          isPlayground
+            ? Promise.resolve([] as ScrapeTargetStatus[])
+            : atlasApi.getScrapeStatus().catch(() => [] as ScrapeTargetStatus[]),
           atlasApi.listTopologySnapshots().catch(() => [] as TopologySnapshotMeta[]),
           atlasApi.listWorkspaces().catch(() => [] as Workspace[]),
-          atlasApi.getAuthMe().catch(() => null as AuthMe | null),
           atlasApi.listFlows().catch(() => [] as UserFlow[]),
           atlasApi.getTelemetrySummary().catch(() => null as TelemetrySummary | null),
         ]);
       if (gen !== loadGenRef.current) return;
       if (!initialDemoRedirectRef.current) {
         initialDemoRedirectRef.current = true;
+        const wsIds = wsList.map((w) => w.id);
+        if (
+          shouldRedirectToPlaygroundDefault(
+            Boolean(me?.playground),
+            link.workspace,
+            activeWorkspaceIdRef.current,
+            wsIds
+          )
+        ) {
+          setApiWorkspace(PLAYGROUND_DEFAULT_WORKSPACE);
+          activeWorkspaceIdRef.current = PLAYGROUND_DEFAULT_WORKSPACE;
+          setActiveWorkspaceId(PLAYGROUND_DEFAULT_WORKSPACE);
+          void loadAll();
+          return;
+        }
         if (
           !link.workspace &&
           activeWorkspaceIdRef.current === "default" &&
@@ -311,12 +337,18 @@ export const App: React.FC = () => {
   }, [dropzoneMode, liveRefresh, telemetry.setTelemetrySummary]);
 
   const isReadOnly =
-    board.activeBoard === null || activeDiff !== null || sharedView !== null || embedMode;
+    board.activeBoard === null ||
+    activeDiff !== null ||
+    sharedView !== null ||
+    embedMode ||
+    playgroundMode;
   const currentDraft = sharedView ? sharedView.draft : (board.activeBoard ?? EMPTY_BOARD);
-  const showDraftOverlay = !isReadOnly || sharedView !== null;
+  const showDraftOverlay =
+    (board.activeBoard !== null && activeDiff === null && !embedMode) || sharedView !== null;
 
-  const canEdit = !authMe || authMe.role === "editor" || authMe.role === "admin";
-  const isAdmin = !authMe || authMe.role === "admin";
+  const canEdit = !playgroundMode && (!authMe || authMe.role === "editor" || authMe.role === "admin");
+  const isAdmin = !playgroundMode && (!authMe || authMe.role === "admin");
+  const showPlaygroundBar = playgroundMode && !drilldownService && !embedMode && !dropzoneMode;
 
   useKeyboardShortcuts({
     disabled: dropzoneMode || connectModalOpen,
@@ -1241,12 +1273,13 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className="app-shell"
+      className={`app-shell ${showPlaygroundBar ? "app-shell-playground" : ""}`}
       style={
         {
           "--telemetry-offset": telemetryOffsetPx,
           "--telemetry-dock-offset": telemetryDockOffsetPx,
           "--panel-bottom-reserve": panelBottomReservePx,
+          "--playground-offset": showPlaygroundBar ? "36px" : "0px",
           "--toast-right": inspectorOpen && !embedMode && !drilldownService ? "344px" : "20px",
         } as React.CSSProperties
       }
@@ -1265,6 +1298,7 @@ export const App: React.FC = () => {
           }}
           onCreateWorkspace={(name) => void handleCreateWorkspace(name)}
           authMe={authMe}
+          playgroundMode={playgroundMode}
           boards={board.boards}
           activeBoardId={board.activeBoardId}
           boardDirty={board.boardDirty}
@@ -1347,6 +1381,26 @@ export const App: React.FC = () => {
           }}
           onCopyEmbedSnippet={() => void handleCopyEmbedSnippet()}
           isBusy={isBusy}
+        />
+      )}
+
+      {showPlaygroundBar && (
+        <PlaygroundBar
+          activeWorkspaceId={activeWorkspaceId}
+          onSelectWorkspace={(id) => {
+            if (id === activeWorkspaceId) return;
+            if (!board.confirmLeaveDirtyBoard()) return;
+            void handleSelectWorkspace(id);
+          }}
+          onOpenDropzone={
+            dropzoneDisabled
+              ? undefined
+              : () => {
+                  if (!board.confirmLeaveDirtyBoard()) return;
+                  enterDropzoneMode();
+                }
+          }
+          onNotify={showToast}
         />
       )}
 
@@ -1705,7 +1759,7 @@ export const App: React.FC = () => {
                 const DOCK_BOTTOM_GAP = 14;
                 const PANEL_GAP = 16;
                 return {
-                  top: embedMode ? 24 : 68,
+                  top: embedMode ? 24 : showPlaygroundBar ? 20 : 68,
                   right: inspectorOpen && !embedMode ? 12 + 312 + PANEL_GAP : 24,
                   bottom: telemetryOpenVisible
                     ? compactTelemetryHeight + DOCK_BOTTOM_GAP + DOCK_H + 44
@@ -1751,6 +1805,7 @@ export const App: React.FC = () => {
               onSelectFinding={setActiveFindingId}
               bindings={bindings}
               draftMode={!isReadOnly}
+              playgroundMode={playgroundMode}
               canEdit={sharedView === null && activeDiff === null && canEdit}
               onUpdateServiceOwner={handleUpdateServiceOwner}
               focusTarget={focusTarget}
@@ -1803,6 +1858,7 @@ export const App: React.FC = () => {
 
       {!drilldownService && !embedMode && !isEmpty && (
         <TelemetryDrawer
+          workspaceId={activeWorkspaceId}
           open={telemetry.telemetryOpen}
           onToggleOpen={() => telemetry.setTelemetryOpen((v) => !v)}
           height={telemetry.telemetryHeight}
@@ -1830,14 +1886,16 @@ export const App: React.FC = () => {
         />
       )}
 
-      {!drilldownService && !embedMode && !sharedView && (
+      {!drilldownService && !embedMode && !sharedView && !playgroundMode && (
         <ConnectModal
           open={connectModalOpen}
           onClose={() => setConnectModalOpen(false)}
           onTopologyUpdated={(nextTopo, msg) => {
             setTopology(nextTopo);
             showToast(msg);
-            void atlasApi.getScrapeStatus().then(setScrapeStatuses).catch(() => {});
+            if (!playgroundMode) {
+              void atlasApi.getScrapeStatus().then(setScrapeStatuses).catch(() => {});
+            }
           }}
           onNotify={showToast}
         />

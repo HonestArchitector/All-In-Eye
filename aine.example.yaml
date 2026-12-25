@@ -6,6 +6,11 @@
 #   - Default (Docker MVP): -db ./data/aine.db (SQLite)
 #   - PostgreSQL HA: -db postgres://aine:${PG_PASSWORD}@postgres:5432/aine?sslmode=verify-full
 
+# Read-only public playground mode (4 embedded showcase workspaces, zero outbound connections,
+# ephemeral :memory: SQLite unless -db / AINE_DB is explicitly provided).
+# Env override: AINE_PLAYGROUND=1
+# playground: false
+
 auth:
   # Keep false for single-team local Docker mode (open access).
   # Set true for shared or production environments.

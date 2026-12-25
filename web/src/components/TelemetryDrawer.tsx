@@ -16,6 +16,7 @@ import { safeExternalUrl } from "../domain/url";
 export type TelemetryTab = "traces" | "logs" | "errors" | "dashboards" | "operations";
 
 interface TelemetryDrawerProps {
+  workspaceId?: string;
   open: boolean;
   onToggleOpen: () => void;
   height: number;
@@ -77,6 +78,7 @@ const MiniSparkline: React.FC<{
 };
 
 export const TelemetryDrawer: React.FC<TelemetryDrawerProps> = ({
+  workspaceId,
   open,
   onToggleOpen,
   height,
@@ -145,10 +147,26 @@ export const TelemetryDrawer: React.FC<TelemetryDrawerProps> = ({
   const [metrics, setMetrics] = useState<ServiceMetrics | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const fetchGenRef = useRef(0);
+  const prevWorkspaceRef = useRef(workspaceId);
   const activeServiceId = scopeToSelected && selectedService ? selectedService.id : "";
+
+  useEffect(() => {
+    if (prevWorkspaceRef.current === workspaceId) return;
+    prevWorkspaceRef.current = workspaceId;
+    fetchGenRef.current += 1;
+    setTraces([]);
+    setSelectedTrace(null);
+    setLogs([]);
+    setLogTraceFilter("");
+    setErrors([]);
+    setMetrics(null);
+    setLoading(false);
+  }, [workspaceId]);
 
   const refreshActiveTab = useCallback(async () => {
     if (!open) return;
+    const gen = ++fetchGenRef.current;
     setLoading(true);
     try {
       if (activeTab === "traces") {
@@ -158,6 +176,7 @@ export const TelemetryDrawer: React.FC<TelemetryDrawerProps> = ({
           q: traceSearch.trim() || undefined,
           limit: 40,
         });
+        if (gen !== fetchGenRef.current) return;
         setTraces(items);
       } else if (activeTab === "logs") {
         const items = await atlasApi.getTelemetryLogs({
@@ -167,28 +186,35 @@ export const TelemetryDrawer: React.FC<TelemetryDrawerProps> = ({
           q: logSearch.trim() || undefined,
           limit: 80,
         });
+        if (gen !== fetchGenRef.current) return;
         setLogs(items);
       } else if (activeTab === "errors") {
         const items = await atlasApi.getTelemetryErrors(activeServiceId || undefined);
+        if (gen !== fetchGenRef.current) return;
         setErrors(items);
       } else if (activeTab === "dashboards" || activeTab === "operations") {
         const m = await atlasApi.getTelemetryMetrics(activeServiceId || undefined);
+        if (gen !== fetchGenRef.current) return;
         setMetrics(m);
       }
     } catch {
       // keep existing data on transient errors
     } finally {
-      setLoading(false);
+      if (gen === fetchGenRef.current) {
+        setLoading(false);
+      }
     }
-  }, [open, activeTab, activeServiceId, traceFilter, traceSearch, logSeverity, logSearch, logTraceFilter]);
+  }, [workspaceId, open, activeTab, activeServiceId, traceFilter, traceSearch, logSeverity, logSearch, logTraceFilter]);
 
   useEffect(() => {
     void refreshActiveTab();
   }, [refreshActiveTab]);
 
   const handleOpenTrace = async (traceId: string) => {
+    const gen = fetchGenRef.current;
     try {
       const detail = await atlasApi.getTelemetryTraceDetail(traceId);
+      if (gen !== fetchGenRef.current) return;
       setSelectedTrace(detail);
       onSelectTab("traces");
     } catch {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/store"
 )
 
 // handleEmbedSVG renders a lightweight, self-contained live SVG snapshot of the topology
@@ -36,7 +37,8 @@ func (s *Server) handleEmbedSVG(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "access denied for workspace")
 			return
 		}
-		t, err := s.repo.GetTopology(r.Context())
+		ctx := store.WithWorkspace(r.Context(), wsID)
+		t, err := s.repo.GetTopology(ctx)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return

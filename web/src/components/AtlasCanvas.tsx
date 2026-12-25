@@ -2087,69 +2087,93 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
 
           {/* 7. Board Sticky Notes */}
           {renderDraftLayer &&
-            draft.notes.map((note) => (
-              <g
-                key={note.id}
-                style={{ cursor: readOnly ? "default" : "grab" }}
-                filter="url(#card-shadow)"
-                onPointerDown={readOnly ? undefined : (e) => startDrag(e, "draftNote", note.id, note.x, note.y)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (!readOnly) setSelectedDraft({ kind: "note", id: note.id });
-                }}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  if (!readOnly) {
-                    setInlineEdit({ kind: "note", id: note.id, value: note.text, x: note.x + 8, y: note.y + 22, w: 170 });
-                  }
-                }}
-              >
-                <rect
-                  x={note.x}
-                  y={note.y}
-                  width={186}
-                  height={56}
-                  rx={10}
-                  fill={theme === "light" ? "#fef9c3" : "#3a3212"}
-                  stroke="#eab308"
-                  strokeWidth={1.3}
-                />
-                <text
-                  x={note.x + 12}
-                  y={note.y + 22}
-                  fontSize="10.5"
-                  fontWeight="700"
-                  fill="#ca8a04"
-                  pointerEvents="none"
+            draft.notes.map((note) => {
+              const maxChars = 34;
+              const words = note.text.split(/\s+/).filter(Boolean);
+              const lines: string[] = [];
+              let currentLine = "";
+              for (const word of words) {
+                if (!currentLine) {
+                  currentLine = word;
+                } else if (currentLine.length + 1 + word.length <= maxChars) {
+                  currentLine += " " + word;
+                } else {
+                  lines.push(currentLine);
+                  currentLine = word;
+                }
+              }
+              if (currentLine) lines.push(currentLine);
+              if (lines.length === 0) lines.push("");
+              const noteW = lines.length > 1 ? 260 : 210;
+              const noteH = 30 + lines.length * 16 + 12;
+              return (
+                <g
+                  key={note.id}
+                  style={{ cursor: readOnly ? "default" : "grab" }}
+                  filter="url(#card-shadow)"
+                  onPointerDown={readOnly ? undefined : (e) => startDrag(e, "draftNote", note.id, note.x, note.y)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!readOnly) setSelectedDraft({ kind: "note", id: note.id });
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (!readOnly) {
+                      setInlineEdit({ kind: "note", id: note.id, value: note.text, x: note.x + 8, y: note.y + 22, w: noteW - 16 });
+                    }
+                  }}
                 >
-                  NOTE
-                </text>
-                <text
-                  x={note.x + 12}
-                  y={note.y + 41}
-                  fontSize="12"
-                  fill={textColor}
-                  pointerEvents="none"
-                >
-                  {note.text.length > 25 ? note.text.slice(0, 25) + "…" : note.text}
-                </text>
-                {!readOnly && (
+                  <rect
+                    x={note.x}
+                    y={note.y}
+                    width={noteW}
+                    height={noteH}
+                    rx={10}
+                    fill={theme === "light" ? "#fef9c3" : "#3a3212"}
+                    stroke="#eab308"
+                    strokeWidth={1.3}
+                  />
                   <text
-                    x={note.x + 172}
-                    y={note.y + 16}
-                    fontSize="13"
-                    fill="#ef4444"
-                    style={{ cursor: "pointer" }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRemoveDraftNote(note.id);
-                    }}
+                    x={note.x + 12}
+                    y={note.y + 20}
+                    fontSize="10.5"
+                    fontWeight="700"
+                    fill="#ca8a04"
+                    pointerEvents="none"
                   >
-                    ×
+                    NOTE
                   </text>
-                )}
-              </g>
-            ))}
+                  <text
+                    x={note.x + 12}
+                    y={note.y + 39}
+                    fontSize="12"
+                    fill={textColor}
+                    pointerEvents="none"
+                  >
+                    {lines.map((line, idx) => (
+                      <tspan key={idx} x={note.x + 12} dy={idx === 0 ? 0 : 16}>
+                        {line}
+                      </tspan>
+                    ))}
+                  </text>
+                  {!readOnly && (
+                    <text
+                      x={note.x + noteW - 14}
+                      y={note.y + 16}
+                      fontSize="13"
+                      fill="#ef4444"
+                      style={{ cursor: "pointer" }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveDraftNote(note.id);
+                      }}
+                    >
+                      ×
+                    </text>
+                  )}
+                </g>
+              );
+            })}
 
           {/* 8. Inline text editor for nodes, containers, edges & notes */}
           {inlineEdit && !readOnly && (

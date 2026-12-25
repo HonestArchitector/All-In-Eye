@@ -1,0 +1,33 @@
+# Read-only public playground deployment for All In Eye (AINE).
+# Runs completely offline with zero outbound connections and an ephemeral in-memory database.
+services:
+  aine-playground:
+    image: ghcr.io/honestarchitector/aine:latest
+    command: ["-playground"]
+    ports:
+      - "8080:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - AINE_PLAYGROUND=1
+      - AINE_DB=:memory:
+      - AINE_ADDR=:8080
+    pids_limit: 128
+    mem_limit: 512m
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped

@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "1.0.0",
+  "language": "go",
+  "modules": [
+    { "id": "internal/api", "layer": "api", "files": 5, "loc": 420 },
+    { "id": "internal/billing", "layer": "domain", "files": 10, "loc": 910 },
+    { "id": "internal/psp", "layer": "infrastructure", "files": 7, "loc": 680 },
+    { "id": "internal/inbox", "layer": "infrastructure", "files": 4, "loc": 340 }
+  ],
+  "edges": [
+    { "from": "internal/api", "to": "internal/billing", "kind": "import" },
+    { "from": "internal/billing", "to": "internal/psp", "kind": "import" },
+    { "from": "internal/inbox", "to": "internal/billing", "kind": "import" }
+  ],
+  "resourceBindings": [
+    {
+      "resourceName": "Transaction Inbox",
+      "moduleId": "internal/inbox",
+      "filePath": "internal/inbox/store.go",
+      "symbol": "Store.MarkProcessed",
+      "operation": "INSERT"
+    },
+    {
+      "resourceName": "payments.settled",
+      "moduleId": "internal/billing",
+      "filePath": "internal/billing/publisher.go",
+      "symbol": "Publisher.EmitSettled",
+      "operation": "PUBLISH"
+    }
+  ]
+}

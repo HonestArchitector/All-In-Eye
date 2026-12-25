@@ -117,3 +117,48 @@ func TestAnalyzeHeuristics_DistributedCycle(t *testing.T) {
 		t.Fatalf("expected exactly 1 canonical distributed_cycle finding, got %d (%+v)", cycleCount, findings)
 	}
 }
+
+func TestAnalyzeHeuristics_StaticSharedInfrastructure(t *testing.T) {
+	topo := Topology{
+		SchemaVersion: SchemaVersion,
+		Services: []Service{
+			{ID: "svc:a", Name: "Service A", Source: SourceCompose},
+			{ID: "svc:b", Name: "Service B", Source: SourceCompose},
+		},
+		Containers: []Container{
+			{
+				ID:   "container:postgres",
+				Name: "PostgreSQL",
+				Kind: ContainerPostgres,
+			},
+		},
+		Edges: []Edge{
+			{ID: "edge:a:pg", From: "svc:a", To: "container:postgres", Kind: EdgeDB, Direction: DirectionOut, Source: SourceCompose},
+			{ID: "edge:b:pg", From: "svc:b", To: "container:postgres", Kind: EdgeDB, Direction: DirectionOut, Source: SourceCompose},
+		},
+	}
+
+	findings := AnalyzeHeuristics(topo)
+	var shared *HeuristicFinding
+	for i := range findings {
+		if findings[i].ID == "finding:high_blast_radius:container:postgres" {
+			shared = &findings[i]
+			break
+		}
+	}
+	if shared == nil {
+		t.Fatalf("expected high_blast_radius finding for container:postgres, got %+v", findings)
+	}
+	if shared.Kind != HeuristicHighBlastRadius {
+		t.Fatalf("unexpected kind: %s", shared.Kind)
+	}
+	if shared.Title != "Shared Infrastructure: PostgreSQL" {
+		t.Fatalf("unexpected title: %q", shared.Title)
+	}
+	if shared.Confidence != 0.78 || shared.ConfidenceLevel != ConfidenceMedium {
+		t.Fatalf("expected confidence 0.78 (medium), got %.2f (%s)", shared.Confidence, shared.ConfidenceLevel)
+	}
+	if len(shared.NodeIDs) != 3 || len(shared.EdgeIDs) != 2 {
+		t.Fatalf("unexpected nodes/edges: nodes=%v edges=%v", shared.NodeIDs, shared.EdgeIDs)
+	}
+}
