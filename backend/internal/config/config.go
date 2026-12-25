@@ -22,7 +22,35 @@ type AtlasConfig struct {
 	OTLP          OTLPConfig          `yaml:"otlp"`
 	Telemetry     TelemetryConfig     `yaml:"telemetry"`
 	Notifications NotificationsConfig `yaml:"notifications"`
+	Connect       ConnectConfig       `yaml:"connect"`
 	Scrape        ScrapeConfig        `yaml:"scrape"`
+}
+
+// ConnectConfig configures manual + Connect infrastructure onboarding and SSRF guardrails.
+type ConnectConfig struct {
+	Enabled                *bool    `yaml:"enabled"`
+	AllowedCIDRs           []string `yaml:"allowedCidrs"`
+	AllowPrivateNetworks   bool     `yaml:"allowPrivateNetworks"`
+	ProbeTimeout           string   `yaml:"probeTimeout"`
+	MaxTargetsPerWorkspace int      `yaml:"maxTargetsPerWorkspace"`
+	EncryptionKey          string   `yaml:"encryptionKey"`
+	EncryptionKeyFile      string   `yaml:"encryptionKeyFile"`
+	AllowPlaintextSecrets  bool     `yaml:"allowPlaintextSecrets"`
+}
+
+// ParseProbeTimeout returns the configured probe timeout (default 3s, capped at 5s).
+func (c ConnectConfig) ParseProbeTimeout() time.Duration {
+	if strings.TrimSpace(c.ProbeTimeout) == "" {
+		return 3 * time.Second
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(c.ProbeTimeout))
+	if err != nil || d <= 0 {
+		return 3 * time.Second
+	}
+	if d > 5*time.Second {
+		return 5 * time.Second
+	}
+	return d
 }
 
 // TelemetryConfig configures memory bounds and raw payload retention for live OTLP telemetry.
@@ -173,6 +201,13 @@ func Parse(data []byte) (AtlasConfig, error) {
 			return AtlasConfig{}, fmt.Errorf("read security.jwtSecretFile: %w", err)
 		}
 		cfg.Auth.JWTSecret = secret
+	}
+	if cfg.Connect.EncryptionKeyFile != "" && cfg.Connect.EncryptionKey == "" {
+		secret, err := readSecretFile(cfg.Connect.EncryptionKeyFile)
+		if err != nil {
+			return AtlasConfig{}, fmt.Errorf("read connect.encryptionKeyFile: %w", err)
+		}
+		cfg.Connect.EncryptionKey = secret
 	}
 	for i := range cfg.Scrape.RabbitMQ {
 		if cfg.Scrape.RabbitMQ[i].PasswordFile != "" && cfg.Scrape.RabbitMQ[i].Password == "" {

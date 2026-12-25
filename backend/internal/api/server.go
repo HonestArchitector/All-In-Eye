@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -31,6 +32,8 @@ type Server struct {
 	enterpriseState
 	auth       *auth.Authenticator
 	sec        SecurityOptions
+	connect    ConnectOptions
+	connectMu  sync.Mutex
 	apiLimiter *rateLimiter
 	otlpLimit  *rateLimiter
 	metrics    *Metrics
@@ -45,7 +48,8 @@ func NewServer(repo store.Repository) *Server {
 		telemetry:       telemetry.NewRingBuffer(telemetry.Options{}),
 		enterpriseState: newEnterpriseState(),
 		auth:            a,
-		metrics:   newMetrics(),
+		connect:         defaultConnectOptions(),
+		metrics:         newMetrics(),
 		logger:    slog.Default(),
 		mux:       http.NewServeMux(),
 	}
@@ -194,6 +198,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/bindings", s.withRole(auth.RoleViewer, s.handleGetBindings))
 	s.mux.HandleFunc("GET /api/scrape/status", s.withRole(auth.RoleViewer, s.handleScrapeStatus))
 	s.mux.HandleFunc("POST /api/scrape/run", s.withRole(auth.RoleAdmin, s.handleScrapeRun))
+	s.registerConnectRoutes()
 
 	s.mux.HandleFunc("GET /api/drafts", s.withRole(auth.RoleViewer, s.handleListDrafts))
 	s.mux.HandleFunc("PUT /api/drafts/{id}", s.withRole(auth.RoleEditor, s.handleSaveDraft))
@@ -646,12 +651,19 @@ func (s *Server) handleGetBindings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, bindings)
 }
 
-func (s *Server) handleScrapeStatus(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.scraper.Status())
+func (s *Server) handleScrapeStatus(w http.ResponseWriter, r *http.Request) {
+	statuses := s.scraper.Status()
+	if dynamic := s.connectStatusesForWorkspace(r.Context()); len(dynamic) > 0 {
+		statuses = append(statuses, dynamic...)
+	}
+	writeJSON(w, http.StatusOK, statuses)
 }
 
 func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 	statuses := s.scraper.RunAll(r.Context())
+	if dynamic := s.runConnectTargetsForWorkspace(r.Context()); len(dynamic) > 0 {
+		statuses = append(statuses, dynamic...)
+	}
 	topo, err := s.repo.GetTopology(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

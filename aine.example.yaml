@@ -84,6 +84,34 @@ notifications:
   #     - topology.drift
   #     - draft.status_changed
 
+connect:
+  # Kill switch for manual + Connect infrastructure onboarding (/api/connect/*).
+  # Env override: AINE_CONNECT_ENABLED
+  enabled: true
+  # Default-deny SSRF guard for loopback, RFC1918, IPv6 ULA, and CGNAT (100.64.0.0/10).
+  # Link-local, cloud metadata, multicast, reserved, and transition ranges stay unconditionally blocked.
+  # Env override: AINE_CONNECT_ALLOW_PRIVATE
+  allowPrivateNetworks: false
+  # Explicit CIDR allowlist for internal targets when allowPrivateNetworks is false.
+  # Env override: AINE_CONNECT_ALLOWED_CIDRS (comma-separated)
+  allowedCidrs: []
+  #   - "10.20.0.0/16"
+  #   - "192.168.10.0/24"
+  # Live probe timeout per request (default "3s", capped at "5s" server-side).
+  probeTimeout: "3s"
+  # Maximum manually connected targets allowed per workspace.
+  maxTargetsPerWorkspace: 25
+  # AES-256-GCM key for encrypting stored target credentials at rest.
+  # Prefer a 32-byte random hex (64 chars) or base64 key (arbitrary passphrases are SHA-256 derived).
+  # Env override: AINE_CONNECT_ENCRYPTION_KEY
+  encryptionKey: ""
+  # Optional secret file mount (used when encryptionKey is empty).
+  # encryptionKeyFile: "/var/run/secrets/aine/connect-encryption-key"
+  # Explicit opt-in required to allow + Connect when auth.enabled is true without an encryption key.
+  # When false and auth.enabled is true without a key, + Connect is disabled automatically.
+  # Env override: AINE_CONNECT_ALLOW_PLAINTEXT_SECRETS
+  allowPlaintextSecrets: false
+
 scrape:
   interval: 60s
 

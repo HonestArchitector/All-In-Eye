@@ -185,6 +185,51 @@ var schemaMigrations = []dbMigration{
 			`ALTER TABLE services ADD COLUMN IF NOT EXISTS owner_locked INTEGER NOT NULL DEFAULT 0;`,
 		},
 	},
+	{
+		version:     7,
+		description: "scrape_targets table for manual + Connect infrastructure sources",
+		sqliteSQL: []string{
+			`CREATE TABLE IF NOT EXISTS scrape_targets (
+				workspace_id TEXT NOT NULL DEFAULT 'default',
+				id TEXT NOT NULL,
+				name TEXT NOT NULL,
+				kind TEXT NOT NULL,
+				endpoint TEXT NOT NULL DEFAULT '',
+				config_json TEXT NOT NULL,
+				secret_enc TEXT NOT NULL DEFAULT '',
+				created_by TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				last_run_at TEXT NOT NULL DEFAULT '',
+				last_success_at TEXT NOT NULL DEFAULT '',
+				last_error TEXT NOT NULL DEFAULT '',
+				discovered_resources INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY (workspace_id, id)
+			);`,
+			`CREATE INDEX IF NOT EXISTS idx_scrape_targets_ws ON scrape_targets(workspace_id, created_at DESC);`,
+		},
+		postgresSQL: []string{
+			`CREATE TABLE IF NOT EXISTS scrape_targets (
+				workspace_id TEXT NOT NULL DEFAULT 'default',
+				id TEXT NOT NULL,
+				name TEXT NOT NULL,
+				kind TEXT NOT NULL,
+				endpoint TEXT NOT NULL DEFAULT '',
+				config_json TEXT NOT NULL,
+				secret_enc TEXT NOT NULL DEFAULT '',
+				created_by TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				last_run_at TEXT NOT NULL DEFAULT '',
+				last_success_at TEXT NOT NULL DEFAULT '',
+				last_error TEXT NOT NULL DEFAULT '',
+				discovered_resources INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY (workspace_id, id)
+			);`,
+			`CREATE INDEX IF NOT EXISTS idx_scrape_targets_ws ON scrape_targets(workspace_id, created_at DESC);`,
+			`ALTER TABLE scrape_targets ENABLE ROW LEVEL SECURITY;`,
+			`DROP POLICY IF EXISTS workspace_isolation ON scrape_targets;`,
+			`CREATE POLICY workspace_isolation ON scrape_targets USING (COALESCE(current_setting('app.workspace_id', true), '') = '' OR workspace_id = current_setting('app.workspace_id', true));`,
+		},
+	},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, dialect sqlDialect) error {

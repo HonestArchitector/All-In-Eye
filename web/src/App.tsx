@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { atlasApi, setApiWorkspace } from "./api/client";
 import { AtlasCanvas } from "./components/AtlasCanvas";
 import { CommandPalette } from "./components/CommandPalette";
+import { ConnectModal } from "./components/ConnectModal";
 import { DropzoneView } from "./components/DropzoneView";
 import { ExplorerSidebar } from "./components/ExplorerSidebar";
 import { FlowPlayerBar } from "./components/FlowPlayerBar";
@@ -82,6 +83,7 @@ export const App: React.FC = () => {
 
   const [search, setSearch] = useState("");
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [hasSelectedDraft, setHasSelectedDraft] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">(loadInitialTheme);
   const [liveRefresh, setLiveRefresh] = useState(false);
@@ -317,7 +319,7 @@ export const App: React.FC = () => {
   const isAdmin = !authMe || authMe.role === "admin";
 
   useKeyboardShortcuts({
-    disabled: dropzoneMode,
+    disabled: dropzoneMode || connectModalOpen,
     isDrilldown: Boolean(drilldownService),
     embedMode,
     commandPaletteOpen,
@@ -1048,6 +1050,13 @@ export const App: React.FC = () => {
 
     if (isAdmin && !sharedView && !isBlankBoard) {
       items.push({
+        id: "action:open-connect",
+        group: "action",
+        label: "Connect Infrastructure",
+        subtitle: "Attach Postgres, Kafka, RabbitMQ, or Redis",
+        keywords: ["connect", "postgres", "kafka", "rabbitmq", "redis", "attach", "wizard", "source"],
+      });
+      items.push({
         id: "action:load-demo",
         group: "action",
         label: "Load Demo Architecture",
@@ -1170,6 +1179,9 @@ export const App: React.FC = () => {
           break;
         case "action:export-mermaid":
           void handleExportMermaid();
+          break;
+        case "action:open-connect":
+          setConnectModalOpen(true);
           break;
         case "action:load-demo":
           void handleSeedDemo();
@@ -1299,6 +1311,7 @@ export const App: React.FC = () => {
           onUploadKubernetes={handleUploadKubernetes}
           onUploadCodeowners={handleUploadCodeowners}
           onUploadCatalog={handleUploadCatalog}
+          onOpenConnect={isAdmin && !sharedView ? () => setConnectModalOpen(true) : undefined}
           onOpenDropzone={
             dropzoneDisabled
               ? undefined
@@ -1814,6 +1827,19 @@ export const App: React.FC = () => {
           items={commandPaletteItems}
           onClose={() => setCommandPaletteOpen(false)}
           onExecute={handleExecuteCommand}
+        />
+      )}
+
+      {!drilldownService && !embedMode && !sharedView && (
+        <ConnectModal
+          open={connectModalOpen}
+          onClose={() => setConnectModalOpen(false)}
+          onTopologyUpdated={(nextTopo, msg) => {
+            setTopology(nextTopo);
+            showToast(msg);
+            void atlasApi.getScrapeStatus().then(setScrapeStatuses).catch(() => {});
+          }}
+          onNotify={showToast}
         />
       )}
 

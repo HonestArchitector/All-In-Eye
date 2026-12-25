@@ -31,14 +31,14 @@ flowchart TB
         PII --> Bounds
     end
 
-    subgraph Outbound["4. Outbound & UI Safety (internal/notify · web/src/domain/url.ts)"]
-        SSRF["SSRF-Hardened Webhook Dialer<br/>DNS Rebinding Defense · Proxy Disabled<br/>Blocks Link-Local/Metadata & Private by Default"]
+    subgraph Outbound["4. Outbound & UI Safety (internal/netguard · internal/notify · web/src/domain/url.ts)"]
+        SSRF["Shared SSRF Guard (SafeDialer)<br/>+ Connect Scrapers & Webhooks<br/>DNS Rebinding Defense · Proxy Disabled<br/>Default-Deny Private · Metadata Blocked"]
         URLSafe["External URL Sanitization<br/>http:/https: Only · noopener noreferrer<br/>(K8s Annotations & Web UI Catalog Links)"]
     end
 
     subgraph Persistence["5. Hardened Storage & HA (Non-Root 10001:10001)"]
         DB[("PostgreSQL HA / SQLite<br/>TLS 1.2+ Scraper & SCRAM-SHA-256 Verified<br/>pg_try_advisory_lock Leader Election<br/>App-Level Workspace Isolation (RLS in Enterprise)")]
-        Audit["Append-Only Audit Log<br/>(audit_events · 18 Action Strings)"]
+        Audit["Append-Only Audit Log<br/>(audit_events · 23 Action Strings)"]
         TTL["Automated TTL Retention<br/>(nodeTtl · snapshotTtl · auditTtl)"]
     end
 
@@ -71,12 +71,12 @@ Enable authentication in `aine.yaml` under `auth:` (`enabled: true`).
 | :--- | :--- | :--- |
 | **`viewer`** | Engineers, PMs, stakeholders, Prometheus scrapers | Read live topology, findings, bindings, telemetry hub, release diffs, drafts, `GET /metrics` (when `auth.enabled: true`), and add board comments. |
 | **`editor`** | OTLP collectors, Beyla, CI/CD, architects | All `viewer` permissions plus OTLP/Compose/K8s ingestion, `facts.json` snapshots, layout saves, board editing/sharing, and release snapshots. |
-| **`admin`** | Platform & security engineers | All `editor` permissions plus workspace creation/deletion, API token management, topology reset, manual scrape triggers, webhook tests, and audit log queries. |
+| **`admin`** | Platform & security engineers | All `editor` permissions plus workspace creation/deletion, API token management, topology reset, manual `+ Connect` target management (`/api/connect/*`), manual scrape triggers (`POST /api/scrape/run`), webhook tests, and audit log queries. |
 
 ### Workspace Isolation (OSS vs. Enterprise)
 
 - **OSS Core** enforces **application-level workspace isolation** across API handlers and SQL queries (`WHERE workspace_id = ?`), scoped by `X-Atlas-Workspace` (or `?workspace=`) and each principal's allowed `workspaces` list.
-- **Self-Hosted Enterprise** (optional commercial edition) adds database-enforced **PostgreSQL Row-Level Security (RLS)** (`SET LOCAL app.workspace_id`) for defense-in-depth multi-tenant isolation.
+- **Self-Hosted Enterprise** (optional commercial edition) adds database-enforced **PostgreSQL Row-Level Security (RLS)** (`SET LOCAL app.workspace_id`) for defense-in-depth multi-tenant isolation. (In OSS PostgreSQL migrations, the `workspace_isolation` RLS policy is already defined on workspace-scoped tables including `scrape_targets` and permits access when `app.workspace_id` is unset; setting `app.workspace_id` per transaction is handled in Enterprise.)
 
 ### Hashed API Tokens (Recommended for Automation)
 
@@ -165,13 +165,78 @@ Configure `security:` in `aine.yaml`:
   - On Kubernetes manifest, Docker Compose / Docker scraper label, and Backstage `catalog-info.yaml` ingest (`backend/internal/ingest/k8s.go`, `ownership.go`), `sanitizeExternalURL` validates `RepoURL`, `RunbookURL`, and `DashboardURL` fields (including `backstage.io/source-location` after stripping `url:` and `metadata.links[]`), rejecting non-`http`/`https` schemes (e.g., `javascript:`, `data:`), protocol-relative `//...` strings, ASCII control characters, and empty hostnames.
   - In the Web UI (`web/src/domain/url.ts`), `safeExternalUrl` enforces strictly `http:` / `https:` with a non-empty hostname, no control characters, and no protocol-relative `//...` before rendering links in `InspectorPanel`, `ServiceDrilldown`, and `TelemetryDrawer`. All external links render with `target="_blank" rel="noopener noreferrer"`.
 - **SSRF-Hardened Outbound Webhooks (`backend/internal/notify/webhook.go`):**
-  - Validates that every webhook URL uses strictly `http` or `https` with a non-empty host.
-  - Resolves DNS inside a custom dialer (`safeDialContext`), validates **every** returned IP, and dials the validated **literal IP** directly to prevent DNS rebinding (TOCTOU) attacks between lookup and connect.
-  - Unconditionally blocks invalid, unspecified, multicast, and link-local unicast/multicast addresses — including **cloud metadata endpoints (`169.254.0.0/16`, `fe80::/10`)** and IPv4-mapped IPv6 equivalents (`ip.Unmap()`).
-  - Blocks loopback (`127.0.0.0/8`, `::1`), RFC1918/ULA private ranges (`ip.IsPrivate()`), and CGNAT (`100.64.0.0/10`) **by default**.
-  - Sets `Proxy: nil` on `http.Transport` so ambient `HTTP_PROXY` / `HTTPS_PROXY` environment variables cannot bypass IP validation.
-  - Limits HTTP redirects to **3 hops** and re-validates the redirect target's scheme and host on every hop.
-  - For internal webhook targets (such as self-hosted Mattermost or Alertmanager on RFC1918/loopback addresses), operators can explicitly opt in with `notifications.allowPrivateWebhooks: true` in `aine.yaml` — invalid, unspecified, multicast, and link-local/cloud-metadata addresses **remain unconditionally blocked**.
+  - Uses the shared `internal/netguard` **`SafeDialer`** and **`NewHTTPClient`** (detailed below under *Manual Infrastructure Connections (`+ Connect`) & SSRF Protection*) so webhooks and `+ Connect` scrapers share the exact same IP policy and DNS-rebinding defense.
+  - Validates that every webhook URL uses strictly `http` or `https` with a non-empty host, disables ambient proxies (`Proxy: nil`), validates every resolved IP, and dials the validated literal IP directly.
+  - Limits HTTP redirects to **3 hops**, re-validates scheme and host on every hop, and **blocks `https` → `http` downgrade redirects**.
+  - Blocks loopback, RFC1918/ULA private ranges, and CGNAT (`100.64.0.0/10`) **by default**. For internal webhook targets (such as self-hosted Mattermost or Alertmanager), operators can explicitly opt in with `notifications.allowPrivateWebhooks: true` in `aine.yaml` — all unconditionally blocked ranges remain rejected.
+
+### Manual Infrastructure Connections (`+ Connect`) & SSRF Protection
+
+Administrators can attach read-only **PostgreSQL**, **Kafka**, **RabbitMQ**, and **Redis** metadata sources from the UI (`Sources ▾ → + Connect Infrastructure` or `⌘K`) or via `/api/connect/*`. Because these endpoints accept user-supplied hostnames and URLs, every connection passes through a strict defense-in-depth pipeline shared with outbound webhooks via **`backend/internal/netguard`**.
+
+```mermaid
+flowchart LR
+    Admin["Admin User<br/>(/api/connect/* · 32 KiB Cap)"] --> Gate["Kill Switch & RBAC<br/>(admin Role · connect.enabled)"]
+    Gate --> Parse["Protocol & Input Validation<br/>(Schemes · Control Chars · Schemas)"]
+    Parse --> Seal["SecretBox (AES-256-GCM)<br/>enc:v1: + AEAD AAD Binding"]
+    Parse --> Dial["internal/netguard SafeDialer<br/>(TCP Only · Literal-IP Dial · Proxy: nil)"]
+    Dial --> Check{"IP Policy Check<br/>(Unmap IPv4-in-IPv6)"}
+    Check -->|"Always-Blocked Range"| Deny["Blocked (ErrSSRFBlocked)<br/>Audit Recorded"]
+    Check -->|"Private / Loopback / CGNAT"| Opt{"allowPrivateNetworks<br/>or allowedCidrs?"}
+    Opt -->|"No (Default)"| Deny
+    Opt -->|"Yes"| Target["Read-Only Metadata Probe<br/>(≤ 3s Default · 5s Cap)"]
+    Check -->|"Public Unicast"| Target
+```
+
+#### Shared `internal/netguard` Dialer & HTTP Client
+
+Both `+ Connect` scrapers (`PostgreSQL`, `Kafka`, `RabbitMQ`, `Redis`) and outbound webhooks (`internal/notify/webhook.go`) dial through `netguard.SafeDialer` and `netguard.NewHTTPClient`:
+
+- **DNS-rebinding (TOCTOU) defense:** Resolves DNS once inside `DialContext`, validates **every** returned IP address, and connects directly to the first validated **literal IP** rather than re-resolving the hostname during `net.Dial`.
+- **TCP-only & scheme hygiene:** Allows only `tcp`, `tcp4`, and `tcp6` networks on ports `1`–`65535`. Rejects control characters, Unix socket paths (`/`), non-HTTP/HTTPS URL schemes (`unix`, `file`, `gopher`, `ftp`), and IPv6 zone-qualified literals (such as `fe80::1%eth0`).
+- **No ambient proxy bypass:** `http.Transport.Proxy` is explicitly set to `nil` so `HTTP_PROXY` / `HTTPS_PROXY` environment variables cannot route requests around IP validation.
+- **Strict redirect handling:** `+ Connect` RabbitMQ HTTP probes set **`MaxRedirects: 0`** (no redirects followed). Outbound webhooks allow up to **`3` redirects**, re-validate every hop's scheme/host, and block **`https` → `http` downgrade redirects**.
+
+#### IP Policy Matrix
+
+Every address is unmapped (`ip.Unmap().WithZone("")`) before evaluation so IPv4-mapped IPv6 literals cannot bypass IPv4 rules.
+
+| Category | Ranges / Examples | Policy |
+| :--- | :--- | :--- |
+| **Invalid, Unspecified, Local & Broadcast** | Invalid IPs, unspecified (`0.0.0.0`, `::`), `0.0.0.0/8`, `255.255.255.255/32` | **Unconditionally blocked** *(even if `allowPrivateNetworks: true` or in `allowedCidrs`)* |
+| **Multicast & Link-Local** | Multicast, link-local unicast/multicast including `169.254.0.0/16` (`169.254.169.254`) and `fe80::/10` | **Unconditionally blocked** |
+| **Cloud Metadata & Platform Endpoints** | AWS IPv6 IMDS (`fd00:ec2::254/128`), Alibaba Cloud IMDS (`100.100.100.200/32`), Azure WireServer (`168.63.129.16/32`) | **Unconditionally blocked** |
+| **Reserved / Benchmarking** | Benchmarking (`198.18.0.0/15`), Class E reserved (`240.0.0.0/4`) | **Unconditionally blocked** |
+| **IPv6 Transition & Embedded Ranges** | NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), IPv4-translated (`::ffff:0:0:0/96`), IPv4-compatible (`::/96`, excluding `::1`), 6to4 (`2002::/16`), Teredo (`2001::/32`), and IPv6 zone-qualified literals | **Unconditionally blocked** |
+| **Loopback, Private & CGNAT** | `127.0.0.0/8`, `::1`, RFC1918 & IPv6 ULA (`ip.IsPrivate()`), CGNAT (`100.64.0.0/10`) | **Default-deny**; allowed only when matched by `connect.allowedCidrs` or when `connect.allowPrivateNetworks: true` |
+
+#### RBAC, Kill Switch, Limits & Audit Logging
+
+- **Admin-only access:** All `/api/connect/*` routes (`GET /api/connect/targets`, `POST /api/connect/probe`, `POST /api/connect/targets`, `POST /api/connect/targets/{id}/sync`, `DELETE /api/connect/targets/{id}`) and `POST /api/scrape/run` require the **`admin` role**.
+- **Kill switch:** Setting `connect.enabled: false` (or `AINE_CONNECT_ENABLED=false`) returns **`403 Forbidden`** on probe, attach, sync, and delete endpoints and disables background syncing of saved targets.
+- **Request & workspace bounds:** Request bodies are capped at **`32 KiB`**, probe timeouts default to **`3s`** (hard-capped at **`5s`** server-side), and workspaces default to **`25` connected targets** (`connect.maxTargetsPerWorkspace`).
+- **SSRF responses:** `POST /api/connect/probe` returns `200` with `ok: false, blockedBySSRF: true` and a scrubbed error message; `POST /api/connect/targets` returns **`403 Forbidden`** and records `connect.attach.blocked`. If DNS is temporarily unavailable during attach, the target may be saved, and `SafeDialer` enforces the full IP policy on every subsequent dial.
+- **Error scrubbing & audit sanitization:** Stored and returned errors redact literal, query-escaped, and path-escaped passwords and pass through `ScrubPII`. Encrypted credential fields (`secretEnc`) are never returned by the API, and non-admins querying scraper status see only a generic sync error indicator. Audit records strip any embedded `user:pass@` prefix and control characters before logging `connect.probe`, `connect.attach`, `connect.attach.blocked`, `connect.sync`, and `connect.delete`.
+
+#### At-Rest Credential Encryption (`SecretBox`)
+
+Target passwords are encrypted using **AES-256-GCM** (`backend/internal/netguard/secretbox.go`) before persistence in `scrape_targets`:
+
+- **Ciphertext format & row binding:** Encrypted values use the `enc:v1:<base64(nonce || ciphertext)>` prefix with AEAD additional authenticated data (AAD) bound to **`workspace_id\x00target_id\x00kind`**, preventing ciphertext relocation across targets, kinds, or workspaces.
+- **Key formats:** `connect.encryptionKey` (env `AINE_CONNECT_ENCRYPTION_KEY`) or `connect.encryptionKeyFile` accepts a 32-byte key in hex (64 characters) or base64 (`Std`, `RawStd`, `URL`, `RawURL`). Any other passphrase is derived via SHA-256; a 32-byte random key is recommended for production.
+- **Fail-closed when auth is enabled:** If `auth.enabled: true` and no encryption key is configured, the server logs an error and **disables `+ Connect` automatically** unless the operator explicitly sets `connect.allowPlaintextSecrets: true` (env `AINE_CONNECT_ALLOW_PLAINTEXT_SECRETS=true`).
+- **Local dev fallback:** When `auth.enabled: false` and no encryption key is set, the server logs a warning and stores passwords with a `plain:` prefix.
+
+#### Read-Only Protocol Safety
+
+- **Redis (`scrape_redis.go`):** Uses pure-stdlib RESP2 with read-only **`PING`** and **`INFO keyspace`** (never `KEYS *`), optional `AUTH` and TLS 1.2+, an **`8 KiB`** single-line cap, and a **`1 MiB`** bulk reply cap.
+- **Kafka (`scrape_kafka.go`):** Uses pure-stdlib `MetadataRequest` v1 with bounded response parsing (**`16 MiB`** frame cap and **`50,000`** max broker/topic/partition count checks) and optional `excludeInternal`.
+- **PostgreSQL (`connect.go`, `scrape_postgres.go`):** Rejects `\x00`, `\r`, and `\n` control characters in `database`, `username`, and `schemas`; enforces `^[a-zA-Z_][a-zA-Z0-9_$]*$` on schema identifiers; allowlists `sslMode` (`disable`, `prefer`, `require`, `verify-ca`, `verify-full`); and uses TLS 1.2+ with SCRAM-SHA-256 server-signature verification.
+- **RabbitMQ (`connect.go`, `scrape_rabbitmq.go`):** Cleans URL paths via `path.Clean`, rejects credentials embedded inside `managementUrl`, rejects `.` / `..` vhost segments, follows zero redirects on `+ Connect`, and caps JSON responses at **`4 MiB`**.
+
+#### PostgreSQL Persistence & RLS Note
+
+Manual target definitions are stored in the `scrape_targets` table and scoped by `workspace_id` at the application layer on every query. In PostgreSQL migrations, `scrape_targets` also enables Row-Level Security with the `workspace_isolation` policy (`COALESCE(current_setting('app.workspace_id', true), '') = '' OR workspace_id = current_setting('app.workspace_id', true)`), matching the other workspace-scoped tables. Per-transaction `SET LOCAL app.workspace_id` enforcement is part of **Self-Hosted Enterprise**.
 
 ### Client-Side Browser Dropzone
 
@@ -289,7 +354,7 @@ In addition to span/log attributes and bodies, `ScrubPII` is applied to OTLP top
 
 State-changing and administrative actions are recorded in the `audit_events` table with `timestamp`, `workspaceId`, `actor`, `role`, `authMethod`, `action`, `target`, `status`, `requestId`, and `remoteIp`:
 
-- **18 Audited Action Strings:** `workspace.create`, `workspace.delete`, `topology.reset`, `token.create`, `token.revoke`, `draft.save`, `draft.delete`, `draft.status`, `draft.comment`, `draft.restore_version`, `draft.share`, `draft.revoke_share`, `flow.save`, `flow.delete`, `snapshot.delete`, `service.owner.update`, `ingest.codeowners`, `ingest.catalog`.
+- **23 Audited Action Strings:** `workspace.create`, `workspace.delete`, `topology.reset`, `token.create`, `token.revoke`, `draft.save`, `draft.delete`, `draft.status`, `draft.comment`, `draft.restore_version`, `draft.share`, `draft.revoke_share`, `flow.save`, `flow.delete`, `snapshot.delete`, `service.owner.update`, `ingest.codeowners`, `ingest.catalog`, `connect.probe`, `connect.attach`, `connect.attach.blocked`, `connect.sync`, `connect.delete`.
 - **Immutability Note:** `audit_events` is **append-only in application logic** (pruned only via configured `retention.auditTtl`), not hardware-backed WORM storage. For strict WORM immutability, apply database-level `REVOKE UPDATE, DELETE ON audit_events FROM <app_role>` or stream audit records to an external SIEM.
 - **Query Endpoint (`admin` role):**
   ```bash
@@ -323,7 +388,8 @@ State-changing and administrative actions are recorded in the `audit_events` tab
 | **Raw Telemetry Exposure** | Sensitive strings inside free-form logs/stacktraces | Keep `telemetry.storeRawLogs: false` (default) and apply upstream OpenTelemetry Collector redaction for regulated fields. |
 | **Database Credentials & Transport** | Plaintext passwords or unverified TLS on pull scrapers | Use Kubernetes Secrets (`AINE_DB`), `*_file` secret mounts (`jwtSecretFile`, `passwordFile`), and set `scrape.postgres[].sslMode: verify-full` with `sslRootCert`. |
 | **YAML Bombs & Ingest Floods** | Billion-laughs YAML, OTLP flood, or zip-bomb starving API | Compose/K8s endpoints enforce a `2 MiB` cap and AST guard (`yaml_guard.go`); configure both `rateLimitRps` and `otlpRateLimitRps` (HTTP `/v1/*` and gRPC `:4317`). |
-| **SSRF via Webhooks** | Misconfigured webhook targeting cloud metadata or internal hosts | Default dialer blocks private, loopback, CGNAT, and link-local/metadata IPs (`169.254.0.0/16`, `fe80::/10`) with DNS-rebinding defense and proxy bypass disabled. Keep `notifications.allowPrivateWebhooks: false` unless explicitly required. |
+| **SSRF via Webhooks** | Misconfigured webhook targeting cloud metadata or internal hosts | Shared `internal/netguard` dialer blocks private, loopback, CGNAT, link-local/metadata, reserved, and transition IPs with DNS-rebinding defense, proxy bypass disabled, and `https` → `http` redirect blocking. Keep `notifications.allowPrivateWebhooks: false` unless explicitly required. |
+| **`+ Connect` SSRF & Credentials** | Abusing manual connection probes or exposing stored target passwords | Configure a 32-byte random `connect.encryptionKey` (or `encryptionKeyFile`) for AES-256-GCM at-rest encryption, keep `connect.allowPrivateNetworks: false` and use narrow `connect.allowedCidrs`, or set `connect.enabled: false` to disable `/api/connect/*` entirely. |
 | **Container & Cluster Isolation** | Compromised pod pivoting inside Kubernetes or stale images | Keep Helm `networkPolicy.enabled: true` (configure `egressAllowCIDRs`), `serviceAccount.automountServiceAccountToken: false`, `serviceAccount.rbacReadCluster: false`, and pin `@sha256` digests in CI/release builds (Helm supports `image.digest`). |
 | **Clickjacking / CSRF** | Unauthorized iframe embedding or cross-origin calls | Keep `corsAllowedOrigins` and `embedAllowedOrigins` restricted to explicit internal hostnames. |
 | **Audit Immutability** | Privileged DB user altering `audit_events` | Apply `REVOKE UPDATE, DELETE` on `audit_events` for the app role or export audit records to an external SIEM. |

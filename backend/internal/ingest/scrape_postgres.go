@@ -17,6 +17,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,7 +31,41 @@ const (
 	pgMaxSCRAMIterations = 1000000
 )
 
-var pgSSLRequestMsg = []byte{0, 0, 0, 8, 0x04, 0xD2, 0x16, 0x2F}
+var (
+	pgSSLRequestMsg = []byte{0, 0, 0, 8, 0x04, 0xD2, 0x16, 0x2F}
+	pgSchemaIdentRe = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_$]*$`)
+)
+
+func validatePGStartupField(field, val string) error {
+	if strings.ContainsAny(val, "\x00\r\n") {
+		return fmt.Errorf("postgres %s contains disallowed control characters", field)
+	}
+	return nil
+}
+
+func validatePGSchemas(schemas []string) ([]string, error) {
+	if len(schemas) == 0 {
+		return []string{"public"}, nil
+	}
+	out := make([]string, 0, len(schemas))
+	for _, raw := range schemas {
+		sc := strings.TrimSpace(raw)
+		if sc == "" {
+			continue
+		}
+		if err := validatePGStartupField("schema", sc); err != nil {
+			return nil, err
+		}
+		if !pgSchemaIdentRe.MatchString(sc) {
+			return nil, fmt.Errorf("invalid postgres schema identifier %q", sc)
+		}
+		out = append(out, sc)
+	}
+	if len(out) == 0 {
+		return []string{"public"}, nil
+	}
+	return out, nil
+}
 
 // PostgresScraper inspects tables from information_schema.tables using pure-stdlib
 // PostgreSQL Wire Protocol v3 (supports TLS via SSLRequest and trust, cleartext, md5, and SCRAM-SHA-256 auth).
@@ -44,6 +79,7 @@ type PostgresScraper struct {
 	SSLMode     string
 	SSLRootCert string
 	Schemas     []string
+	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 func (s *PostgresScraper) Name() string {
@@ -59,6 +95,12 @@ func (s *PostgresScraper) Scrape(ctx context.Context) (domain.IngestBatch, error
 	if strings.TrimSpace(s.Host) == "" || strings.TrimSpace(s.Database) == "" || strings.TrimSpace(s.User) == "" {
 		return domain.IngestBatch{}, fmt.Errorf("postgres host, database, and user are required")
 	}
+	if err := validatePGStartupField("database", s.Database); err != nil {
+		return domain.IngestBatch{}, err
+	}
+	if err := validatePGStartupField("user", s.User); err != nil {
+		return domain.IngestBatch{}, err
+	}
 	sslMode, err := normalizePGSSLMode(s.SSLMode)
 	if err != nil {
 		return domain.IngestBatch{}, err
@@ -67,12 +109,12 @@ func (s *PostgresScraper) Scrape(ctx context.Context) (domain.IngestBatch, error
 	if port == 0 {
 		port = 5432
 	}
-	schemas := s.Schemas
-	if len(schemas) == 0 {
-		schemas = []string{"public"}
+	schemas, err := validatePGSchemas(s.Schemas)
+	if err != nil {
+		return domain.IngestBatch{}, err
 	}
 
-	tables, err := queryPostgresTablesTLS(ctx, s.Host, port, s.Database, s.User, s.Password, sslMode, strings.TrimSpace(s.SSLRootCert), schemas)
+	tables, err := queryPostgresTablesTLSWithDialer(ctx, s.Host, port, s.Database, s.User, s.Password, sslMode, strings.TrimSpace(s.SSLRootCert), schemas, s.DialContext)
 	if err != nil {
 		return domain.IngestBatch{}, fmt.Errorf("postgres information_schema scrape: %w", err)
 	}
@@ -184,9 +226,16 @@ func queryPostgresTables(ctx context.Context, addr, database, user, password str
 }
 
 func queryPostgresTablesTLS(ctx context.Context, host string, port int, database, user, password, sslMode, sslRootCert string, schemas []string) ([]string, error) {
+	return queryPostgresTablesTLSWithDialer(ctx, host, port, database, user, password, sslMode, sslRootCert, schemas, nil)
+}
+
+func queryPostgresTablesTLSWithDialer(ctx context.Context, host string, port int, database, user, password, sslMode, sslRootCert string, schemas []string, dialCtx func(ctx context.Context, network, addr string) (net.Conn, error)) ([]string, error) {
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if dialCtx == nil {
+		var dialer net.Dialer
+		dialCtx = dialer.DialContext
+	}
+	conn, err := dialCtx(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
@@ -308,14 +357,12 @@ func queryPostgresTablesTLS(ctx context.Context, host string, port int, database
 
 sendQuery:
 	quotedSchemas := make([]string, 0, len(schemas))
-	for _, sc := range schemas {
-		safe := strings.ReplaceAll(strings.TrimSpace(sc), "'", "''")
-		if safe != "" {
-			quotedSchemas = append(quotedSchemas, "'"+safe+"'")
-		}
+	validSchemas, err := validatePGSchemas(schemas)
+	if err != nil {
+		return nil, err
 	}
-	if len(quotedSchemas) == 0 {
-		quotedSchemas = []string{"'public'"}
+	for _, sc := range validSchemas {
+		quotedSchemas = append(quotedSchemas, "'"+sc+"'")
 	}
 
 	sql := fmt.Sprintf(
@@ -487,6 +534,12 @@ func hmacSHA256(key, msg []byte) []byte {
 }
 
 func writePGStartup(w io.Writer, user, database string) error {
+	if err := validatePGStartupField("user", user); err != nil {
+		return err
+	}
+	if err := validatePGStartupField("database", database); err != nil {
+		return err
+	}
 	var body bytes.Buffer
 	_ = binary.Write(&body, binary.BigEndian, int32(196608)) // 3.0
 	body.WriteString("user\x00" + user + "\x00")

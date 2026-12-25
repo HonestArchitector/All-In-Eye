@@ -467,3 +467,29 @@ func TestParsePGDataRowBounds(t *testing.T) {
 		t.Fatalf("expected oversized column length error, got %v", err)
 	}
 }
+
+func TestPostgresScraperRejectsNullBytesAndInvalidSchemas(t *testing.T) {
+	cases := []struct {
+		name string
+		s    PostgresScraper
+	}{
+		{"null_in_user", PostgresScraper{Host: "db.internal", Database: "app", User: "ro\x00admin"}},
+		{"newline_in_db", PostgresScraper{Host: "db.internal", Database: "app\nDROP", User: "ro"}},
+		{"quote_in_schema", PostgresScraper{Host: "db.internal", Database: "app", User: "ro", Schemas: []string{"public' OR '1'='1"}}},
+		{"backslash_in_schema", PostgresScraper{Host: "db.internal", Database: "app", User: "ro", Schemas: []string{`public\`}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := tc.s.Scrape(context.Background()); err == nil {
+				t.Fatalf("expected validation error for %s", tc.name)
+			}
+		})
+	}
+	var buf bytes.Buffer
+	if err := writePGStartup(&buf, "ro\x00evil", "app"); err == nil {
+		t.Fatalf("expected writePGStartup to reject NUL byte in user")
+	}
+	if err := writePGStartup(&buf, "ro", "app\x00evil"); err == nil {
+		t.Fatalf("expected writePGStartup to reject NUL byte in database")
+	}
+}

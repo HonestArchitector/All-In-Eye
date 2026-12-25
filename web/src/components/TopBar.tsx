@@ -63,6 +63,7 @@ interface TopBarProps {
   onUploadKubernetes: (yamlContent: string) => void;
   onUploadCodeowners?: (content: string) => void;
   onUploadCatalog?: (yamlContent: string) => void;
+  onOpenConnect?: () => void;
   onOpenDropzone?: () => void;
   onExportPng: () => void;
   onExportSvg: () => void;
@@ -127,6 +128,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onUploadKubernetes,
   onUploadCodeowners,
   onUploadCatalog,
+  onOpenConnect,
   onOpenDropzone,
   onExportPng,
   onExportSvg,
@@ -620,6 +622,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         {!isBlankBoard && (
           <div className="dropdown">
             <button
+              data-sources-trigger="true"
               className={`btn btn-sm ${liveRefresh ? "btn-live" : ""}`}
               onClick={() => setOpenMenu((m) => (m === "sources" ? null : "sources"))}
             >
@@ -628,7 +631,23 @@ export const TopBar: React.FC<TopBarProps> = ({
               <ChevronDownIcon size={12} />
             </button>
             {openMenu === "sources" && (
-              <div className="dropdown-menu">
+              <div className="dropdown-menu" style={{ minWidth: 276 }}>
+                {isAdmin && onOpenConnect && (
+                  <>
+                    <button
+                      className="dropdown-item"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onOpenConnect();
+                      }}
+                    >
+                      <span style={{ fontWeight: 600 }}>+ Connect Infrastructure</span>
+                      <span className="dropdown-hint">Live</span>
+                    </button>
+                    <div className="dropdown-sep" />
+                  </>
+                )}
                 <button
                   className="dropdown-item"
                   disabled={isBusy || !isAdmin}

@@ -92,6 +92,14 @@ type Repository interface {
 	AppendAuditEvent(ctx context.Context, ev domain.AuditEvent) error
 	ListAuditEvents(ctx context.Context, q domain.AuditQuery) ([]domain.AuditEvent, error)
 
+	// Manually attached infrastructure scrape targets (+ Connect)
+	ListScrapeTargets(ctx context.Context) ([]domain.ScrapeTarget, error)
+	ListAllScrapeTargets(ctx context.Context) ([]domain.ScrapeTarget, error)
+	GetScrapeTarget(ctx context.Context, id string) (domain.ScrapeTarget, error)
+	SaveScrapeTarget(ctx context.Context, target domain.ScrapeTarget) error
+	DeleteScrapeTarget(ctx context.Context, id string) error
+	UpdateScrapeTargetStatus(ctx context.Context, id string, lastRun, lastSuccess *time.Time, lastError string, discoveredResources int) error
+
 	// Operations, HA & Retention
 	Ping(ctx context.Context) error
 	SchemaVersion(ctx context.Context) (int, error)

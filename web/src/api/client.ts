@@ -2,6 +2,11 @@ import type {
   AuthMe,
   BoardComment,
   BoardStatus,
+  ConnectAttachResponse,
+  ConnectProbeRequest,
+  ConnectProbeResponse,
+  ConnectTarget,
+  ConnectTargetsResponse,
   DraftOverlay,
   DraftVersion,
   ErrorGroup,
@@ -205,6 +210,39 @@ export const atlasApi = {
       "/api/scrape/run",
       { method: "POST" }
     );
+  },
+
+  listConnectTargets(): Promise<ConnectTargetsResponse> {
+    return request<ConnectTargetsResponse>("/api/connect/targets");
+  },
+
+  probeConnectTarget(req: ConnectProbeRequest): Promise<ConnectProbeResponse> {
+    return request<ConnectProbeResponse>("/api/connect/probe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    });
+  },
+
+  attachConnectTarget(req: ConnectProbeRequest): Promise<ConnectAttachResponse> {
+    return request<ConnectAttachResponse>("/api/connect/targets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    });
+  },
+
+  syncConnectTarget(id: string): Promise<{ target: ConnectTarget; topology: Topology }> {
+    return request<{ target: ConnectTarget; topology: Topology }>(
+      `/api/connect/targets/${encodeURIComponent(id)}/sync`,
+      { method: "POST" }
+    );
+  },
+
+  deleteConnectTarget(id: string): Promise<{ status: string }> {
+    return request<{ status: string }>(`/api/connect/targets/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
   },
 
   async listTopologySnapshots(): Promise<TopologySnapshotMeta[]> {

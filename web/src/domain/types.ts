@@ -425,3 +425,79 @@ export interface TelemetrySummary {
   totalErrorGroups: number;
   errorCountByService: Record<string, number>;
 }
+
+// ===== Manual + Connect Infrastructure Onboarding =====
+
+export type ConnectKind = "postgres" | "kafka" | "rabbitmq" | "redis";
+
+export interface ConnectTargetConfig {
+  host?: string;
+  port?: number;
+  database?: string;
+  username?: string;
+  sslMode?: string;
+  managementUrl?: string;
+  vhost?: string;
+  brokers?: string[];
+  excludeInternal?: boolean;
+  schemas?: string[];
+  tls?: boolean;
+}
+
+export interface ConnectTarget {
+  id: string;
+  workspaceId: string;
+  name: string;
+  kind: ConnectKind;
+  endpoint: string;
+  config: ConnectTargetConfig;
+  hasSecret: boolean;
+  createdBy?: string;
+  createdAt: string;
+  lastRunAt?: string;
+  lastSuccessAt?: string;
+  lastError?: string;
+  discoveredResources: number;
+}
+
+export interface ConnectTargetsResponse {
+  enabled: boolean;
+  allowPrivateNetworks: boolean;
+  allowedCidrsCount: number;
+  targets: ConnectTarget[];
+}
+
+export interface ConnectProbeRequest {
+  name?: string;
+  kind: ConnectKind;
+  host?: string;
+  port?: number;
+  database?: string;
+  username?: string;
+  password?: string;
+  sslMode?: string;
+  managementUrl?: string;
+  vhost?: string;
+  brokers?: string[];
+  excludeInternal?: boolean;
+  schemas?: string[];
+  tls?: boolean;
+}
+
+export interface ConnectProbeResponse {
+  ok: boolean;
+  latencyMs: number;
+  kind: string;
+  name: string;
+  endpoint: string;
+  discoveredResources: number;
+  sampleResources: string[];
+  error?: string;
+  blockedBySSRF?: boolean;
+}
+
+export interface ConnectAttachResponse {
+  target: ConnectTarget;
+  topology: Topology;
+  probeError?: string;
+}

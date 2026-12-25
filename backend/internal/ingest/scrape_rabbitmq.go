@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/netguard"
 )
+
+const maxRabbitMQResponseBytes = 4 << 20 // 4 MiB
 
 // RabbitMQScraper inspects queues and exchanges via the read-only RabbitMQ Management HTTP API.
 type RabbitMQScraper struct {
@@ -50,11 +54,21 @@ func (s *RabbitMQScraper) Scrape(ctx context.Context) (domain.IngestBatch, error
 	}
 	client := s.Client
 	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second}
+		client = netguard.NewHTTPClient(
+			netguard.Policy{AllowPrivateNetworks: true},
+			netguard.HTTPClientOptions{
+				Timeout:        8 * time.Second,
+				MaxRedirects:   0,
+				AllowedSchemes: []string{"http", "https"},
+			},
+		)
 	}
 
 	vhostSegment := ""
 	if s.VHost != "" {
+		if s.VHost == "." || s.VHost == ".." {
+			return domain.IngestBatch{}, fmt.Errorf("invalid rabbitmq vhost %q", s.VHost)
+		}
 		vhostSegment = "/" + url.PathEscape(s.VHost)
 	}
 
@@ -134,5 +148,15 @@ func (s *RabbitMQScraper) getJSON(ctx context.Context, client *http.Client, endp
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("unexpected status %d from %s", resp.StatusCode, endpoint)
 	}
-	return json.NewDecoder(resp.Body).Decode(target)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRabbitMQResponseBytes+1))
+	if err != nil {
+		return fmt.Errorf("read rabbitmq response from %s: %w", endpoint, err)
+	}
+	if len(raw) > maxRabbitMQResponseBytes {
+		return fmt.Errorf("rabbitmq response from %s exceeded %d byte limit", endpoint, maxRabbitMQResponseBytes)
+	}
+	if err := json.Unmarshal(raw, target); err != nil {
+		return fmt.Errorf("decode rabbitmq response from %s: %w", endpoint, err)
+	}
+	return nil
 }

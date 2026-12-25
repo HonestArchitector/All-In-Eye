@@ -20,6 +20,7 @@ type KafkaScraper struct {
 	TargetName      string
 	Brokers         []string
 	ExcludeInternal bool
+	DialContext     func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 func (s *KafkaScraper) Name() string {
@@ -39,7 +40,7 @@ func (s *KafkaScraper) Scrape(ctx context.Context) (domain.IngestBatch, error) {
 	var topics []string
 	var lastErr error
 	for _, broker := range s.Brokers {
-		t, err := fetchKafkaTopicsMetadataV1(ctx, strings.TrimSpace(broker), s.ExcludeInternal)
+		t, err := fetchKafkaTopicsMetadataV1WithDialer(ctx, strings.TrimSpace(broker), s.ExcludeInternal, s.DialContext)
 		if err == nil {
 			topics = t
 			lastErr = nil
@@ -77,8 +78,15 @@ func (s *KafkaScraper) Scrape(ctx context.Context) (domain.IngestBatch, error) {
 // fetchKafkaTopicsMetadataV1 sends a MetadataRequest (API Key 3, Version 1) with null topics array (-1)
 // to fetch all topics from the broker and parses the MetadataResponse v1 payload.
 func fetchKafkaTopicsMetadataV1(ctx context.Context, addr string, excludeInternal bool) ([]string, error) {
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	return fetchKafkaTopicsMetadataV1WithDialer(ctx, addr, excludeInternal, nil)
+}
+
+func fetchKafkaTopicsMetadataV1WithDialer(ctx context.Context, addr string, excludeInternal bool, dialCtx func(ctx context.Context, network, addr string) (net.Conn, error)) ([]string, error) {
+	if dialCtx == nil {
+		var dialer net.Dialer
+		dialCtx = dialer.DialContext
+	}
+	conn, err := dialCtx(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +134,8 @@ func fetchKafkaTopicsMetadataV1(ctx context.Context, addr string, excludeInterna
 	return parseKafkaMetadataResponseV1(payload, excludeInternal)
 }
 
+const maxKafkaItems = 50000
+
 func parseKafkaMetadataResponseV1(payload []byte, excludeInternal bool) ([]string, error) {
 	r := bytes.NewReader(payload)
 
@@ -139,6 +149,9 @@ func parseKafkaMetadataResponseV1(payload []byte, excludeInternal bool) ([]strin
 	var brokerCount int32
 	if err := binary.Read(r, binary.BigEndian, &brokerCount); err != nil {
 		return nil, err
+	}
+	if brokerCount < 0 || brokerCount > maxKafkaItems {
+		return nil, fmt.Errorf("invalid kafka broker count: %d", brokerCount)
 	}
 	for i := int32(0); i < brokerCount; i++ {
 		var nodeID int32
@@ -168,8 +181,18 @@ func parseKafkaMetadataResponseV1(payload []byte, excludeInternal bool) ([]strin
 	if err := binary.Read(r, binary.BigEndian, &topicCount); err != nil {
 		return nil, err
 	}
+	if topicCount < 0 || topicCount > maxKafkaItems {
+		return nil, fmt.Errorf("invalid kafka topic count: %d", topicCount)
+	}
+	initialCap := int(topicCount)
+	if maxCap := r.Len() / 4; initialCap > maxCap {
+		initialCap = maxCap
+	}
+	if initialCap < 0 {
+		initialCap = 0
+	}
 
-	topics := make([]string, 0, topicCount)
+	topics := make([]string, 0, initialCap)
 	for i := int32(0); i < topicCount; i++ {
 		var errCode int16
 		if err := binary.Read(r, binary.BigEndian, &errCode); err != nil {
@@ -188,6 +211,9 @@ func parseKafkaMetadataResponseV1(payload []byte, excludeInternal bool) ([]strin
 		var partCount int32
 		if err := binary.Read(r, binary.BigEndian, &partCount); err != nil {
 			return nil, err
+		}
+		if partCount < 0 || partCount > maxKafkaItems {
+			return nil, fmt.Errorf("invalid kafka partition count: %d", partCount)
 		}
 		for p := int32(0); p < partCount; p++ {
 			// error_code(2) + partition_id(4) + leader(4) = 10 bytes

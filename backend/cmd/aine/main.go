@@ -18,6 +18,7 @@ import (
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/config"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/ingest"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/netguard"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/notify"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/store"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/telemetry"
@@ -173,6 +174,78 @@ func main() {
 	}
 	configureEnterprise(apiSrv, cfg, logger)
 
+	// Configure manual + Connect infrastructure onboarding and mandatory SSRF guard.
+	connectEnabled := true
+	if cfg.Connect.Enabled != nil {
+		connectEnabled = *cfg.Connect.Enabled
+	}
+	if raw := strings.TrimSpace(firstEnv("", "AINE_CONNECT_ENABLED")); raw != "" {
+		connectEnabled = raw == "1" || strings.EqualFold(raw, "true")
+	}
+	connectAllowPrivate := cfg.Connect.AllowPrivateNetworks
+	if raw := strings.TrimSpace(firstEnv("", "AINE_CONNECT_ALLOW_PRIVATE")); raw != "" {
+		connectAllowPrivate = raw == "1" || strings.EqualFold(raw, "true")
+	}
+	rawCIDRs := cfg.Connect.AllowedCIDRs
+	if raw := strings.TrimSpace(firstEnv("", "AINE_CONNECT_ALLOWED_CIDRS")); raw != "" {
+		rawCIDRs = strings.Split(raw, ",")
+	}
+	allowedCIDRs, err := netguard.ParseCIDRs(rawCIDRs)
+	if err != nil {
+		logger.Error("invalid connect allowed CIDRs", "error", err)
+		os.Exit(1)
+	}
+	connectKey := strings.TrimSpace(cfg.Connect.EncryptionKey)
+	if raw := strings.TrimSpace(firstEnv("", "AINE_CONNECT_ENCRYPTION_KEY")); raw != "" {
+		connectKey = raw
+	}
+	allowPlaintextSecrets := cfg.Connect.AllowPlaintextSecrets
+	if raw := strings.TrimSpace(firstEnv("", "AINE_CONNECT_ALLOW_PLAINTEXT_SECRETS")); raw != "" {
+		allowPlaintextSecrets = raw == "1" || strings.EqualFold(raw, "true")
+	}
+	var secretBox *netguard.SecretBox
+	if connectKey != "" {
+		secretBox, err = netguard.NewSecretBox(connectKey, false)
+		if err != nil {
+			logger.Error("failed to initialize connect encryption key", "error", err)
+			os.Exit(1)
+		}
+	} else if cfg.Auth.Enabled && !allowPlaintextSecrets {
+		if connectEnabled {
+			logger.Error("connect encryption key is required when auth is enabled; disabling + Connect (set connect.encryptionKey / AINE_CONNECT_ENCRYPTION_KEY or opt in with connect.allowPlaintextSecrets: true)")
+		}
+		connectEnabled = false
+		secretBox, err = netguard.NewSecretBox("", true)
+		if err != nil {
+			logger.Error("failed to initialize fallback secret box", "error", err)
+			os.Exit(1)
+		}
+	} else {
+		secretBox, err = netguard.NewSecretBox("", true)
+		if err != nil {
+			logger.Error("failed to initialize connect secret box", "error", err)
+			os.Exit(1)
+		}
+		if connectEnabled {
+			logger.Warn("connect encryption key is not set; stored target passwords will use plaintext prefix")
+		}
+	}
+	apiSrv.SetConnectOptions(api.ConnectOptions{
+		Enabled: connectEnabled,
+		Policy: netguard.Policy{
+			AllowPrivateNetworks: connectAllowPrivate,
+			AllowedCIDRs:         allowedCIDRs,
+		},
+		ProbeTimeout:           cfg.Connect.ParseProbeTimeout(),
+		MaxTargetsPerWorkspace: cfg.Connect.MaxTargetsPerWorkspace,
+		SecretBox:              secretBox,
+	})
+	logger.Info("configured + Connect SSRF guard",
+		"enabled", connectEnabled,
+		"allow_private", connectAllowPrivate,
+		"allowed_cidrs", len(allowedCIDRs),
+	)
+
 	// High-throughput OTLP Batch Aggregator (decouples span ingest from synchronous SQL writes).
 	agg := ingest.NewBatchAggregator(repo, ingest.AggregatorOptions{
 		FlushInterval: cfg.OTLP.ParseFlushInterval(),
@@ -198,8 +271,12 @@ func main() {
 	retPolicy := cfg.Retention.ParseRetentionPolicy()
 	hasRetention := retPolicy.NodeTTL > 0 || retPolicy.SnapshotTTL > 0 || retPolicy.AuditTTL > 0
 
-	if scrapeMgr != nil || hasRetention {
-		go runLeaderLoops(bgCtx, logger, repo, scrapeMgr, cfg.Scrape.ParseInterval(), retPolicy, hasRetention)
+	if scrapeMgr != nil || connectEnabled || hasRetention {
+		var syncConnectFn func(context.Context)
+		if connectEnabled {
+			syncConnectFn = apiSrv.SyncAllConnectTargets
+		}
+		go runLeaderLoops(bgCtx, logger, repo, scrapeMgr, syncConnectFn, cfg.Scrape.ParseInterval(), retPolicy, hasRetention)
 	}
 
 	// Optional OTLP/gRPC (h2c) server on :4317
@@ -293,6 +370,7 @@ func runLeaderLoops(
 	logger *slog.Logger,
 	repo store.Repository,
 	scrapeMgr *ingest.ScrapeManager,
+	syncConnect func(context.Context),
 	scrapeInterval time.Duration,
 	retPolicy domain.RetentionPolicy,
 	hasRetention bool,
@@ -306,7 +384,7 @@ func runLeaderLoops(
 			logger.Warn("leader election check failed, will retry", "error", err)
 		} else if acquired {
 			logger.Info("acquired HA leader lock for background jobs")
-			executeLeaderWork(ctx, logger, repo, scrapeMgr, scrapeInterval, retPolicy, hasRetention)
+			executeLeaderWork(ctx, logger, repo, scrapeMgr, syncConnect, scrapeInterval, retPolicy, hasRetention)
 			release()
 			return
 		}
@@ -323,13 +401,19 @@ func executeLeaderWork(
 	logger *slog.Logger,
 	repo store.Repository,
 	scrapeMgr *ingest.ScrapeManager,
+	syncConnect func(context.Context),
 	scrapeInterval time.Duration,
 	retPolicy domain.RetentionPolicy,
 	hasRetention bool,
 ) {
 	var scrapeCh <-chan time.Time
-	if scrapeMgr != nil {
-		scrapeMgr.RunAll(ctx)
+	if scrapeMgr != nil || syncConnect != nil {
+		if scrapeMgr != nil {
+			scrapeMgr.RunAll(ctx)
+		}
+		if syncConnect != nil {
+			syncConnect(ctx)
+		}
 		t := time.NewTicker(scrapeInterval)
 		defer t.Stop()
 		scrapeCh = t.C
@@ -348,7 +432,12 @@ func executeLeaderWork(
 		case <-ctx.Done():
 			return
 		case <-scrapeCh:
-			scrapeMgr.RunAll(ctx)
+			if scrapeMgr != nil {
+				scrapeMgr.RunAll(ctx)
+			}
+			if syncConnect != nil {
+				syncConnect(ctx)
+			}
 		case <-retCh:
 			runRetentionOnce(ctx, logger, repo, retPolicy)
 		}

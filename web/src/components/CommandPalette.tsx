@@ -32,9 +32,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const skipRestoreFocusRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
+    skipRestoreFocusRef.current = false;
     restoreFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setQuery("");
@@ -46,9 +48,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       window.cancelAnimationFrame(raf);
       const prev = restoreFocusRef.current;
       restoreFocusRef.current = null;
-      if (prev && prev.isConnected) {
+      if (!skipRestoreFocusRef.current && prev && prev.isConnected) {
         prev.focus();
       }
+      skipRestoreFocusRef.current = false;
     };
   }, [open]);
 
@@ -142,6 +145,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       e.preventDefault();
       const target = flat[activeIndex] ?? flat[0];
       if (target) {
+        skipRestoreFocusRef.current = true;
         onExecute(target);
         onClose();
       }
@@ -202,6 +206,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                       className={`cmdk-item ${isActive ? "cmdk-item-active" : ""}`}
                       onMouseEnter={() => setActiveIndex(idx)}
                       onClick={() => {
+                        skipRestoreFocusRef.current = true;
                         onExecute(item);
                         onClose();
                       }}
