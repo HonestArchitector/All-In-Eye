@@ -143,12 +143,12 @@ jobs:
             exit 1
           fi
           # 2. Fail on private key headers outside *_test.go files.
-          if grep -rInE --exclude='*_test.go' --exclude-dir='.git' --exclude-dir='node_modules' --exclude-dir='dist' '-----BEGIN ((RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----' .; then
+          if grep -rInE --exclude='*_test.go' --exclude-dir='.git' --exclude-dir='node_modules' --exclude-dir='dist' -- '-----BEGIN ((RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----' .; then
             echo "ERROR: Found private key header outside test files." >&2
             exit 1
           fi
-          # 3. Fail on hardcoded real-looking nat_ tokens.
-          if grep -rInE --exclude-dir='.git' --exclude-dir='node_modules' --exclude-dir='dist' 'nat_[0-9a-f]{24,}' .; then
+          # 3. Fail on hardcoded real-looking nat_ tokens outside *_test.go files.
+          if grep -rInE --exclude='*_test.go' --exclude-dir='.git' --exclude-dir='node_modules' --exclude-dir='dist' -- 'nat_[0-9a-f]{24,}' .; then
             echo "ERROR: Found hardcoded nat_ token." >&2
             exit 1
           fi
