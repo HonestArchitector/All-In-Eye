@@ -279,7 +279,7 @@ func (s *Server) handleDemoSeed(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleIngestCompose(w http.ResponseWriter, r *http.Request) {
-	body, err := readLimitedBody(w, r)
+	body, err := readLimitedBodyN(w, r, 2<<20)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -619,7 +619,7 @@ func (s *Server) handleDeleteTopologySnapshot(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.recordAudit(r, "draft.delete", id, http.StatusOK)
+	s.recordAudit(r, "snapshot.delete", id, http.StatusOK)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
@@ -698,8 +698,12 @@ func (s *Server) handleStaticWeb(w http.ResponseWriter, r *http.Request) {
 }
 
 func readLimitedBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	return readLimitedBodyN(w, r, maxBodyBytes)
+}
+
+func readLimitedBodyN(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
 	defer func() { _ = r.Body.Close() }()
-	return io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	return io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

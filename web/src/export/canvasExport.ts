@@ -1,6 +1,7 @@
 /**
  * Pure client-side SVG and high-DPI (2x) PNG export from the rendered Atlas SVG element.
  */
+import { sanitizeSvgElement } from "./svgSanitize.ts";
 
 function serializeSvg(svgEl: SVGSVGElement, bgColor: string): { xml: string; width: number; height: number } {
   const clone = svgEl.cloneNode(true) as SVGSVGElement;
@@ -25,6 +26,7 @@ function serializeSvg(svgEl: SVGSVGElement, bgColor: string): { xml: string; wid
   bg.setAttribute("height", "100%");
   bg.setAttribute("fill", bgColor);
   clone.insertBefore(bg, clone.firstChild);
+  sanitizeSvgElement(clone);
 
   const xml = new XMLSerializer().serializeToString(clone);
   return { xml, width, height };

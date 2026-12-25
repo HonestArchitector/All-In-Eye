@@ -132,6 +132,11 @@ func main() {
 				"proxy_sso", cfg.Auth.TrustedProxyHeaders,
 				"trusted_proxy_cidrs", len(cfg.Auth.TrustedProxyCIDRs),
 			)
+		} else if len(cfg.Auth.TrustedProxyCIDRs) > 0 {
+			apiSrv.SetAuthenticator(auth.NewAuthenticator(cfg.Auth))
+			logger.Info("trusted proxy CIDRs configured for client IP resolution (RBAC disabled)",
+				"trusted_proxy_cidrs", len(cfg.Auth.TrustedProxyCIDRs),
+			)
 		}
 	}
 
@@ -161,8 +166,10 @@ func main() {
 		Logger:              logger,
 	})
 	if len(cfg.Notifications.Webhooks) > 0 {
-		apiSrv.SetNotifier(notify.NewDispatcher(cfg.Notifications.Webhooks))
-		logger.Info("configured notification webhooks", "count", len(cfg.Notifications.Webhooks))
+		apiSrv.SetNotifier(notify.NewDispatcherWithOptions(cfg.Notifications.Webhooks, notify.Options{
+			AllowPrivateNetworks: cfg.Notifications.AllowPrivateWebhooks,
+		}))
+		logger.Info("configured notification webhooks", "count", len(cfg.Notifications.Webhooks), "allow_private", cfg.Notifications.AllowPrivateWebhooks)
 	}
 	configureEnterprise(apiSrv, cfg, logger)
 
@@ -423,13 +430,15 @@ func buildScrapers(cfg config.AtlasConfig) []ingest.Scraper {
 	}
 	for _, p := range cfg.Scrape.Postgres {
 		out = append(out, &ingest.PostgresScraper{
-			TargetName: p.Name,
-			Host:       p.Host,
-			Port:       p.Port,
-			Database:   p.Database,
-			User:       p.User,
-			Password:   p.Password,
-			Schemas:    p.Schemas,
+			TargetName:  p.Name,
+			Host:        p.Host,
+			Port:        p.Port,
+			Database:    p.Database,
+			User:        p.User,
+			Password:    p.Password,
+			SSLMode:     p.SSLMode,
+			SSLRootCert: p.SSLRootCert,
+			Schemas:     p.Schemas,
 		})
 	}
 	for _, d := range cfg.Scrape.Docker {

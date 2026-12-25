@@ -4,15 +4,25 @@
 #
 # Storage backend:
 #   - Default (Docker MVP): -db ./data/aine.db (SQLite)
-#   - PostgreSQL HA: -db postgres://aine:${PG_PASSWORD}@postgres:5432/aine?sslmode=disable
+#   - PostgreSQL HA: -db postgres://aine:${PG_PASSWORD}@postgres:5432/aine?sslmode=verify-full
 
 auth:
   # Keep false for single-team local Docker mode (open access).
+  # Set true for shared or production environments.
   enabled: false
-  # HS256 secret for JWT Bearer tokens (optional).
+  # HS256 secret for JWT Bearer tokens (optional; prefer security.jwtSecretFile in production).
   jwtSecret: "${AINE_JWT_SECRET}"
+  # Optional JWT claim checks (exp is always mandatory).
+  # jwtIssuer: "https://idp.internal.example"
+  # jwtAudience: "all-in-eye"
   # Trust reverse-proxy SSO headers (oauth2-proxy, Keycloak, Pomerium, Authelia, Cloudflare Access).
-  trustedProxyHeaders: true
+  # Server refuses to start if trustedProxyHeaders is true with empty trustedProxyCidrs.
+  trustedProxyHeaders: false
+  # Reverse-proxy / ingress CIDRs allowed to supply X-Auth-* and X-Forwarded-For.
+  # Also honored for clientIP() rate limiting and audit logs even when auth.enabled is false.
+  # trustedProxyCidrs:
+  #   - "10.0.0.0/8"
+  #   - "127.0.0.1/32"
   defaultRole: viewer
   adminGroups:
     - platform-admins
@@ -21,10 +31,58 @@ auth:
     - backend-engineers
   tokens:
     - name: ci-ingestor
+      # Prefer SHA-256 hex digest (`tokenHash`) or revocable DB tokens via POST /api/tokens.
       token: "${AINE_CI_TOKEN}"
       role: editor
       workspaces:
         - default
+
+security:
+  # Explicit origin allowlists (no wildcard "*" by default).
+  corsAllowedOrigins: []
+  embedAllowedOrigins: []
+  # Per-IP token-bucket rate limiting (separate bucket for HTTP/gRPC OTLP ingest).
+  rateLimitRps: 50
+  rateLimitBurst: 100
+  otlpRateLimitRps: 200
+  otlpRateLimitBurst: 400
+  # Optional secret file mount (alternative to auth.jwtSecret env var).
+  # jwtSecretFile: "/var/run/secrets/aine/jwt-secret"
+  # Optional dedicated internal Prometheus /metrics listener (or -metrics-addr / AINE_METRICS_ADDR).
+  # metricsAddr: ":9090"
+
+telemetry:
+  # Default false: strips log bodies & stacktraces and filters span/log attrs to an architectural allowlist.
+  # Set true (or env AINE_STORE_RAW_LOGS=true) to retain PII-scrubbed bodies/stacktraces in RAM.
+  storeRawLogs: false
+  maxTraces: 2000
+  maxSpansPerTrace: 256
+  maxLogs: 5000
+  maxErrorGroups: 1000
+
+otlp:
+  # Optional OTLP/gRPC (h2c) listener address (empty disables gRPC listener).
+  grpcAddr: ":4317"
+  flushInterval: "3s"
+  maxPending: 500
+
+retention:
+  nodeTtl: "168h"
+  snapshotTtl: "720h"
+  auditTtl: "2160h"
+  cleanupPeriod: "1h"
+
+notifications:
+  # SSRF defense: private, loopback, and CGNAT (100.64.0.0/10) webhook targets are blocked by default.
+  # Set true only if delivering to internal RFC1918/loopback targets (link-local & cloud metadata stay blocked).
+  allowPrivateWebhooks: false
+  webhooks: []
+  # - name: platform-alerts
+  #   format: slack # generic | slack | teams | telegram
+  #   url: "${SLACK_WEBHOOK_URL}"
+  #   events:
+  #     - topology.drift
+  #     - draft.status_changed
 
 scrape:
   interval: 60s
@@ -40,6 +98,7 @@ scrape:
       managementUrl: http://localhost:15672
       username: guest
       password: ${RABBITMQ_PASSWORD}
+      # passwordFile: "/var/run/secrets/aine/rabbitmq-password"
       vhost: "/"
 
   postgres:
@@ -49,6 +108,11 @@ scrape:
       database: app
       user: aine_readonly
       password: ${POSTGRES_PASSWORD}
+      # passwordFile: "/var/run/secrets/aine/postgres-password"
+      # TLS mode: disable | prefer (default) | require | verify-ca | verify-full
+      sslMode: verify-full
+      # Optional PEM CA bundle for verify-ca / verify-full (defaults to system CA pool).
+      # sslRootCert: "/etc/ssl/certs/postgres-ca.pem"
       schemas:
         - public
 
@@ -58,7 +122,9 @@ scrape:
 
   kubernetes:
     - name: In-Cluster K8s
-      # Omit apiServer and token when running inside Kubernetes with a ServiceAccount.
+      # Omit apiServer and token when running inside Kubernetes with a ServiceAccount
+      # (requires automountServiceAccountToken: true and read-only RBAC).
+      # tokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token"
       namespaces:
         - default
         - production

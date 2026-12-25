@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { atlasApi, setApiWorkspace } from "./api/client";
 import { AtlasCanvas } from "./components/AtlasCanvas";
+import { DropzoneView } from "./components/DropzoneView";
 import { ExplorerSidebar } from "./components/ExplorerSidebar";
 import { FlowPlayerBar } from "./components/FlowPlayerBar";
 import { InspectorPanel, type Selection } from "./components/InspectorPanel";
@@ -42,6 +43,7 @@ import type {
   Workspace,
 } from "./domain/types";
 import { downloadPng2x, downloadSvg } from "./export/canvasExport";
+import { isDropzoneDisabled } from "./dropzone/runDropzoneWorker";
 import { computeStyle2Layout } from "./layout/style2Layout";
 import { ATLAS_THEME_TOKENS } from "./theme/tokens";
 
@@ -117,6 +119,11 @@ export const App: React.FC = () => {
   const [flowStepIndex, setFlowStepIndex] = useState(0);
   const [boardVersions, setBoardVersions] = useState<DraftVersion[]>([]);
   const embedMode = useMemo(() => Boolean(parseDeepLink(window.location.search).embed), []);
+  const dropzoneDisabled = isDropzoneDisabled(window.location.search);
+  const [dropzoneMode, setDropzoneMode] = useState<boolean>(() => {
+    const link = parseDeepLink(window.location.search);
+    return Boolean(link.dropzone);
+  });
   const deepLinkAppliedRef = useRef(false);
   const initialDemoRedirectRef = useRef(false);
   const activeWorkspaceIdRef = useRef(activeWorkspaceId);
@@ -135,10 +142,25 @@ export const App: React.FC = () => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const loadGenRef = useRef(0);
+  const toastTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast(null), 2600);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -151,6 +173,7 @@ export const App: React.FC = () => {
   }, [theme]);
 
   const loadAll = useCallback(async () => {
+    if (dropzoneMode) return;
     const gen = ++loadGenRef.current;
     const link = parseDeepLink(window.location.search);
     if (link.share) {
@@ -216,14 +239,37 @@ export const App: React.FC = () => {
       if (gen !== loadGenRef.current) return;
       showToast(`Failed to load topology: ${(err as Error).message}`);
     }
+  }, [dropzoneMode, showToast]);
+
+  const enterDropzoneMode = useCallback(() => {
+    if (isDropzoneDisabled(window.location.search)) {
+      showToast("Local Dropzone is disabled by configuration (?dropzone=0).");
+      return;
+    }
+    setActiveBoardId(null);
+    setLiveRefresh(false);
+    setDropzoneMode(true);
+    const url = new URL(window.location.href);
+    url.searchParams.set("dropzone", "1");
+    url.searchParams.delete("mode");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
   }, [showToast]);
 
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+  const exitDropzoneMode = useCallback(() => {
+    setDropzoneMode(false);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("dropzone");
+    url.searchParams.delete("mode");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }, []);
 
   useEffect(() => {
-    if (!liveRefresh) return;
+    if (dropzoneMode) return;
+    void loadAll();
+  }, [dropzoneMode, loadAll]);
+
+  useEffect(() => {
+    if (!liveRefresh || dropzoneMode) return;
     const id = window.setInterval(() => {
       const gen = loadGenRef.current;
       void Promise.all([
@@ -242,9 +288,10 @@ export const App: React.FC = () => {
         .catch(() => {});
     }, 5000);
     return () => window.clearInterval(id);
-  }, [liveRefresh]);
+  }, [dropzoneMode, liveRefresh]);
 
   useEffect(() => {
+    if (dropzoneMode) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const inInput =
@@ -302,7 +349,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeDiff, focusTarget, selection, heuristicsEnabled, drilldownService, activeBoardId]);
+  }, [dropzoneMode, activeDiff, focusTarget, selection, heuristicsEnabled, drilldownService, activeBoardId]);
 
   const activeBoard = useMemo(
     () => boards.find((b) => b.id === activeBoardId) ?? null,
@@ -495,7 +542,7 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
-    if (!activeBoardId) {
+    if (dropzoneMode || !activeBoardId) {
       setBoardVersions([]);
       return;
     }
@@ -503,7 +550,7 @@ export const App: React.FC = () => {
       .listDraftVersions(activeBoardId)
       .then(setBoardVersions)
       .catch(() => setBoardVersions([]));
-  }, [activeBoardId]);
+  }, [activeBoardId, dropzoneMode]);
 
   const activeFlow = useMemo(
     () => flows.find((f) => f.id === activeFlowId) ?? null,
@@ -1199,6 +1246,21 @@ export const App: React.FC = () => {
   const telemetryOffsetPx = telemetryOpenVisible ? `${compactTelemetryHeight + 14}px` : "0px";
   const panelBottomReservePx = telemetryOpenVisible ? `${compactTelemetryHeight + 28}px` : "78px";
 
+  if (dropzoneMode) {
+    return (
+      <>
+        <DropzoneView
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+          onExitDropzone={exitDropzoneMode}
+          disabled={dropzoneDisabled}
+          onNotify={showToast}
+        />
+        {toast && <div className="toast">{toast}</div>}
+      </>
+    );
+  }
+
   return (
     <div
       className="app-shell"
@@ -1279,6 +1341,14 @@ export const App: React.FC = () => {
           onResetWorkspace={() => void handleResetWorkspace()}
           onUploadCompose={handleUploadCompose}
           onUploadKubernetes={handleUploadKubernetes}
+          onOpenDropzone={
+            dropzoneDisabled
+              ? undefined
+              : () => {
+                  if (!confirmLeaveDirtyBoard()) return;
+                  enterDropzoneMode();
+                }
+          }
           onExportPng={handleExportPng}
           onExportSvg={handleExportSvg}
           onExportMermaid={handleExportMermaid}
@@ -1479,13 +1549,24 @@ export const App: React.FC = () => {
                 >
                   Import Kubernetes YAML
                 </button>
+                {!dropzoneDisabled && (
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      if (!confirmLeaveDirtyBoard()) return;
+                      enterDropzoneMode();
+                    }}
+                  >
+                    Local Dropzone (Private)
+                  </button>
+                )}
                 <button className="btn" onClick={() => void handleCreateBlankBoard()} disabled={isBusy}>
                   + Blank Board
                 </button>
               </div>
               <div className="onboarding-tips">
-                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <span>
+                <div className="onboarding-otlp-row">
+                  <span className="onboarding-otlp-text">
                     <strong>Live OpenTelemetry:</strong>{" "}
                     <code>OTEL_EXPORTER_OTLP_TRACES_ENDPOINT={window.location.origin}/v1/traces</code>
                   </span>

@@ -16,7 +16,7 @@ flowchart TB
         Headers["Security Headers<br/>CSP · HSTS · X-Frame-Options · nosniff"]
         CORS["Strict CORS Allowlist<br/>(corsAllowedOrigins)"]
         Rate["Per-IP Token-Bucket Rate Limiter<br/>(API Bucket + OTLP Bucket across /v1/traces,<br/>/v1/logs, /v1/metrics & gRPC :4317)"]
-        Caps["Size & Compression Ceilings<br/>10 MiB Body Cap · 32 MiB Gzip Ceiling<br/>(Header & Magic-Byte Detection)"]
+        Caps["Size, YAML & Compression Ceilings<br/>10 MiB Global Cap · 2 MiB YAML Cap (AST Guard)<br/>32 MiB Gzip Ceiling (Header & Magic-Byte Detection)"]
     end
 
     subgraph AuthN["2. Authentication & RBAC (internal/auth)"]
@@ -26,14 +26,19 @@ flowchart TB
     end
 
     subgraph Privacy["3. Privacy-by-Design Ingest (internal/ingest · internal/telemetry)"]
-        PII["Best-Effort PII Scrubber & Normalizer<br/>Redacts Keys · DSNs · JWTs · Secrets · PANs<br/>Emails · Phones · SNILS/INN · IPs · SQL Literals<br/>Drops Auth/Cookie/Query Headers"]
+        PII["Best-Effort PII Scrubber & Normalizer<br/>Redacts Keys · DSNs · JWTs · Secrets · PANs<br/>Emails · Phones · SNILS/INN · IPs · SQL Literals<br/>Messaging/DB/Peer Labels · Drops Auth/Cookie/Query"]
         Bounds["Bounded Buffering & Raw-Log Gate<br/>telemetry.storeRawLogs: false (Default)<br/>Bounded RingBuffer & BatchAggregator Workers"]
         PII --> Bounds
     end
 
-    subgraph Persistence["4. Hardened Storage & HA (Non-Root 10001:10001)"]
-        DB[("PostgreSQL HA / SQLite<br/>pg_try_advisory_lock Leader Election<br/>App-Level Workspace Isolation (RLS in Enterprise)")]
-        Audit["Append-Only Audit Log<br/>(audit_events · 14 Action Categories)"]
+    subgraph Outbound["4. Outbound & UI Safety (internal/notify · web/src/domain/url.ts)"]
+        SSRF["SSRF-Hardened Webhook Dialer<br/>DNS Rebinding Defense · Proxy Disabled<br/>Blocks Link-Local/Metadata & Private by Default"]
+        URLSafe["External URL Sanitization<br/>http:/https: Only · noopener noreferrer<br/>(K8s Annotations & Web UI Catalog Links)"]
+    end
+
+    subgraph Persistence["5. Hardened Storage & HA (Non-Root 10001:10001)"]
+        DB[("PostgreSQL HA / SQLite<br/>TLS 1.2+ Scraper & SCRAM-SHA-256 Verified<br/>pg_try_advisory_lock Leader Election<br/>App-Level Workspace Isolation (RLS in Enterprise)")]
+        Audit["Append-Only Audit Log<br/>(audit_events · 15 Action Strings)"]
         TTL["Automated TTL Retention<br/>(nodeTtl · snapshotTtl · auditTtl)"]
     end
 
@@ -41,15 +46,17 @@ flowchart TB
     AuthN --> Privacy
     Privacy --> DB
     AuthN --> Audit
+    AuthN -.->|"Opt-In Only"| Outbound
     TTL --> DB
 ```
 
 ### Core Guarantees
 
 - **Zero Phone-Home:** All In Eye runs 100% inside your own Docker host, Kubernetes cluster, or air-gapped VPC. No telemetry, topology data, or external beacons leave your infrastructure. Both UI fonts (**Inter** and **JetBrains Mono**) are bundled inside the binary via `@fontsource/*` with zero external CDN requests.
-- **Least-Privilege Runtime:**
-  - The official Docker image runs as non-root user `10001:10001` (`aine`).
-  - Kubernetes manifests (`deploy/k8s/aine-deployment.yaml` and `deploy/helm/aine/`) enforce `runAsNonRoot: true`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `seccompProfile.type: RuntimeDefault`, and `capabilities.drop: ["ALL"]`.
+- **Least-Privilege Runtime & Build Hygiene:**
+  - The `Dockerfile` installs frontend dependencies strictly from the lockfile (`COPY web/package.json web/package-lock.json ./` + `RUN npm ci`) and runs the final static Go binary as non-root user `10001:10001` (`aine`). Base image tags in the `Dockerfile` are **not** currently digest-pinned; pinning `@sha256` digests in CI/release builds (for example, via Renovate or Dependabot) is recommended.
+  - Kubernetes manifests (`deploy/k8s/aine-deployment.yaml`) pin the `:1.0.0` release tag, default `automountServiceAccountToken: false` (enable only for in-cluster Kubernetes API scraping), and enforce `runAsNonRoot: true`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `seccompProfile.type: RuntimeDefault`, and `capabilities.drop: ["ALL"]`.
+  - The Helm chart (`deploy/helm/aine/`) adds optional `image.digest` pinning (renders `repository@digest` when set), defaults `serviceAccount.automountServiceAccountToken: false` and `serviceAccount.rbacReadCluster: false`, and enables a default **`NetworkPolicy`** (`networkPolicy.enabled: true`) restricting ingress to `service.httpPort` (`8080`) / `service.otlpGrpcPort` (`4317`) (optionally scoped via `networkPolicy.ingressNamespaces`) and egress to DNS port `53` UDP/TCP (`networkPolicy.egressAllowDNS: true`) plus explicit `networkPolicy.egressAllowCIDRs`.
 - **Metadata-First Persistence & Opt-In Raw Telemetry:** The database stores architectural metadata (service names, tables, topics, normalized routes, RED latency/error aggregates) — **never** raw SQL result rows, HTTP request/response bodies, or message payloads. Live trace/log inspection lives strictly in a bounded in-memory `RingBuffer`, and raw log bodies and stacktraces are stripped by default (`telemetry.storeRawLogs: false`).
 
 ---
@@ -103,7 +110,7 @@ security:
 Integrate with `oauth2-proxy`, Keycloak, Pomerium, Authelia, or Cloudflare Access by setting `auth.trustedProxyHeaders: true` (`X-Auth-User`, `X-Auth-Email`, `X-Auth-Role`, `X-Auth-Groups`, `X-Auth-Workspaces`).
 
 > [!CAUTION]
-> Whenever `auth.trustedProxyHeaders: true` is enabled, **always** configure `auth.trustedProxyCidrs` (for example, `["10.0.0.0/8", "127.0.0.1/32"]`). The server **refuses to start** if `trustedProxyHeaders: true` is set with an empty `trustedProxyCidrs` list, and `IsTrustedProxy` fails closed so `X-Auth-*` and `X-Forwarded-For` headers are accepted **exclusively** from your reverse proxy or ingress controller. When resolving client IPs for rate limiting and audit logs, `X-Forwarded-For` is walked **right-to-left**, skipping configured `trustedProxyCidrs` so spoofed leftmost header values cannot bypass per-IP controls.
+> Whenever `auth.trustedProxyHeaders: true` is enabled, **always** configure `auth.trustedProxyCidrs` (for example, `["10.0.0.0/8", "127.0.0.1/32"]`). The server **refuses to start** if `trustedProxyHeaders: true` is set with an empty `trustedProxyCidrs` list, and `IsTrustedProxy` fails closed so `X-Auth-*` and `X-Forwarded-For` headers are accepted **exclusively** from your reverse proxy or ingress controller. When resolving client IPs for rate limiting and audit logs, `X-Forwarded-For` is walked **right-to-left**, skipping configured `trustedProxyCidrs` so spoofed leftmost header values cannot bypass per-IP controls. `auth.trustedProxyCidrs` is also honored for `clientIP()` resolution **even when `auth.enabled: false`** (useful when deploying behind a reverse proxy in open single-team mode).
 
 ### Authenticated Comment Author Binding
 
@@ -131,11 +138,68 @@ Configure `security:` in `aine.yaml`:
   - HTTP `POST /v1/traces`, `POST /v1/logs`, and `POST /v1/metrics` (returns `429 Too Many Requests` with `Retry-After: 1`).
   - gRPC `:4317` `TraceService/Export` (returns gRPC status **`8` / `RESOURCE_EXHAUSTED`** **before reading the request body**).
   - Health probes (`/healthz`, `/readyz`, `/api/health`) bypass rate limiting so orchestrators never receive `429`.
-- **Body Size & Decompression Ceilings:** Every HTTP endpoint enforces a **`10 MiB`** body limit via `http.MaxBytesReader`. OTLP HTTP endpoints (`/v1/traces`, `/v1/logs`, `/v1/metrics`) and gRPC frames enforce a **`32 MiB`** decompressed gzip ceiling (protecting against zip bombs). Gzip payloads are detected both by `Content-Encoding: gzip` and by magic bytes (`0x1f 0x8b`).
+- **Body Size, YAML Bomb Guard & Decompression Ceilings:**
+  - Global HTTP endpoints enforce a **`10 MiB`** body limit via `http.MaxBytesReader`.
+  - **`POST /api/ingest/compose`** and **`POST /api/ingest/k8s`** enforce a stricter **`2 MiB`** HTTP body limit (`readLimitedBodyN`).
+  - Before decoding, `backend/internal/ingest/yaml_guard.go` walks raw `yaml.Node` ASTs **without expanding aliases** to block billion-laughs / YAML bomb DoS payloads:
+
+  | YAML Guard Control | Limit |
+  | :--- | :--- |
+  | **Max payload size** | `2 MiB` |
+  | **Max document count** | `1` *(Docker Compose)* · `200` *(Kubernetes multi-doc)* |
+  | **Max nesting depth** | `32` |
+  | **Max AST nodes** | `25,000` *(cumulative across payload)* |
+  | **Max aliases** | `32` *(cumulative across payload; cyclic nodes & nested aliases inside anchored subtrees are rejected)* |
+  | **Max expanded nodes** | `50,000` *(estimated bottom-up anchor subtree size × alias references)* |
+
+  - OTLP HTTP endpoints (`/v1/traces`, `/v1/logs`, `/v1/metrics`) and gRPC frames enforce a **`32 MiB`** decompressed gzip ceiling (protecting against zip bombs). Gzip payloads are detected both by `Content-Encoding: gzip` and by magic bytes (`0x1f 0x8b`).
 - **Protected Prometheus Metrics (`GET /metrics`):**
   - On the main HTTP listener, `GET /metrics` requires the **`viewer` role** whenever `auth.enabled: true` (it is open only when `auth.enabled: false`).
   - To keep Prometheus scrapes completely off public ingress without sharing user credentials, configure a **dedicated internal listener** via `security.metricsAddr` in `aine.yaml`, the `-metrics-addr` CLI flag, or the `AINE_METRICS_ADDR` environment variable (e.g., `:9090`). The dedicated listener exposes only `/metrics` without authentication, intended for cluster-internal scraping behind a Kubernetes `NetworkPolicy`.
 - **Externalized Secrets (`${ENV_VAR}` & `*_file`):** `aine.yaml` expands `${ENV_VAR}` placeholders and reads Kubernetes Secret / Vault Agent mounted files via `security.jwtSecretFile`, `scrape.postgres[].passwordFile`, `scrape.rabbitmq[].passwordFile`, and `scrape.kubernetes[].tokenFile`.
+
+### External URL Sanitization & Outbound SSRF Defense
+
+- **Catalog External URL Validation (Backend + Frontend):**
+  - On Kubernetes manifest ingest (`backend/internal/ingest/k8s.go`), `sanitizeExternalURL` validates `RepoURL`, `RunbookURL`, and `DashboardURL` annotations, rejecting non-`http`/`https` schemes (e.g., `javascript:`, `data:`), protocol-relative `//...` strings, ASCII control characters, and empty hostnames.
+  - In the Web UI (`web/src/domain/url.ts`), `safeExternalUrl` enforces strictly `http:` / `https:` with a non-empty hostname, no control characters, and no protocol-relative `//...` before rendering links in `InspectorPanel`, `ServiceDrilldown`, and `TelemetryDrawer`. All external links render with `target="_blank" rel="noopener noreferrer"`.
+- **SSRF-Hardened Outbound Webhooks (`backend/internal/notify/webhook.go`):**
+  - Validates that every webhook URL uses strictly `http` or `https` with a non-empty host.
+  - Resolves DNS inside a custom dialer (`safeDialContext`), validates **every** returned IP, and dials the validated **literal IP** directly to prevent DNS rebinding (TOCTOU) attacks between lookup and connect.
+  - Unconditionally blocks invalid, unspecified, multicast, and link-local unicast/multicast addresses — including **cloud metadata endpoints (`169.254.0.0/16`, `fe80::/10`)** and IPv4-mapped IPv6 equivalents (`ip.Unmap()`).
+  - Blocks loopback (`127.0.0.0/8`, `::1`), RFC1918/ULA private ranges (`ip.IsPrivate()`), and CGNAT (`100.64.0.0/10`) **by default**.
+  - Sets `Proxy: nil` on `http.Transport` so ambient `HTTP_PROXY` / `HTTPS_PROXY` environment variables cannot bypass IP validation.
+  - Limits HTTP redirects to **3 hops** and re-validates the redirect target's scheme and host on every hop.
+  - For internal webhook targets (such as self-hosted Mattermost or Alertmanager on RFC1918/loopback addresses), operators can explicitly opt in with `notifications.allowPrivateWebhooks: true` in `aine.yaml` — invalid, unspecified, multicast, and link-local/cloud-metadata addresses **remain unconditionally blocked**.
+
+### Client-Side Browser Dropzone
+
+When opened in Dropzone mode (`?dropzone=1`, `?mode=dropzone`, `Sources ▾ → Local Browser Dropzone (0 bytes)`, or `Local Dropzone (Private)` on the empty onboarding screen), Docker Compose and Kubernetes YAML manifests are parsed **100% locally in the browser** with **zero server uploads**:
+
+- **Worker Isolation & Zero Network Activity:** Parsing and structural analysis run inside an isolated module Web Worker (`web/src/dropzone/dropzoneWorker.ts`) that performs no `fetch`, `XMLHttpRequest`, or `WebSocket` calls. While Dropzone mode is active, `web/src/App.tsx` skips all backend API requests and pauses live refresh polling.
+- **Hard Timeout & Kill Switch (`web/src/dropzone/runDropzoneWorker.ts`):** Every parse runs with a hard **`2,000 ms`** timeout that calls `worker.terminate()` (and terminates immediately on completion, error, or abort). Organizations can disable Dropzone access via `?dropzone=0` / `?dropzone=false` (fail-closed even when duplicate `?dropzone=1` query parameters are supplied) or by setting `window.__AINE_DROPZONE_DISABLED__ = true`.
+- **Client-Side YAML Parsing Guards (`web/src/dropzone/parseClientYaml.ts`):** Enforces limits aligned with the backend AST guard before extracting topology fields:
+  - **File intake:** Strict `.yml` / `.yaml` extension check; **`2 MiB`** per-file and combined payload limit (checked via `File.size` before reading into memory and re-checked by UTF-8 byte length inside the worker).
+  - **Pre-parse & document caps:** Pre-parse `---` document-marker cap (`400` markers) to reject pathological streams early; **`1`** Docker Compose document and **`200`** cumulative Kubernetes documents.
+  - **AST & alias limits:** **`32`** max nesting depth, **`25,000`** cumulative AST nodes, **`32`** cumulative aliases, and **`50,000`** estimated expanded nodes.
+  - **Safe keys & anchors:** `O(N)` duplicate-key detection per mapping; cyclic node references, unresolved aliases, and nested aliases inside anchored subtrees are rejected. Flat anchors are supported for `O(1)` lookup while YAML `<<` merge keys are disabled (`merge: false`). `__proto__`, `constructor`, and `prototype` keys are filtered out.
+- **Bounded Client-Side Heuristics (`web/src/domain/clientHeuristics.ts`):** Cycle detection DFS is strictly capped at **`50,000`** visits and **`200`** cycle findings.
+- **External Catalog URL Validation:** `aine.dev/repo` (with fallback to `backstage.io/source-location`), `aine.dev/runbook`, and `aine.dev/dashboard` annotations are validated via `safeExternalUrl()` (`http:` / `https:` only, non-empty hostname, no control characters, no protocol-relative `//...`) and rendered with `rel="noopener noreferrer"`.
+- **Export Hardening:**
+  - **SVG / PNG (`web/src/export/svgSanitize.ts`):** `sanitizeSvgElement()` strips `<script>`, `<foreignObject>`, `<iframe>`, `<object>`, `<embed>`, `<link>`, `<meta>`, `<base>`, `<style>`, SMIL animation elements (`<animate>`, `<animateTransform>`, `<animateMotion>`, `<set>`), and `<feImage>`. It also removes `on*` event attributes, unsafe `style` values (`\`, `/*`, `@import`, `behavior:`, `-moz-binding:`, `javascript:`, `expression(`, non-fragment `url(...)`), unsafe `href` attributes under any namespace prefix, and external `http:`/`https:` references on `<use>` and `<image>` (allowing empty or internal `#fragment` refs only).
+  - **Mermaid (`web/src/domain/mermaid.ts`):** `exportToMermaid()` normalizes node/subgraph IDs, strips CR/LF and ASCII control characters, neutralizes Mermaid directives (`%%` → `% %`), escapes delimiters and HTML/special characters (`#`, `;`, `"`, `'`, `<`, `>`, `[`, `]`, `(`, `)`, `|`, `` ` ``), and caps label length at `120` characters.
+
+### PostgreSQL Pull Scraper TLS & SCRAM-SHA-256 Hardening
+
+`backend/internal/ingest/scrape_postgres.go` implements a pure-stdlib PostgreSQL Wire Protocol v3 client supporting `trust`, `cleartext`, `md5`, and **`SCRAM-SHA-256`** authentication (with PBKDF2 iteration bounds of `4096`–`1,000,000` and mandatory **server-signature verification** on `AuthenticationSASLFinal` before proceeding):
+
+| `scrape.postgres[].sslMode` | Behavior | CA / Hostname Verification |
+| :--- | :--- | :--- |
+| **`disable`** | Plaintext TCP (no `SSLRequest`). | None — use only on isolated loopback/trusted local tunnels. |
+| **`prefer`** *(default)* | Attempts `SSLRequest` upgrade to **TLS 1.2+**; falls back to plaintext only if the server replies `N`. | Encrypts if supported; does **not** verify CA or hostname. |
+| **`require`** | Requires **TLS 1.2+** via `SSLRequest`; fails if the server refuses TLS. | Encrypts traffic; does **not** verify CA or hostname. |
+| **`verify-ca`** | Requires **TLS 1.2+** and verifies the peer certificate chain against `sslRootCert` (or system CA pool). | CA chain verified; hostname **not** verified. |
+| **`verify-full`** | Requires **TLS 1.2+**, verifies the CA chain against `sslRootCert` (or system CA pool), **and** verifies the server hostname. | **Recommended for production.** |
 
 ---
 
@@ -193,7 +257,9 @@ The following attributes are discarded unconditionally during OTLP span and log 
 - `http.response.header.set-cookie`
 - `url.query`
 
-Query strings (`?...`) are also stripped from `url.full` / `http.url` (`StripURLQuery`) and from HTTP routes before normalization, and SQL literals are masked via `SanitizeSQLStatement` (string literals become `'?'`, numeric comparisons become `?`, and numeric tokens inside `IN (...)` / `VALUES (...)` become `?`).
+Query strings (`?...`) are also stripped from `url.full` / `http.url` (`StripURLQuery`) and from HTTP routes before normalization, and SQL literals are masked via `SanitizeSQLStatement` (single-quoted string literals — including both SQL-standard `''` and MySQL-style `\'` escaped quotes — become `'?'`, numeric comparisons become `?`, and numeric tokens inside `IN (...)` / `VALUES (...)` become `?`).
+
+In addition to span/log attributes and bodies, `ScrubPII` is applied to OTLP topology identifiers in `backend/internal/ingest/otlp.go` before they enter the graph: messaging destinations (`messaging.destination.name` / `messaging.destination`), database table/collection names (`db.collection.name`, `db.sql.table`, extracted SQL table, `db.name`), peer service names (`peer.service`, `server.address`, `net.peer.name`, `network.peer.address`), and RPC operation labels.
 
 ### `ScrubPII` Redaction Matrix
 
@@ -222,7 +288,7 @@ Query strings (`?...`) are also stripped from `url.full` / `http.url` (`StripURL
 
 State-changing and administrative actions are recorded in the `audit_events` table with `timestamp`, `workspaceId`, `actor`, `role`, `authMethod`, `action`, `target`, `status`, `requestId`, and `remoteIp`:
 
-- **14 Audited Action Categories:** `workspace.create`, `workspace.delete`, `topology.reset`, `token.create`, `token.revoke`, `draft.save`, `draft.delete`, `draft.status`, `draft.comment`, `draft.restore_version`, `draft.share`, `draft.revoke_share`, `flow.save`, `flow.delete`.
+- **15 Audited Action Strings:** `workspace.create`, `workspace.delete`, `topology.reset`, `token.create`, `token.revoke`, `draft.save`, `draft.delete`, `draft.status`, `draft.comment`, `draft.restore_version`, `draft.share`, `draft.revoke_share`, `flow.save`, `flow.delete`, `snapshot.delete`.
 - **Immutability Note:** `audit_events` is **append-only in application logic** (pruned only via configured `retention.auditTtl`), not hardware-backed WORM storage. For strict WORM immutability, apply database-level `REVOKE UPDATE, DELETE ON audit_events FROM <app_role>` or stream audit records to an external SIEM.
 - **Query Endpoint (`admin` role):**
   ```bash
@@ -250,13 +316,15 @@ State-changing and administrative actions are recorded in the `audit_events` tab
 | Area | Threat / Risk | Recommended Action |
 | :--- | :--- | :--- |
 | **Authentication** | Open unauthenticated access in shared environments | Set `auth.enabled: true` in `aine.yaml` and configure Proxy SSO or HS256 JWT (`exp` required; set `jwtIssuer` and `jwtAudience`). |
-| **Proxy Spoofing** | Untrusted client forging `X-Auth-Role: admin` | Set `auth.trustedProxyCidrs` to your exact ingress/proxy CIDR range (server refuses to start without it when `trustedProxyHeaders: true`). |
+| **Proxy Spoofing** | Untrusted client forging `X-Auth-Role: admin` or bypassing rate limits | Set `auth.trustedProxyCidrs` to your exact ingress/proxy CIDR range (server refuses to start without it when `trustedProxyHeaders: true`; also honored for `clientIP()` when `auth.enabled: false`). |
 | **Metrics Exposure** | Operational counters exposed on public ingress | Use `security.metricsAddr` / `-metrics-addr` / `AINE_METRICS_ADDR` (e.g., `:9090`) behind a Kubernetes `NetworkPolicy`, or scrape with a `viewer` token. |
 | **Token Leakage** | Long-lived plaintext CI tokens committed to Git | Mint hashed DB tokens via `POST /api/tokens` with `ttlHours` and workspace scoping. |
 | **Raw Telemetry Exposure** | Sensitive strings inside free-form logs/stacktraces | Keep `telemetry.storeRawLogs: false` (default) and apply upstream OpenTelemetry Collector redaction for regulated fields. |
-| **Database Credentials** | Plaintext passwords in `aine.yaml` or container args | Use Kubernetes Secrets (`AINE_DB`) and `*_file` secret mounts (`jwtSecretFile`, `passwordFile`). |
+| **Database Credentials & Transport** | Plaintext passwords or unverified TLS on pull scrapers | Use Kubernetes Secrets (`AINE_DB`), `*_file` secret mounts (`jwtSecretFile`, `passwordFile`), and set `scrape.postgres[].sslMode: verify-full` with `sslRootCert`. |
+| **YAML Bombs & Ingest Floods** | Billion-laughs YAML, OTLP flood, or zip-bomb starving API | Compose/K8s endpoints enforce a `2 MiB` cap and AST guard (`yaml_guard.go`); configure both `rateLimitRps` and `otlpRateLimitRps` (HTTP `/v1/*` and gRPC `:4317`). |
+| **SSRF via Webhooks** | Misconfigured webhook targeting cloud metadata or internal hosts | Default dialer blocks private, loopback, CGNAT, and link-local/metadata IPs (`169.254.0.0/16`, `fe80::/10`) with DNS-rebinding defense and proxy bypass disabled. Keep `notifications.allowPrivateWebhooks: false` unless explicitly required. |
+| **Container & Cluster Isolation** | Compromised pod pivoting inside Kubernetes or stale images | Keep Helm `networkPolicy.enabled: true` (configure `egressAllowCIDRs`), `serviceAccount.automountServiceAccountToken: false`, `serviceAccount.rbacReadCluster: false`, and pin `@sha256` digests in CI/release builds (Helm supports `image.digest`). |
 | **Clickjacking / CSRF** | Unauthorized iframe embedding or cross-origin calls | Keep `corsAllowedOrigins` and `embedAllowedOrigins` restricted to explicit internal hostnames. |
-| **Traffic Spikes / DoS** | OTLP flood or zip-bomb starving UI/API requests | Configure both `rateLimitRps` and `otlpRateLimitRps` (applies to HTTP `/v1/*` and gRPC `:4317`); built-in `10 MiB` body / `32 MiB` gzip limits protect memory. |
 | **Audit Immutability** | Privileged DB user altering `audit_events` | Apply `REVOKE UPDATE, DELETE` on `audit_events` for the app role or export audit records to an external SIEM. |
 | **Data Minimization** | Unbounded growth of stale nodes or audit rows | Configure `retention.nodeTtl` (e.g., `168h`), `snapshotTtl` (`720h`), and `auditTtl` (`2160h`). |
 | **Enterprise Compliance** | Need for native OIDC (`RS256`/`ES256`), SCIM 2.0, or PostgreSQL RLS | Available in the optional **Self-Hosted Enterprise** edition (offline Ed25519 license, zero phone-home). |

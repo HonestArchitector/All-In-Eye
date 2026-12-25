@@ -3,12 +3,15 @@ replicaCount: 2
 image:
   repository: ghcr.io/honestarchitector/aine
   tag: "1.0.0"
+  digest: ""
   pullPolicy: IfNotPresent
 
 serviceAccount:
   create: true
   name: aine
-  rbacReadCluster: true
+  # Set to true only when in-cluster Kubernetes API scraping is enabled.
+  automountServiceAccountToken: false
+  rbacReadCluster: false
 
 service:
   type: ClusterIP
@@ -42,6 +45,12 @@ enterprise:
 podDisruptionBudget:
   enabled: true
   minAvailable: 1
+
+networkPolicy:
+  enabled: true
+  ingressNamespaces: []
+  egressAllowDNS: true
+  egressAllowCIDRs: []
 
 resources:
   requests:

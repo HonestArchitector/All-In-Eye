@@ -34,5 +34,18 @@ describe("deep link parsing and serialization", () => {
       buildDeepLink({ service: "svc:a", view: "architecture", module: "core/api" }),
       "?service=svc%3Aa&view=architecture&module=core%2Fapi"
     );
+    assert.equal(buildDeepLink({ dropzone: true }), "?dropzone=1");
+    assert.equal(buildDeepLink({ dropzoneDisabled: true }), "?dropzone=0");
+  });
+
+  it("parses dropzone and kill-switch query parameters", () => {
+    assert.equal(parseDeepLink("?dropzone=1").dropzone, true);
+    assert.equal(parseDeepLink("?dropzone=true").dropzone, true);
+    assert.equal(parseDeepLink("?mode=dropzone").dropzone, true);
+    assert.equal(parseDeepLink("?dropzone=0").dropzoneDisabled, true);
+    assert.equal(parseDeepLink("?dropzone=0").dropzone, undefined);
+    assert.equal(parseDeepLink("?dropzone=false").dropzoneDisabled, true);
+    assert.equal(parseDeepLink("?dropzone=1&dropzone=0").dropzoneDisabled, true);
+    assert.equal(parseDeepLink("?dropzone=0&dropzone=1").dropzoneDisabled, true);
   });
 });

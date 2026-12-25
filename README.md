@@ -146,6 +146,14 @@ See [`examples/README.md`](./examples/README.md) for the full walkthrough of eac
 
 Ready to point your own apps, Docker Compose stack, Kubernetes cluster, or brokers at AINE? Follow the step-by-step **[Connecting Services & Infrastructure Guide](./docs/CONNECTING_SERVICES.md)**.
 
+### Option D: Local Browser Dropzone (0 Bytes Uploaded)
+
+Want to visualize a `docker-compose.yml` or Kubernetes YAML manifest without ingesting anything into the server? Open AINE with **`?dropzone=1`** (or **`?mode=dropzone`**), select **`Sources ▾ → Local Browser Dropzone (0 bytes)`**, or click **`Local Dropzone (Private)`** on the empty onboarding screen.
+
+- **100% client-side:** Drop or paste `.yml` / `.yaml` manifests (up to `2 MiB`) to parse them locally inside an isolated Web Worker — **0 bytes sent to any server** and zero backend API calls while in Dropzone mode.
+- **Instant map & exports:** Explore the interactive architecture map, inspect local heuristic **Findings**, and export sanitized **`SVG`**, **`PNG (2×)`**, or **`Mermaid`** diagrams.
+- **Admin kill switch:** Append `?dropzone=0` (or `?dropzone=false`, or set `window.__AINE_DROPZONE_DISABLED__ = true`) to disable Dropzone access. See **[Security, Privacy & HA Guide](./docs/SECURITY.md#client-side-browser-dropzone)** for full parser and export safeguards.
+
 <details>
 <summary>Local Development & Building the Single Embedded Binary</summary>
 

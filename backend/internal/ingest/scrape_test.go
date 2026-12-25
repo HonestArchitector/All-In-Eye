@@ -204,6 +204,7 @@ func TestPostgresScraper_WireProtocolV3(t *testing.T) {
 		Port:       port,
 		Database:   "app",
 		User:       "atlas",
+		SSLMode:    "disable",
 		Schemas:    []string{"public"},
 	}
 

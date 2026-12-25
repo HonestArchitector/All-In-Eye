@@ -48,4 +48,47 @@ describe("exportToMermaid", () => {
     assert.match(out, /svc_a -.->\|REMOVE, publish\| res_order_1/);
     assert.match(out, /svc_a ==>\|NEW: gRPC\| draft_c/);
   });
+
+  it("neutralizes Mermaid click/newline and init directive injection", () => {
+    const malicious: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        {
+          id: "svc:evil",
+          name: 'svc"]\nclick svc_evil "javascript:alert(1)"',
+          source: "compose",
+          hasSnapshot: false,
+          lastSeen: "",
+        },
+        {
+          id: "svc:init",
+          name: '%%{init:{"theme":"dark"}}%%',
+          source: "compose",
+          hasSnapshot: false,
+          lastSeen: "",
+        },
+      ],
+      containers: [],
+      edges: [
+        {
+          id: "e1",
+          from: "svc:evil",
+          to: "svc:init",
+          kind: "http",
+          direction: "out",
+          operations: ["a|b\n%%{init:1}%%"],
+          count: 1,
+          source: "compose",
+        },
+      ],
+    };
+
+    const out = exportToMermaid(malicious, null);
+    assert.equal(out.includes("\nclick "), false);
+    assert.equal(out.includes("%%{"), false);
+    assert.equal(out.includes("a|b"), false);
+    assert.equal(out.includes("&quot&#59;"), false);
+    assert.equal(out.includes("&quot;"), true);
+    assert.equal(out.includes("&#124;"), true);
+  });
 });

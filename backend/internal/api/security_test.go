@@ -356,3 +356,62 @@ func TestMetricsEndpointRequiresAuthWhenEnabled(t *testing.T) {
 		t.Fatalf("expected 200 Prometheus metrics with viewer token, got %d", recViewer.Code)
 	}
 }
+
+func TestAuditActionsDraftDeleteVsSnapshotDelete(t *testing.T) {
+	repo, err := store.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	srv := NewServer(repo)
+
+	// Create and delete a draft -> expects "draft.delete"
+	draftBody, _ := json.Marshal(domain.DraftOverlay{Name: "Draft 1"})
+	recPut := httptest.NewRecorder()
+	srv.ServeHTTP(recPut, httptest.NewRequest(http.MethodPut, "/api/drafts/d1", bytes.NewReader(draftBody)))
+	if recPut.Code != http.StatusOK {
+		t.Fatalf("save draft: %d", recPut.Code)
+	}
+	recDelDraft := httptest.NewRecorder()
+	srv.ServeHTTP(recDelDraft, httptest.NewRequest(http.MethodDelete, "/api/drafts/d1", nil))
+	if recDelDraft.Code != http.StatusOK {
+		t.Fatalf("delete draft: %d", recDelDraft.Code)
+	}
+
+	// Create and delete a snapshot -> expects "snapshot.delete"
+	recPostSnap := httptest.NewRecorder()
+	srv.ServeHTTP(recPostSnap, httptest.NewRequest(http.MethodPost, "/api/snapshots", strings.NewReader(`{"id":"s1","label":"Snap 1"}`)))
+	if recPostSnap.Code != http.StatusCreated {
+		t.Fatalf("create snapshot: %d %s", recPostSnap.Code, recPostSnap.Body.String())
+	}
+	recDelSnap := httptest.NewRecorder()
+	srv.ServeHTTP(recDelSnap, httptest.NewRequest(http.MethodDelete, "/api/snapshots/s1", nil))
+	if recDelSnap.Code != http.StatusOK {
+		t.Fatalf("delete snapshot: %d", recDelSnap.Code)
+	}
+
+	recAudit := httptest.NewRecorder()
+	srv.ServeHTTP(recAudit, httptest.NewRequest(http.MethodGet, "/api/audit?limit=20", nil))
+	if recAudit.Code != http.StatusOK {
+		t.Fatalf("list audit: %d", recAudit.Code)
+	}
+	var resp struct {
+		Events []domain.AuditEvent `json:"events"`
+	}
+	if err := json.Unmarshal(recAudit.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode audit: %v", err)
+	}
+	var sawDraftDelete, sawSnapDelete bool
+	for _, ev := range resp.Events {
+		if ev.Action == "draft.delete" && ev.Target == "d1" {
+			sawDraftDelete = true
+		}
+		if ev.Action == "snapshot.delete" && ev.Target == "s1" {
+			sawSnapDelete = true
+		}
+	}
+	if !sawDraftDelete || !sawSnapDelete {
+		t.Fatalf("expected both draft.delete (d1) and snapshot.delete (s1) in audit events, got %+v", resp.Events)
+	}
+}

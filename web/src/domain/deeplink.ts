@@ -6,6 +6,8 @@ export interface AtlasDeepLink {
   share?: string;
   workspace?: string;
   embed?: boolean;
+  dropzone?: boolean;
+  dropzoneDisabled?: boolean;
 }
 
 /**
@@ -14,6 +16,7 @@ export interface AtlasDeepLink {
  *   ?focus=svc:service-b
  *   ?share=<token>
  *   ?workspace=payments
+ *   ?dropzone=1 | ?mode=dropzone | ?dropzone=0
  */
 export function parseDeepLink(search: string): AtlasDeepLink {
   const qs = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
@@ -27,6 +30,14 @@ export function parseDeepLink(search: string): AtlasDeepLink {
   const result: AtlasDeepLink = { service, view, module, focus, share, workspace };
   if (qs.get("embed") === "1" || qs.get("embed") === "true") {
     result.embed = true;
+  }
+  const dropzoneValues = qs.getAll("dropzone").map((v) => v.trim().toLowerCase());
+  const rawMode = qs.get("mode")?.trim().toLowerCase();
+  if (dropzoneValues.some((v) => v === "0" || v === "false")) {
+    result.dropzoneDisabled = true;
+  }
+  if (dropzoneValues.some((v) => v === "1" || v === "true") || rawMode === "dropzone") {
+    result.dropzone = true;
   }
   return result;
 }
@@ -43,6 +54,8 @@ export function buildDeepLink(link: AtlasDeepLink): string {
   if (link.module) qs.set("module", link.module);
   if (link.focus) qs.set("focus", link.focus);
   if (link.embed) qs.set("embed", "1");
+  if (link.dropzoneDisabled) qs.set("dropzone", "0");
+  else if (link.dropzone) qs.set("dropzone", "1");
   const encoded = qs.toString();
   return encoded ? `?${encoded}` : "";
 }

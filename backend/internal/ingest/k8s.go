@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -160,6 +161,9 @@ func fetchK8sList(ctx context.Context, client *http.Client, endpoint, token stri
 // ParseKubernetesYAML parses a single- or multi-document Kubernetes YAML manifest
 // (Deployments, StatefulSets, Services, Ingresses) into a normalized IngestBatch.
 func ParseKubernetesYAML(data []byte) (domain.IngestBatch, error) {
+	if err := validateYAMLPayload(data, true); err != nil {
+		return domain.IngestBatch{}, fmt.Errorf("parse kubernetes yaml: %w", err)
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var objects []k8sObject
 	for {
@@ -319,9 +323,9 @@ func buildK8sBatch(objects []k8sObject) domain.IngestBatch {
 			cat := domain.ServiceCatalog{
 				Description:  obj.Metadata.Annotations["aine.dev/description"],
 				Tier:         obj.Metadata.Annotations["aine.dev/tier"],
-				RepoURL:      firstNonEmpty(obj.Metadata.Annotations["aine.dev/repo"], obj.Metadata.Annotations["backstage.io/source-location"]),
-				RunbookURL:   obj.Metadata.Annotations["aine.dev/runbook"],
-				DashboardURL: obj.Metadata.Annotations["aine.dev/dashboard"],
+				RepoURL:      sanitizeExternalURL(firstNonEmpty(obj.Metadata.Annotations["aine.dev/repo"], obj.Metadata.Annotations["backstage.io/source-location"])),
+				RunbookURL:   sanitizeExternalURL(obj.Metadata.Annotations["aine.dev/runbook"]),
+				DashboardURL: sanitizeExternalURL(obj.Metadata.Annotations["aine.dev/dashboard"]),
 				OnCall:       obj.Metadata.Annotations["aine.dev/oncall"],
 			}
 			if cat != (domain.ServiceCatalog{}) {
@@ -506,4 +510,25 @@ func displayContainerName(kind domain.ContainerKind, fallback string) string {
 	default:
 		return fallback
 	}
+}
+
+func sanitizeExternalURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.HasPrefix(trimmed, "//") {
+		return ""
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
+			return ""
+		}
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	return u.String()
 }

@@ -8,6 +8,7 @@ import {
   formatHeuristicKindLabel,
 } from "../domain/heuristics";
 import { getServiceActivityStatus } from "../domain/serviceStatus";
+import { safeExternalUrl } from "../domain/url";
 import type {
   BoardComment,
   BoardStatus,
@@ -35,6 +36,7 @@ interface InspectorPanelProps {
   onSelectFinding: (id: string | null) => void;
   bindings: ResourceBinding[];
   draftMode: boolean;
+  dropzoneMode?: boolean;
   focusTarget: FocusTarget | null;
   onToggleFocus: (target: FocusTarget | null) => void;
   isEdgeRemoved: (edgeId: string) => boolean;
@@ -67,6 +69,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onSelectFinding,
   bindings,
   draftMode,
+  dropzoneMode = false,
   focusTarget,
   onToggleFocus,
   isEdgeRemoved,
@@ -194,7 +197,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </button>
         </div>
         <p className="muted">
-          Click any service, resource, or connection to inspect telemetry, owner, protocols, and blast radius. Double-click a service to open its internal architecture.
+          {dropzoneMode
+            ? "Local read-only inspection — owner, protocols, findings, and blast radius."
+            : "Click any service, resource, or connection to inspect telemetry, owner, protocols, and blast radius. Double-click a service to open its internal architecture."}
         </p>
         <div className="stats-grid">
           <div className="stat-card">
@@ -355,54 +360,67 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </dd>
         </dl>
 
-        {svc.catalog && (svc.catalog.description || svc.catalog.repoUrl || svc.catalog.runbookUrl || svc.catalog.dashboardUrl) && (
-          <div style={{ marginBottom: 14 }}>
-            <h4>Service Catalog</h4>
-            {svc.catalog.description && (
-              <p className="muted" style={{ margin: "4px 0 8px", fontSize: 12, lineHeight: 1.45 }}>
-                {svc.catalog.description}
-              </p>
-            )}
-            <div className="protocol-tags">
-              {svc.catalog.repoUrl && (
-                <a className="protocol-tag" href={svc.catalog.repoUrl} target="_blank" rel="noreferrer">
-                  Repository ↗
-                </a>
+        {(() => {
+          const safeRepo = safeExternalUrl(svc.catalog?.repoUrl);
+          const safeRunbook = safeExternalUrl(svc.catalog?.runbookUrl);
+          const safeDash = safeExternalUrl(svc.catalog?.dashboardUrl);
+          const hasLinks = Boolean(safeRepo || safeRunbook || safeDash);
+          if (!svc.catalog?.description && !hasLinks) return null;
+          return (
+            <div style={{ marginBottom: 14 }}>
+              <h4>Service Catalog</h4>
+              {svc.catalog?.description && (
+                <p className="muted" style={{ margin: "4px 0 8px", fontSize: 12, lineHeight: 1.45 }}>
+                  {svc.catalog.description}
+                </p>
               )}
-              {svc.catalog.runbookUrl && (
-                <a className="protocol-tag" href={svc.catalog.runbookUrl} target="_blank" rel="noreferrer">
-                  Runbook ↗
-                </a>
-              )}
-              {svc.catalog.dashboardUrl && (
-                <a className="protocol-tag" href={svc.catalog.dashboardUrl} target="_blank" rel="noreferrer">
-                  Dashboard ↗
-                </a>
+              {hasLinks && (
+                <div className="protocol-tags">
+                  {safeRepo && (
+                    <a className="protocol-tag" href={safeRepo} target="_blank" rel="noopener noreferrer">
+                      Repository ↗
+                    </a>
+                  )}
+                  {safeRunbook && (
+                    <a className="protocol-tag" href={safeRunbook} target="_blank" rel="noopener noreferrer">
+                      Runbook ↗
+                    </a>
+                  )}
+                  {safeDash && (
+                    <a className="protocol-tag" href={safeDash} target="_blank" rel="noopener noreferrer">
+                      Dashboard ↗
+                    </a>
+                  )}
+                </div>
               )}
             </div>
+          );
+        })()}
+
+        {(!dropzoneMode || svc.hasSnapshot) && (
+          <div className="inspector-actions-row">
+            {!dropzoneMode && (
+              <button
+                className={`btn ${focusTarget?.id === svc.id ? "btn-accent" : ""}`}
+                onClick={() =>
+                  onToggleFocus(
+                    focusTarget?.id === svc.id
+                      ? null
+                      : { type: "service", id: svc.id, label: svc.name }
+                  )
+                }
+              >
+                {focusTarget?.id === svc.id ? "Exit Focus" : "Focus"}
+              </button>
+            )}
+
+            {svc.hasSnapshot && (
+              <button className="btn btn-accent" onClick={() => onOpenDrilldown(svc)}>
+                Architecture →
+              </button>
+            )}
           </div>
         )}
-
-        <div className="inspector-actions-row">
-          <button
-            className={`btn ${focusTarget?.id === svc.id ? "btn-accent" : ""}`}
-            onClick={() =>
-              onToggleFocus(
-                focusTarget?.id === svc.id
-                  ? null
-                  : { type: "service", id: svc.id, label: svc.name }
-              )
-            }
-          >
-            {focusTarget?.id === svc.id ? "Exit Focus" : "Focus"}
-          </button>
-
-          {svc.hasSnapshot && (
-            <button className="btn btn-accent" onClick={() => onOpenDrilldown(svc)}>
-              Architecture →
-            </button>
-          )}
-        </div>
 
         {onOpenTelemetry && (
           <div className="inspector-telemetry-shortcuts">
@@ -517,20 +535,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <dd>{blast.affectedServices.length} {blast.affectedServices.length === 1 ? "service" : "services"}</dd>
         </dl>
 
-        <div className="inspector-actions">
-          <button
-            className={`btn full-width ${focusTarget?.id === resource.id ? "btn-accent" : ""}`}
-            onClick={() =>
-              onToggleFocus(
-                focusTarget?.id === resource.id
-                  ? null
-                  : { type: "resource", id: resource.id, label: `${containerName} / ${resource.name}` }
-              )
-            }
-          >
-            {focusTarget?.id === resource.id ? "Exit Subsystem Focus" : "Focus on Resource"}
-          </button>
-        </div>
+        {!dropzoneMode && (
+          <div className="inspector-actions">
+            <button
+              className={`btn full-width ${focusTarget?.id === resource.id ? "btn-accent" : ""}`}
+              onClick={() =>
+                onToggleFocus(
+                  focusTarget?.id === resource.id
+                    ? null
+                    : { type: "resource", id: resource.id, label: `${containerName} / ${resource.name}` }
+                )
+              }
+            >
+              {focusTarget?.id === resource.id ? "Exit Subsystem Focus" : "Focus on Resource"}
+            </button>
+          </div>
+        )}
 
         {renderFindingsList(resourceFindings, "Findings")}
 

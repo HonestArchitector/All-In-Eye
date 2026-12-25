@@ -221,6 +221,22 @@ func TestSanitizeSQLAndStripURLQuery(t *testing.T) {
 		t.Fatalf("expected INSERT table preserved, got %q", insertGot)
 	}
 
+	mysqlIn := `SELECT * FROM users WHERE note = 'O\'Brien alice@example.com' AND status = 'active'`
+	mysqlGot := SanitizeSQLStatement(mysqlIn)
+	if strings.Contains(mysqlGot, "Brien") || strings.Contains(mysqlGot, "alice@example.com") || strings.Contains(mysqlGot, "active") {
+		t.Fatalf("expected MySQL backslash-escaped literal masked, got %q", mysqlGot)
+	}
+	if !strings.Contains(mysqlGot, "SELECT * FROM users") {
+		t.Fatalf("expected MySQL table preserved, got %q", mysqlGot)
+	}
+
+	mysqlTrailIn := `SELECT * FROM users WHERE name = 'foo\\' AND id = 42`
+	mysqlTrailGot := SanitizeSQLStatement(mysqlTrailIn)
+	wantTrail := `SELECT * FROM users WHERE name = '?' AND id = ?`
+	if mysqlTrailGot != wantTrail {
+		t.Fatalf("SanitizeSQLStatement(%q) = %q, want %q", mysqlTrailIn, mysqlTrailGot, wantTrail)
+	}
+
 	urlGot := StripURLQuery("https://api.example.com/v1/users?token=secret&email=a@b.com")
 	if urlGot != "https://api.example.com/v1/users" {
 		t.Fatalf("StripURLQuery = %q, want query removed", urlGot)

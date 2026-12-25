@@ -42,7 +42,8 @@ type EnterpriseConfig struct {
 
 // NotificationsConfig configures drift and board collaboration webhooks (Slack, MS Teams, Telegram, Generic).
 type NotificationsConfig struct {
-	Webhooks []notify.WebhookConfig `yaml:"webhooks"`
+	Webhooks             []notify.WebhookConfig `yaml:"webhooks"`
+	AllowPrivateWebhooks bool                   `yaml:"allowPrivateWebhooks"`
 }
 
 // SecurityConfig controls CORS, embed iframe allowlist, rate limiting, and secret file overrides.
@@ -113,6 +114,8 @@ type PostgresTarget struct {
 	User         string   `yaml:"user"`
 	Password     string   `yaml:"password"`
 	PasswordFile string   `yaml:"passwordFile"`
+	SSLMode      string   `yaml:"sslMode"`
+	SSLRootCert  string   `yaml:"sslRootCert"`
 	Schemas      []string `yaml:"schemas"`
 }
 

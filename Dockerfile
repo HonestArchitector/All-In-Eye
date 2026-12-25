@@ -1,8 +1,9 @@
+# Base image tags should be pinned to immutable @sha256 digests in CI/release builds (e.g. via Renovate or Dependabot).
 # Stage 1: Build the React/TypeScript web UI directly into backend/internal/api/dist
 FROM node:22-alpine AS web-builder
 WORKDIR /src/web
-COPY web/package.json web/package-lock.json* ./
-RUN npm ci || npm install
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
 COPY web/ ./
 RUN npm run build
 

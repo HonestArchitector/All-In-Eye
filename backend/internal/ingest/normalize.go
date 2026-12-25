@@ -11,7 +11,7 @@ var (
 	numSegRegex        = regexp.MustCompile(`^[0-9]+$`)
 	hexSegRegex        = regexp.MustCompile(`(?i)^[0-9a-f]{16,}$`)
 	sqlTableExpr       = regexp.MustCompile(`(?i)\b(?:FROM|INTO|UPDATE|JOIN)\s+["` + "`" + `]?([a-zA-Z0-9_.\-]+)["` + "`" + `]?`)
-	sqlStringLitRegex  = regexp.MustCompile(`'(?:''|[^'])*'`)
+	sqlStringLitRegex  = regexp.MustCompile(`'(?:''|\\.|[^'\\])*'`)
 	sqlCmpNumRegex     = regexp.MustCompile(`([=<>]\s*)-?\d+(?:\.\d+)?\b`)
 	sqlListRegex       = regexp.MustCompile(`(?i)\b(?:IN|VALUES)\s*\([^)]*\)`)
 	sqlNumTokenRegex   = regexp.MustCompile(`-?\d+(?:\.\d+)?\b`)

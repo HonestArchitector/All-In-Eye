@@ -11,6 +11,7 @@ import type {
   TraceDetail,
   TraceSummary,
 } from "../domain/types";
+import { safeExternalUrl } from "../domain/url";
 
 export type TelemetryTab = "traces" | "logs" | "errors" | "dashboards" | "operations";
 
@@ -25,12 +26,6 @@ interface TelemetryDrawerProps {
   summary: TelemetrySummary | null;
   activeHighlightedTraceId: string | null;
   onHighlightTraceOnMap: (traceId: string | null, nodeIds: string[]) => void;
-}
-
-function safeExternalUrl(raw?: string): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  return /^https?:\/\//i.test(trimmed) ? trimmed : null;
 }
 
 const MiniSparkline: React.FC<{
@@ -528,7 +523,7 @@ export const TelemetryDrawer: React.FC<TelemetryDrawerProps> = ({
             <div className="telemetry-ext-links">
               <span className="muted" style={{ fontSize: 11 }}>External Stack Deep-Links:</span>
               {catalogDash ? (
-                <a className="btn btn-sm" href={catalogDash} target="_blank" rel="noreferrer">
+                <a className="btn btn-sm" href={catalogDash} target="_blank" rel="noopener noreferrer">
                   Grafana / Dashboard ↗
                 </a>
               ) : (
@@ -537,12 +532,12 @@ export const TelemetryDrawer: React.FC<TelemetryDrawerProps> = ({
                 </span>
               )}
               {catalogRunbook && (
-                <a className="btn btn-sm" href={catalogRunbook} target="_blank" rel="noreferrer">
+                <a className="btn btn-sm" href={catalogRunbook} target="_blank" rel="noopener noreferrer">
                   Runbook ↗
                 </a>
               )}
               {catalogRepo && (
-                <a className="btn btn-sm" href={catalogRepo} target="_blank" rel="noreferrer">
+                <a className="btn btn-sm" href={catalogRepo} target="_blank" rel="noopener noreferrer">
                   Repository ↗
                 </a>
               )}

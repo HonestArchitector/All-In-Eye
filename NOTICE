@@ -85,6 +85,10 @@ Frontend — Direct Runtime Dependencies (web/package.json)
   Note: Self-hosted font files are bundled with the web UI. Preserve this
   notice when redistributing; do not sell the font files by themselves.
 
+- yaml (v2.9.1)
+  Copyright (c) Eemeli Aro <eemeli@gmail.com>
+  License: ISC
+
 -------------------------------------------------------------------------------
 Frontend — Build & Development Dependencies (web/package.json)
 -------------------------------------------------------------------------------

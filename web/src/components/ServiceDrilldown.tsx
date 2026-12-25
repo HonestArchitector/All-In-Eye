@@ -5,6 +5,7 @@ import type {
   Service,
   ServiceSnapshotResponse,
 } from "../domain/types";
+import { safeExternalUrl } from "../domain/url";
 import { downloadPng2x, downloadSvg } from "../export/canvasExport";
 import {
   computeDrilldownLayout,
@@ -442,25 +443,31 @@ export const ServiceDrilldown: React.FC<ServiceDrilldownProps> = ({
             No SDK required in service code — run <code>iris-cli scan</code> in CI (or use Iris SDK) and upload{" "}
             <code>facts.json</code> via <code>POST /api/services/{service.id}/snapshot</code>.
           </div>
-          {service.catalog && (service.catalog.repoUrl || service.catalog.runbookUrl || service.catalog.dashboardUrl) && (
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center", marginTop: 4 }}>
-              {service.catalog.repoUrl && /^https?:\/\//i.test(service.catalog.repoUrl) && (
-                <a className="btn btn-sm" href={service.catalog.repoUrl} target="_blank" rel="noopener noreferrer">
-                  Repository ↗
-                </a>
-              )}
-              {service.catalog.runbookUrl && /^https?:\/\//i.test(service.catalog.runbookUrl) && (
-                <a className="btn btn-sm" href={service.catalog.runbookUrl} target="_blank" rel="noopener noreferrer">
-                  Runbook ↗
-                </a>
-              )}
-              {service.catalog.dashboardUrl && /^https?:\/\//i.test(service.catalog.dashboardUrl) && (
-                <a className="btn btn-sm" href={service.catalog.dashboardUrl} target="_blank" rel="noopener noreferrer">
-                  Dashboard ↗
-                </a>
-              )}
-            </div>
-          )}
+          {(() => {
+            const safeRepo = safeExternalUrl(service.catalog?.repoUrl);
+            const safeRunbook = safeExternalUrl(service.catalog?.runbookUrl);
+            const safeDash = safeExternalUrl(service.catalog?.dashboardUrl);
+            if (!safeRepo && !safeRunbook && !safeDash) return null;
+            return (
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center", marginTop: 4 }}>
+                {safeRepo && (
+                  <a className="btn btn-sm" href={safeRepo} target="_blank" rel="noopener noreferrer">
+                    Repository ↗
+                  </a>
+                )}
+                {safeRunbook && (
+                  <a className="btn btn-sm" href={safeRunbook} target="_blank" rel="noopener noreferrer">
+                    Runbook ↗
+                  </a>
+                )}
+                {safeDash && (
+                  <a className="btn btn-sm" href={safeDash} target="_blank" rel="noopener noreferrer">
+                    Dashboard ↗
+                  </a>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 

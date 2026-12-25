@@ -277,7 +277,7 @@ func (s *Server) handleGetSharedDraft(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleIngestKubernetes(w http.ResponseWriter, r *http.Request) {
-	body, err := readLimitedBody(w, r)
+	body, err := readLimitedBodyN(w, r, 2<<20)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

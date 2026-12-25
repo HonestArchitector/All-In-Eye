@@ -94,7 +94,7 @@ func processSpan(
 
 	// 1. Messaging (Kafka, RabbitMQ, etc.)
 	if msgSys := strings.ToLower(attrs["messaging.system"]); msgSys != "" {
-		dest := firstNonEmpty(attrs["messaging.destination.name"], attrs["messaging.destination"])
+		dest := ScrubPII(firstNonEmpty(attrs["messaging.destination.name"], attrs["messaging.destination"]))
 		if dest == "" {
 			return
 		}
@@ -148,12 +148,12 @@ func processSpan(
 		cID := SlugifyID("container", string(cKind))
 		containers[cID] = domain.Container{ID: cID, Name: cName, Kind: cKind}
 
-		table := firstNonEmpty(
+		table := ScrubPII(firstNonEmpty(
 			attrs["db.collection.name"],
 			attrs["db.sql.table"],
 			ExtractSQLTable(firstNonEmpty(attrs["db.query.text"], attrs["db.statement"])),
 			attrs["db.name"],
-		)
+		))
 		if table == "" {
 			table = "default"
 		}
@@ -177,7 +177,7 @@ func processSpan(
 	// 3. Service-to-Service HTTP / gRPC client calls (including Grafana Beyla eBPF spans)
 	if span.Kind == 3 {
 		rawPeer := firstNonEmpty(attrs["peer.service"], attrs["server.address"], attrs["net.peer.name"], attrs["network.peer.address"])
-		peer := normalizePeerServiceName(rawPeer)
+		peer := ScrubPII(normalizePeerServiceName(rawPeer))
 		if peer == "" {
 			return
 		}

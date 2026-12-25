@@ -24,6 +24,9 @@ type composeService struct {
 // Known infrastructure images become Containers; custom services become Services;
 // depends_on and environment references become Edges.
 func ParseCompose(data []byte) (domain.IngestBatch, error) {
+	if err := validateYAMLPayload(data, false); err != nil {
+		return domain.IngestBatch{}, fmt.Errorf("parse docker-compose yaml: %w", err)
+	}
 	var cf composeFile
 	if err := yaml.Unmarshal(data, &cf); err != nil {
 		return domain.IngestBatch{}, fmt.Errorf("parse docker-compose yaml: %w", err)

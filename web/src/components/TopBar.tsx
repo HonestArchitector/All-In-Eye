@@ -62,6 +62,7 @@ interface TopBarProps {
   onResetWorkspace: () => void;
   onUploadCompose: (yamlContent: string) => void;
   onUploadKubernetes: (yamlContent: string) => void;
+  onOpenDropzone?: () => void;
   onExportPng: () => void;
   onExportSvg: () => void;
   onExportMermaid: () => void;
@@ -124,6 +125,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onResetWorkspace,
   onUploadCompose,
   onUploadKubernetes,
+  onOpenDropzone,
   onExportPng,
   onExportSvg,
   onExportMermaid,
@@ -569,6 +571,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <span>Import Kubernetes YAML</span>
                   <span className="dropdown-hint">K8s</span>
                 </button>
+                {onOpenDropzone && (
+                  <button
+                    className="dropdown-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenDropzone();
+                    }}
+                  >
+                    <span>Local Browser Dropzone (0 bytes)</span>
+                    <span className="dropdown-hint">Local</span>
+                  </button>
+                )}
                 <div className="dropdown-sep" />
                 <button
                   className="dropdown-item"

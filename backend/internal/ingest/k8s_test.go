@@ -122,3 +122,50 @@ func TestKubernetesScraperHTTP(t *testing.T) {
 		t.Fatalf("unexpected edges: %+v", batch.Edges)
 	}
 }
+
+func TestKubernetesCatalogURLSanitization(t *testing.T) {
+	manifest := `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalog-svc
+  namespace: prod
+  annotations:
+    aine.dev/repo: "https://github.com/acme/catalog-svc"
+    aine.dev/runbook: "javascript:alert(1)"
+    aine.dev/dashboard: "//evil.example/dash"
+    aine.dev/description: "Catalog service"
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: acme/catalog-svc:1.0
+`
+	batch, err := ParseKubernetesYAML([]byte(manifest))
+	if err != nil {
+		t.Fatalf("ParseKubernetesYAML failed: %v", err)
+	}
+	if len(batch.Services) != 1 || batch.Services[0].Catalog == nil {
+		t.Fatalf("expected service with catalog, got %+v", batch.Services)
+	}
+	cat := batch.Services[0].Catalog
+	if cat.RepoURL != "https://github.com/acme/catalog-svc" {
+		t.Fatalf("expected safe repo URL preserved, got %q", cat.RepoURL)
+	}
+	if cat.RunbookURL != "" {
+		t.Fatalf("expected javascript: runbook URL stripped, got %q", cat.RunbookURL)
+	}
+	if cat.DashboardURL != "" {
+		t.Fatalf("expected protocol-relative dashboard URL stripped, got %q", cat.DashboardURL)
+	}
+	if sanitizeExternalURL("  http://internal.example/runbook  ") != "http://internal.example/runbook" {
+		t.Fatal("expected trimmed http URL to be allowed")
+	}
+	if sanitizeExternalURL("https://example.com/\nfoo") != "" {
+		t.Fatal("expected control character URL to be rejected")
+	}
+	if sanitizeExternalURL("http://:8080/path") != "" {
+		t.Fatal("expected empty-hostname URL with port to be rejected")
+	}
+}

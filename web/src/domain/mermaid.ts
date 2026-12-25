@@ -4,8 +4,30 @@ function safeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_]/g, "_");
 }
 
+// eslint-disable-next-line no-control-regex
+const MERMAID_CTRL_RE = /[\r\n\u0000-\u001f\u007f]+/g;
+const MAX_MERMAID_LABEL_LEN = 120;
+
 function escapeLabel(raw: string): string {
-  return raw.replace(/"/g, "'");
+  const normalized = raw.replace(MERMAID_CTRL_RE, " ").trim();
+  const safe = normalized
+    .replaceAll("%%", "% %")
+    .replaceAll("#", "&#35;")
+    .replaceAll(";", "&#59;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("[", "(")
+    .replaceAll("]", ")")
+    .replaceAll("(", "&#40;")
+    .replaceAll(")", "&#41;")
+    .replaceAll("|", "&#124;")
+    .replaceAll("`", "&#96;");
+  if (safe.length > MAX_MERMAID_LABEL_LEN) {
+    return `${safe.slice(0, MAX_MERMAID_LABEL_LEN - 3)}...`;
+  }
+  return safe;
 }
 
 /**

@@ -54,7 +54,8 @@ spec:
         prometheus.io/path: "/metrics"
     spec:
       serviceAccountName: aine
-      automountServiceAccountToken: true
+      # Set to true only when in-cluster Kubernetes API scraping is enabled.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -64,7 +65,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: aine
-          image: ghcr.io/honestarchitector/aine:latest
+          image: ghcr.io/honestarchitector/aine:1.0.0
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
