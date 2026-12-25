@@ -410,4 +410,82 @@ services:
       /contains no documents/i
     );
   });
+
+  it("extracts owners using unified priority across Compose and Kubernetes", () => {
+    const compose = `
+services:
+  alpha:
+    image: acme/alpha:1
+    labels:
+      aine.dev/owner: "aine-owner"
+      owner: "plain-owner"
+      com.aine.owner: "com-aine"
+      org.opencontainers.image.authors: "oci-author"
+  beta:
+    image: acme/beta:1
+    labels:
+      - "com.aine.owner=com-aine-beta"
+      - "org.opencontainers.image.authors=oci-author"
+  gamma:
+    image: acme/gamma:1
+    labels:
+      - "org.opencontainers.image.authors=oci-gamma"
+      - "app.kubernetes.io/part-of=part-of-fallback"
+`;
+    const compRes = parseClientYamlFiles([{ name: "owners.yml", content: compose }]);
+    const byName = new Map(compRes.topology.services.map((s) => [s.name, s.owner]));
+    assert.equal(byName.get("alpha"), "aine-owner");
+    assert.equal(byName.get("beta"), "com-aine-beta");
+    assert.equal(byName.get("gamma"), "oci-gamma");
+
+    const k8s = `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ann-svc
+  namespace: ns-fallback
+  annotations:
+    aine.dev/owner: "ann-owner"
+    backstage.io/source-location: "url:https://github.com/acme/ann-svc"
+  labels:
+    aine.dev/owner: "lbl-aine-owner"
+    owner: "lbl-owner"
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: acme/ann-svc:1
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lbl-svc
+  namespace: ns-fallback
+  labels:
+    aine.dev/owner: "lbl-aine-owner"
+    owner: "lbl-owner"
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: acme/lbl-svc:1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: standalone-svc
+  namespace: ns-fallback
+  annotations:
+    aine.dev/owner: "standalone-owner"
+`;
+    const k8sRes = parseClientYamlFiles([{ name: "k8s-owners.yaml", content: k8s }]);
+    const k8sByName = new Map(k8sRes.topology.services.map((s) => [s.name, s.owner]));
+    assert.equal(k8sByName.get("ann-svc"), "ann-owner");
+    assert.equal(k8sByName.get("lbl-svc"), "lbl-aine-owner");
+    assert.equal(k8sByName.get("standalone-svc"), "standalone-owner");
+    const annSvc = k8sRes.topology.services.find((s) => s.name === "ann-svc");
+    assert.equal(annSvc?.catalog?.repoUrl, "https://github.com/acme/ann-svc");
+  });
 });

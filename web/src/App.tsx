@@ -761,6 +761,78 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleUploadCodeowners = async (content: string) => {
+    setIsBusy(true);
+    try {
+      const res = await atlasApi.ingestCodeowners(content);
+      setTopology(res.topology);
+      setSelection((prev) => {
+        if (prev?.type !== "service") return prev;
+        const fresh = res.topology.services.find((s) => s.id === prev.service.id);
+        return fresh ? { type: "service", service: fresh } : prev;
+      });
+      await refreshDerived();
+      if (res.updated === 0 && res.skippedLocked > 0) {
+        showToast(
+          `All ${res.skippedLocked} matched service${res.skippedLocked === 1 ? " has a" : "s have"} locked owner${res.skippedLocked === 1 ? "" : "s"}`
+        );
+      } else if (res.updated > 0) {
+        const suffix = res.skippedLocked > 0 ? `, ${res.skippedLocked} locked skipped` : "";
+        showToast(
+          `Updated owners for ${res.updated} service${res.updated === 1 ? "" : "s"} from CODEOWNERS${suffix}`
+        );
+      } else {
+        showToast("No services matched CODEOWNERS rules");
+      }
+    } catch (err) {
+      showToast(`CODEOWNERS import failed: ${(err as Error).message}`);
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleUploadCatalog = async (yamlContent: string) => {
+    setIsBusy(true);
+    try {
+      const res = await atlasApi.ingestCatalog(yamlContent);
+      setTopology(res.topology);
+      setSelection((prev) => {
+        if (prev?.type !== "service") return prev;
+        const fresh = res.topology.services.find((s) => s.id === prev.service.id);
+        return fresh ? { type: "service", service: fresh } : prev;
+      });
+      await refreshDerived();
+      showToast(
+        res.imported > 0
+          ? `Imported ${res.imported} Backstage component${res.imported === 1 ? "" : "s"}`
+          : "No Backstage Component entities found"
+      );
+    } catch (err) {
+      showToast(`Catalog import failed: ${(err as Error).message}`);
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleUpdateServiceOwner = async (serviceId: string, owner: string) => {
+    try {
+      const updated = await atlasApi.updateServiceOwner(serviceId, owner);
+      setTopology((prev) => ({
+        ...prev,
+        services: prev.services.map((s) => (s.id === updated.id ? updated : s)),
+      }));
+      setSelection((prev) =>
+        prev && prev.type === "service" && prev.service.id === updated.id
+          ? { type: "service", service: updated }
+          : prev
+      );
+      showToast(updated.owner ? "Owner updated" : "Owner cleared and unlocked");
+    } catch (err) {
+      showToast(`Owner update failed: ${(err as Error).message}`);
+      throw err;
+    }
+  };
+
   const handleSelectWorkspace = async (workspaceId: string) => {
     setApiWorkspace(workspaceId);
     activeWorkspaceIdRef.current = workspaceId;
@@ -1341,6 +1413,8 @@ export const App: React.FC = () => {
           onResetWorkspace={() => void handleResetWorkspace()}
           onUploadCompose={handleUploadCompose}
           onUploadKubernetes={handleUploadKubernetes}
+          onUploadCodeowners={handleUploadCodeowners}
+          onUploadCatalog={handleUploadCatalog}
           onOpenDropzone={
             dropzoneDisabled
               ? undefined
@@ -1789,6 +1863,12 @@ export const App: React.FC = () => {
               onSelectFinding={setActiveFindingId}
               bindings={bindings}
               draftMode={!isReadOnly}
+              canEdit={
+                sharedView === null &&
+                activeDiff === null &&
+                (!authMe || authMe.role === "editor" || authMe.role === "admin")
+              }
+              onUpdateServiceOwner={handleUpdateServiceOwner}
               focusTarget={focusTarget}
               onToggleFocus={(target) => {
                 setFocusTarget(target);

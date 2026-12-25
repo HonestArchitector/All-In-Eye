@@ -97,6 +97,14 @@ function firstNonEmpty(...values: Array<string | undefined>): string {
   return "";
 }
 
+function stripBackstageUrlPrefix(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.toLowerCase().startsWith("url:")) {
+    return trimmed.slice(4).trim();
+  }
+  return trimmed;
+}
+
 function escapeRegExp(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -584,12 +592,16 @@ export function parseComposeClient(
       containers.push(container);
     } else {
       const owner = firstNonEmpty(
+        labels.get("aine.dev/owner"),
         labels.get("owner"),
         labels.get("team"),
+        labels.get("com.aine.owner"),
+        labels.get("org.opencontainers.image.authors"),
         labels.get("app.kubernetes.io/part-of")
       );
       const domain = firstNonEmpty(
         labels.get("aine.dev/domain"),
+        labels.get("domain"),
         labels.get("app.kubernetes.io/part-of")
       );
       const svc: Service = {
@@ -873,6 +885,8 @@ export function parseK8sClient(docs: Document[], anchorMaps?: AnchorMap[]): Pars
 
     const svcId = allocateUniqueId(slugifyId("svc", obj.name), usedIds, obj.namespace || undefined);
     const owner = firstNonEmpty(
+      obj.annotations.get("aine.dev/owner"),
+      obj.labels.get("aine.dev/owner"),
       obj.labels.get("owner"),
       obj.labels.get("team"),
       obj.labels.get("app.kubernetes.io/part-of"),
@@ -901,9 +915,11 @@ export function parseK8sClient(docs: Document[], anchorMaps?: AnchorMap[]): Pars
       const tier = obj.annotations.get("aine.dev/tier") || undefined;
       const repoUrl =
         safeExternalUrl(
-          firstNonEmpty(
-            obj.annotations.get("aine.dev/repo"),
-            obj.annotations.get("backstage.io/source-location")
+          stripBackstageUrlPrefix(
+            firstNonEmpty(
+              obj.annotations.get("aine.dev/repo"),
+              obj.annotations.get("backstage.io/source-location")
+            )
           )
         ) ?? undefined;
       const runbookUrl = safeExternalUrl(obj.annotations.get("aine.dev/runbook")) ?? undefined;
@@ -963,10 +979,20 @@ export function parseK8sClient(docs: Document[], anchorMaps?: AnchorMap[]): Pars
       nameCandidates.add(lower);
     } else {
       const svcId = allocateUniqueId(slugifyId("svc", obj.name), usedIds, obj.namespace || undefined);
+      const svcOwner = firstNonEmpty(
+        obj.annotations.get("aine.dev/owner"),
+        obj.labels.get("aine.dev/owner"),
+        obj.labels.get("owner"),
+        obj.labels.get("team"),
+        obj.labels.get("com.aine.owner"),
+        obj.labels.get("org.opencontainers.image.authors"),
+        obj.labels.get("app.kubernetes.io/part-of"),
+        obj.namespace
+      );
       services.set(svcId, {
         id: svcId,
         name: obj.name,
-        owner: obj.namespace || undefined,
+        owner: svcOwner || undefined,
         domain: firstNonEmpty(
           obj.annotations.get("aine.dev/domain"),
           obj.labels.get("aine.dev/domain"),

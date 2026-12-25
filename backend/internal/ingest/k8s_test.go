@@ -169,3 +169,55 @@ spec:
 		t.Fatal("expected empty-hostname URL with port to be rejected")
 	}
 }
+
+func TestKubernetesOwnerPrecedence(t *testing.T) {
+	manifest := `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ann-wins
+  namespace: ns-fallback
+  annotations:
+    aine.dev/owner: "ann-owner"
+  labels:
+    aine.dev/owner: "lbl-aine-owner"
+    owner: "lbl-owner"
+    team: "lbl-team"
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: acme/ann-wins:1.0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lbl-wins
+  namespace: ns-fallback
+  labels:
+    aine.dev/owner: "lbl-aine-owner"
+    owner: "lbl-owner"
+    team: "lbl-team"
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: acme/lbl-wins:1.0
+`
+	batch, err := ParseKubernetesYAML([]byte(manifest))
+	if err != nil {
+		t.Fatalf("ParseKubernetesYAML failed: %v", err)
+	}
+	got := make(map[string]string, len(batch.Services))
+	for _, s := range batch.Services {
+		got[s.Name] = s.Owner
+	}
+	if got["ann-wins"] != "ann-owner" {
+		t.Fatalf("ann-wins owner = %q, want ann-owner", got["ann-wins"])
+	}
+	if got["lbl-wins"] != "lbl-aine-owner" {
+		t.Fatalf("lbl-wins owner = %q, want lbl-aine-owner", got["lbl-wins"])
+	}
+}

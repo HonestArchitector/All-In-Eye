@@ -55,3 +55,80 @@ services:
 		t.Errorf("expected env-discovered edge svc:order-api -> container:redis (cache)")
 	}
 }
+
+func TestParseComposeOwnershipAndCatalog(t *testing.T) {
+	yamlData := []byte(`
+services:
+  alpha:
+    image: acme/alpha:1
+    labels:
+      aine.dev/owner: "platform-team"
+      owner: "fallback-owner"
+      aine.dev/domain: "checkout"
+      aine.dev/description: "Alpha API"
+      aine.dev/tier: "tier-1"
+      aine.dev/repo: "url:https://github.com/acme/alpha"
+      aine.dev/runbook: "javascript:alert(1)"
+      aine.dev/dashboard: "https://grafana.acme.internal/d/alpha"
+      aine.dev/oncall: "#alpha-oncall"
+  beta:
+    image: acme/beta:1
+    labels:
+      - "com.aine.owner=billing-squad"
+      - "org.opencontainers.image.authors=Ignored Authors"
+      - "domain=billing"
+  gamma:
+    image: acme/gamma:1
+    labels:
+      - "org.opencontainers.image.authors=gamma-maintainers@example.com"
+      - "app.kubernetes.io/part-of=part-of-fallback"
+  delta:
+    image: acme/delta:1
+    labels:
+      team: "data-team"
+      com.aine.owner: "ignored-com-aine"
+`)
+
+	batch, err := ParseCompose(yamlData)
+	if err != nil {
+		t.Fatalf("ParseCompose failed: %v", err)
+	}
+
+	byName := make(map[string]domain.Service, len(batch.Services))
+	for _, s := range batch.Services {
+		byName[s.Name] = s
+	}
+
+	alpha := byName["alpha"]
+	if alpha.Owner != "platform-team" {
+		t.Fatalf("alpha.Owner = %q, want platform-team", alpha.Owner)
+	}
+	if alpha.Domain != "checkout" {
+		t.Fatalf("alpha.Domain = %q, want checkout", alpha.Domain)
+	}
+	if alpha.Catalog == nil {
+		t.Fatal("expected alpha.Catalog to be populated")
+	}
+	if alpha.Catalog.Description != "Alpha API" || alpha.Catalog.Tier != "tier-1" || alpha.Catalog.OnCall != "#alpha-oncall" {
+		t.Fatalf("unexpected alpha.Catalog: %+v", alpha.Catalog)
+	}
+	if alpha.Catalog.RepoURL != "https://github.com/acme/alpha" {
+		t.Fatalf("alpha.Catalog.RepoURL = %q", alpha.Catalog.RepoURL)
+	}
+	if alpha.Catalog.RunbookURL != "" {
+		t.Fatalf("expected unsafe runbook URL stripped, got %q", alpha.Catalog.RunbookURL)
+	}
+	if alpha.Catalog.DashboardURL != "https://grafana.acme.internal/d/alpha" {
+		t.Fatalf("alpha.Catalog.DashboardURL = %q", alpha.Catalog.DashboardURL)
+	}
+
+	if byName["beta"].Owner != "billing-squad" || byName["beta"].Domain != "billing" {
+		t.Fatalf("unexpected beta: %+v", byName["beta"])
+	}
+	if byName["gamma"].Owner != "gamma-maintainers@example.com" {
+		t.Fatalf("unexpected gamma owner: %q", byName["gamma"].Owner)
+	}
+	if byName["delta"].Owner != "data-team" {
+		t.Fatalf("unexpected delta owner: %q", byName["delta"].Owner)
+	}
+}

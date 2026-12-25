@@ -101,3 +101,91 @@ func TestParseOTLPTraces(t *testing.T) {
 		t.Fatalf("expected directed Kafka flow A -> Order 1 -> B; prod=%v cons=%v", prodEdge, consEdge)
 	}
 }
+
+func TestParseOTLPOwnerPriority(t *testing.T) {
+	payload := []byte(`{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {"key": "service.name", "value": {"stringValue": "svc-1"}},
+          {"key": "service.owner", "value": {"stringValue": "owner-service-owner"}},
+          {"key": "aine.dev/owner", "value": {"stringValue": "owner-aine"}}
+        ]
+      },
+      "scopeSpans": []
+    },
+    {
+      "resource": {
+        "attributes": [
+          {"key": "service.name", "value": {"stringValue": "svc-2"}},
+          {"key": "aine.dev/owner", "value": {"stringValue": "owner-aine"}},
+          {"key": "owner", "value": {"stringValue": "owner-plain"}}
+        ]
+      },
+      "scopeSpans": []
+    },
+    {
+      "resource": {
+        "attributes": [
+          {"key": "service.name", "value": {"stringValue": "svc-3"}},
+          {"key": "owner", "value": {"stringValue": "owner-plain"}},
+          {"key": "team", "value": {"stringValue": "owner-team"}}
+        ]
+      },
+      "scopeSpans": []
+    },
+    {
+      "resource": {
+        "attributes": [
+          {"key": "service.name", "value": {"stringValue": "svc-4"}},
+          {"key": "team", "value": {"stringValue": "owner-team"}},
+          {"key": "service.team", "value": {"stringValue": "owner-service-team"}}
+        ]
+      },
+      "scopeSpans": []
+    },
+    {
+      "resource": {
+        "attributes": [
+          {"key": "service.name", "value": {"stringValue": "svc-5"}},
+          {"key": "service.team", "value": {"stringValue": "owner-service-team"}},
+          {"key": "k8s.namespace.name", "value": {"stringValue": "ns-fallback"}}
+        ]
+      },
+      "scopeSpans": []
+    },
+    {
+      "resource": {
+        "attributes": [
+          {"key": "service.name", "value": {"stringValue": "svc-6"}},
+          {"key": "k8s.namespace.name", "value": {"stringValue": "ns-fallback"}}
+        ]
+      },
+      "scopeSpans": []
+    }
+  ]
+}`)
+
+	batch, err := ParseOTLPTraces(payload)
+	if err != nil {
+		t.Fatalf("ParseOTLPTraces failed: %v", err)
+	}
+	got := make(map[string]string, len(batch.Services))
+	for _, s := range batch.Services {
+		got[s.Name] = s.Owner
+	}
+	want := map[string]string{
+		"svc-1": "owner-service-owner",
+		"svc-2": "owner-aine",
+		"svc-3": "owner-plain",
+		"svc-4": "owner-team",
+		"svc-5": "owner-service-team",
+		"svc-6": "ns-fallback",
+	}
+	for name, wantOwner := range want {
+		if got[name] != wantOwner {
+			t.Errorf("%s owner = %q, want %q", name, got[name], wantOwner)
+		}
+	}
+}

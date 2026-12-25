@@ -62,6 +62,8 @@ interface TopBarProps {
   onResetWorkspace: () => void;
   onUploadCompose: (yamlContent: string) => void;
   onUploadKubernetes: (yamlContent: string) => void;
+  onUploadCodeowners?: (content: string) => void;
+  onUploadCatalog?: (yamlContent: string) => void;
   onOpenDropzone?: () => void;
   onExportPng: () => void;
   onExportSvg: () => void;
@@ -125,6 +127,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onResetWorkspace,
   onUploadCompose,
   onUploadKubernetes,
+  onUploadCodeowners,
+  onUploadCatalog,
   onOpenDropzone,
   onExportPng,
   onExportSvg,
@@ -155,6 +159,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [searchActiveIdx, setSearchActiveIdx] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const k8sInputRef = useRef<HTMLInputElement | null>(null);
+  const codeownersInputRef = useRef<HTMLInputElement | null>(null);
+  const catalogInputRef = useRef<HTMLInputElement | null>(null);
   const barRef = useRef<HTMLElement | null>(null);
 
   const canEdit = !authMe || authMe.role === "editor" || authMe.role === "admin";
@@ -185,17 +191,45 @@ export const TopBar: React.FC<TopBarProps> = ({
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    onUploadCompose(text);
-    e.target.value = "";
+    try {
+      const text = await file.text();
+      onUploadCompose(text);
+    } finally {
+      e.target.value = "";
+    }
   };
 
   const handleK8sFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    onUploadKubernetes(text);
-    e.target.value = "";
+    try {
+      const text = await file.text();
+      onUploadKubernetes(text);
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  const handleCodeownersFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !onUploadCodeowners) return;
+    try {
+      const text = await file.text();
+      onUploadCodeowners(text);
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  const handleCatalogFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !onUploadCatalog) return;
+    try {
+      const text = await file.text();
+      onUploadCatalog(text);
+    } finally {
+      e.target.value = "";
+    }
   };
 
   const commitBoardRename = () => {
@@ -571,6 +605,32 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <span>Import Kubernetes YAML</span>
                   <span className="dropdown-hint">K8s</span>
                 </button>
+                {onUploadCodeowners && (
+                  <button
+                    className="dropdown-item"
+                    disabled={isBusy || !canEdit}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      codeownersInputRef.current?.click();
+                    }}
+                  >
+                    <span>Import CODEOWNERS</span>
+                    <span className="dropdown-hint">OWNERS</span>
+                  </button>
+                )}
+                {onUploadCatalog && (
+                  <button
+                    className="dropdown-item"
+                    disabled={isBusy || !canEdit}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      catalogInputRef.current?.click();
+                    }}
+                  >
+                    <span>Import Backstage catalog-info.yaml</span>
+                    <span className="dropdown-hint">Catalog</span>
+                  </button>
+                )}
                 {onOpenDropzone && (
                   <button
                     className="dropdown-item"
@@ -878,6 +938,19 @@ export const TopBar: React.FC<TopBarProps> = ({
           accept=".yml,.yaml"
           style={{ display: "none" }}
           onChange={handleK8sFileChange}
+        />
+        <input
+          ref={codeownersInputRef}
+          type="file"
+          style={{ display: "none" }}
+          onChange={handleCodeownersFileChange}
+        />
+        <input
+          ref={catalogInputRef}
+          type="file"
+          accept=".yml,.yaml"
+          style={{ display: "none" }}
+          onChange={handleCatalogFileChange}
         />
 
         {!isEmpty && (

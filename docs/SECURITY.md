@@ -38,7 +38,7 @@ flowchart TB
 
     subgraph Persistence["5. Hardened Storage & HA (Non-Root 10001:10001)"]
         DB[("PostgreSQL HA / SQLite<br/>TLS 1.2+ Scraper & SCRAM-SHA-256 Verified<br/>pg_try_advisory_lock Leader Election<br/>App-Level Workspace Isolation (RLS in Enterprise)")]
-        Audit["Append-Only Audit Log<br/>(audit_events · 15 Action Strings)"]
+        Audit["Append-Only Audit Log<br/>(audit_events · 18 Action Strings)"]
         TTL["Automated TTL Retention<br/>(nodeTtl · snapshotTtl · auditTtl)"]
     end
 
@@ -140,13 +140,14 @@ Configure `security:` in `aine.yaml`:
   - Health probes (`/healthz`, `/readyz`, `/api/health`) bypass rate limiting so orchestrators never receive `429`.
 - **Body Size, YAML Bomb Guard & Decompression Ceilings:**
   - Global HTTP endpoints enforce a **`10 MiB`** body limit via `http.MaxBytesReader`.
-  - **`POST /api/ingest/compose`** and **`POST /api/ingest/k8s`** enforce a stricter **`2 MiB`** HTTP body limit (`readLimitedBodyN`).
-  - Before decoding, `backend/internal/ingest/yaml_guard.go` walks raw `yaml.Node` ASTs **without expanding aliases** to block billion-laughs / YAML bomb DoS payloads:
+  - **`POST /api/ingest/compose`**, **`POST /api/ingest/k8s`**, **`POST /api/ingest/codeowners`**, and **`POST /api/ingest/catalog`** enforce a stricter **`2 MiB`** HTTP body limit (`readLimitedBodyN`) and require **`RoleEditor`**. `CODEOWNERS` parsing additionally enforces a **`10,000`-line cap** and linear-time wildcard matching (no regex backtracking).
+  - **`PATCH /api/services/{id}/owner`** requires **`RoleEditor`**, enforces a **`16 KiB`** body cap and a **`128`-rune owner limit**, converts `\r`, `\n`, and `\t` to spaces while stripping remaining ASCII control characters, and locks manual overrides (`ownerLocked: true`) against automated re-ingest (saving an empty string clears and unlocks the field).
+  - Before decoding, `backend/internal/ingest/yaml_guard.go` walks raw `yaml.Node` ASTs **without expanding aliases** to block billion-laughs / YAML bomb DoS payloads on Docker Compose, Kubernetes YAML, and Backstage `catalog-info.yaml` imports:
 
   | YAML Guard Control | Limit |
   | :--- | :--- |
   | **Max payload size** | `2 MiB` |
-  | **Max document count** | `1` *(Docker Compose)* · `200` *(Kubernetes multi-doc)* |
+  | **Max document count** | `1` *(Docker Compose)* · `200` *(Kubernetes & Backstage catalog multi-doc)* |
   | **Max nesting depth** | `32` |
   | **Max AST nodes** | `25,000` *(cumulative across payload)* |
   | **Max aliases** | `32` *(cumulative across payload; cyclic nodes & nested aliases inside anchored subtrees are rejected)* |
@@ -161,7 +162,7 @@ Configure `security:` in `aine.yaml`:
 ### External URL Sanitization & Outbound SSRF Defense
 
 - **Catalog External URL Validation (Backend + Frontend):**
-  - On Kubernetes manifest ingest (`backend/internal/ingest/k8s.go`), `sanitizeExternalURL` validates `RepoURL`, `RunbookURL`, and `DashboardURL` annotations, rejecting non-`http`/`https` schemes (e.g., `javascript:`, `data:`), protocol-relative `//...` strings, ASCII control characters, and empty hostnames.
+  - On Kubernetes manifest, Docker Compose / Docker scraper label, and Backstage `catalog-info.yaml` ingest (`backend/internal/ingest/k8s.go`, `ownership.go`), `sanitizeExternalURL` validates `RepoURL`, `RunbookURL`, and `DashboardURL` fields (including `backstage.io/source-location` after stripping `url:` and `metadata.links[]`), rejecting non-`http`/`https` schemes (e.g., `javascript:`, `data:`), protocol-relative `//...` strings, ASCII control characters, and empty hostnames.
   - In the Web UI (`web/src/domain/url.ts`), `safeExternalUrl` enforces strictly `http:` / `https:` with a non-empty hostname, no control characters, and no protocol-relative `//...` before rendering links in `InspectorPanel`, `ServiceDrilldown`, and `TelemetryDrawer`. All external links render with `target="_blank" rel="noopener noreferrer"`.
 - **SSRF-Hardened Outbound Webhooks (`backend/internal/notify/webhook.go`):**
   - Validates that every webhook URL uses strictly `http` or `https` with a non-empty host.
@@ -288,7 +289,7 @@ In addition to span/log attributes and bodies, `ScrubPII` is applied to OTLP top
 
 State-changing and administrative actions are recorded in the `audit_events` table with `timestamp`, `workspaceId`, `actor`, `role`, `authMethod`, `action`, `target`, `status`, `requestId`, and `remoteIp`:
 
-- **15 Audited Action Strings:** `workspace.create`, `workspace.delete`, `topology.reset`, `token.create`, `token.revoke`, `draft.save`, `draft.delete`, `draft.status`, `draft.comment`, `draft.restore_version`, `draft.share`, `draft.revoke_share`, `flow.save`, `flow.delete`, `snapshot.delete`.
+- **18 Audited Action Strings:** `workspace.create`, `workspace.delete`, `topology.reset`, `token.create`, `token.revoke`, `draft.save`, `draft.delete`, `draft.status`, `draft.comment`, `draft.restore_version`, `draft.share`, `draft.revoke_share`, `flow.save`, `flow.delete`, `snapshot.delete`, `service.owner.update`, `ingest.codeowners`, `ingest.catalog`.
 - **Immutability Note:** `audit_events` is **append-only in application logic** (pruned only via configured `retention.auditTtl`), not hardware-backed WORM storage. For strict WORM immutability, apply database-level `REVOKE UPDATE, DELETE ON audit_events FROM <app_role>` or stream audit records to an external SIEM.
 - **Query Endpoint (`admin` role):**
   ```bash

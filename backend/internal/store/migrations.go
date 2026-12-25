@@ -175,6 +175,16 @@ var schemaMigrations = []dbMigration{
 			`DO $$ DECLARE t text; BEGIN FOREACH t IN ARRAY ARRAY['services','containers','resources','edges','snapshots','layout_positions','drafts','draft_versions','user_flows','topology_snapshots','audit_events'] LOOP EXECUTE format('DROP POLICY IF EXISTS workspace_isolation ON %I', t); EXECUTE format('CREATE POLICY workspace_isolation ON %I USING (COALESCE(current_setting(''app.workspace_id'', true), '''') = '''' OR workspace_id = current_setting(''app.workspace_id'', true))', t); END LOOP; END $$;`,
 		},
 	},
+	{
+		version:     6,
+		description: "manual owner lock flag on services",
+		sqliteSQL: []string{
+			`ALTER TABLE services ADD COLUMN owner_locked INTEGER NOT NULL DEFAULT 0;`,
+		},
+		postgresSQL: []string{
+			`ALTER TABLE services ADD COLUMN IF NOT EXISTS owner_locked INTEGER NOT NULL DEFAULT 0;`,
+		},
+	},
 }
 
 func runMigrations(ctx context.Context, db *sql.DB, dialect sqlDialect) error {
@@ -240,6 +250,7 @@ func runMigrations(ctx context.Context, db *sql.DB, dialect sqlDialect) error {
 		for _, alter := range []string{
 			`ALTER TABLE drafts ADD COLUMN share_expires_at TEXT NOT NULL DEFAULT ''`,
 			`ALTER TABLE services ADD COLUMN domain TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE services ADD COLUMN owner_locked INTEGER NOT NULL DEFAULT 0`,
 			`ALTER TABLE services ADD COLUMN catalog_json TEXT NOT NULL DEFAULT ''`,
 			`ALTER TABLE edges ADD COLUMN error_count INTEGER NOT NULL DEFAULT 0`,
 			`ALTER TABLE edges ADD COLUMN p95_latency_ms REAL NOT NULL DEFAULT 0`,

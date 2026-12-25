@@ -115,6 +115,59 @@ flowchart LR
 
 ---
 
+## Service Ownership & Catalog Metadata
+
+All In Eye unifies service ownership across every discovery source so every node on the map points to a real team — with **manual overrides locked** against automated churn and **field-level catalog merging** so partial imports never wipe existing links, tier, description, or on-call details.
+
+### Owner Precedence by Source
+
+| Source | Exact Keys Checked (Highest → Lowest Precedence) | Notes |
+| :--- | :--- | :--- |
+| **Manual Override** *(UI / API)* | `PATCH /api/services/{id}/owner` (`{"owner": "..."}`) | Sets `ownerLocked: true` (shown as **`Manual`** in the Inspector). Protected from automated re-ingest and `CODEOWNERS` until cleared. |
+| **Kubernetes** *(Deployments & StatefulSets)* | `annotations["aine.dev/owner"]` → `labels["aine.dev/owner"]` → `labels["owner"]` → `labels["team"]` → `labels["app.kubernetes.io/part-of"]` → `metadata.namespace` | Standalone `Service` objects check `annotations["aine.dev/owner"]`, then the shared label list below, then `metadata.namespace`. `Ingress` objects fall back to `metadata.namespace`. |
+| **Docker Compose & Docker Scraper** | `aine.dev/owner` → `owner` → `team` → `com.aine.owner` → `org.opencontainers.image.authors` → `app.kubernetes.io/part-of` | Works with both YAML map and `KEY=value` list label formats. Also reads `aine.dev/description`, `aine.dev/tier`, `aine.dev/repo` / `backstage.io/source-location`, `aine.dev/runbook`, `aine.dev/dashboard`, and `aine.dev/oncall`. |
+| **OTLP** *(HTTP JSON & Protobuf)* | `service.owner` → `aine.dev/owner` → `owner` → `team` → `service.team` → `k8s.namespace.name` | Read from OTLP resource attributes on `/v1/traces` (HTTP & gRPC). |
+| **`CODEOWNERS`** *(GitHub / GitLab)* | Last matching rule wins (`POST /api/ingest/codeowners`) | Matches existing service names/IDs with linear-time `*` / `?` globs; joins multiple owners with `, `. Skips services where `ownerLocked: true` and reports them in `skippedLocked`. |
+| **Backstage `catalog-info.yaml`** | `spec.owner` → `metadata.annotations` (`aine.dev/owner` → `owner` → `team` → `com.aine.owner` → `org.opencontainers.image.authors` → `app.kubernetes.io/part-of`) | Imports `kind: Component` entities. Simplifies refs like `group:default/payments-team` → `payments-team` (`group:fin/payments` → `fin/payments`). Maps `spec.system` → domain, `spec.lifecycle` → tier, and `metadata.links[]` (`runbook`, `dashboard`, `repo`/`source`). |
+
+> [!TIP]
+> **Field-level `ServiceCatalog` merge:** When a service already has catalog metadata, incoming batches only overwrite **non-empty** fields (`description`, `tier`, `repoUrl`, `runbookUrl`, `dashboardUrl`, `onCall`). Updating a service's `tier` from a container label will not erase an existing runbook URL or on-call handle.
+
+### Web UI & Quick API Examples
+
+- **In the UI:** Import files via **`Sources ▾ → Import CODEOWNERS`** or **`Sources ▾ → Import Backstage catalog-info.yaml`**. To override or unlock an individual service, click it and use **`Owner → Edit`** in the Inspector panel.
+- **Via API** *(requires `editor` role when `auth.enabled: true`)*:
+
+```bash
+# 1. Import CODEOWNERS rules for existing services in the workspace (last match wins)
+curl -sf -X POST "http://localhost:8080/api/ingest/codeowners" \
+  -H "Authorization: Bearer $AINE_EDITOR_TOKEN" \
+  -H "X-Atlas-Workspace: default" \
+  --data-binary @.github/CODEOWNERS
+
+# 2. Import single- or multi-document Backstage catalog-info.yaml
+curl -sf -X POST "http://localhost:8080/api/ingest/catalog" \
+  -H "Authorization: Bearer $AINE_EDITOR_TOKEN" \
+  -H "X-Atlas-Workspace: default" \
+  --data-binary @catalog-info.yaml
+
+# 3. Manually set and lock a service owner (max 128 characters)
+curl -sf -X PATCH "http://localhost:8080/api/services/svc:payments/owner" \
+  -H "Authorization: Bearer $AINE_EDITOR_TOKEN" \
+  -H "X-Atlas-Workspace: default" \
+  -H "Content-Type: application/json" \
+  -d '{"owner": "payments-team"}'
+
+# 4. Save an empty string to clear and unlock the owner for automated re-ingest
+curl -sf -X PATCH "http://localhost:8080/api/services/svc:payments/owner" \
+  -H "Authorization: Bearer $AINE_EDITOR_TOKEN" \
+  -H "X-Atlas-Workspace: default" \
+  -H "Content-Type: application/json" \
+  -d '{"owner": ""}'
+```
+
+---
+
 ## Quick Start (3 Minutes)
 
 ### Option A: Interactive Docker Demo (Fastest)

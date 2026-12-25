@@ -33,7 +33,7 @@
   --muted: #8a9ab5;
   --accent: #3b82f6;
   --accent-rgb: 59, 130, 246;
-  --accent-hover: #60a5fa;
+  --accent-hover: #1d4ed8;
   --danger: #f87171;
   --shadow-sm: 0 1px 2px rgba(2, 6, 23, 0.4);
   --shadow-md: 0 12px 32px rgba(2, 6, 23, 0.55), 0 2px 6px rgba(2, 6, 23, 0.35);
@@ -1110,6 +1110,102 @@ a:focus-visible {
 .meta-list dd {
   margin: 0;
   word-break: break-all;
+}
+
+.owner-meta-cell {
+  min-width: 0;
+  word-break: normal !important;
+}
+
+.owner-display-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 5px;
+  min-width: 0;
+}
+
+.owner-display-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.owner-lock-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 0 4px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #f1f5f9;
+  color: #475569;
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .owner-lock-pill {
+  border-color: var(--border);
+  background: var(--surface-alt);
+  color: #cbd5e1;
+}
+
+.owner-edit-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: #2563eb;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 1px 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.owner-edit-btn:hover {
+  text-decoration: underline;
+}
+
+[data-theme="dark"] .owner-edit-btn {
+  color: #60a5fa;
+}
+
+.owner-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.owner-edit-form .btn-accent {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.owner-edit-form .btn-accent:hover:not(:disabled) {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+}
+
+.owner-edit-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.owner-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .mono {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/auth"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
@@ -178,8 +179,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/demo/seed", s.withRole(auth.RoleAdmin, s.handleDemoSeed))
 	s.mux.HandleFunc("POST /api/ingest/compose", s.withRole(auth.RoleEditor, s.handleIngestCompose))
 	s.mux.HandleFunc("POST /api/ingest/k8s", s.withRole(auth.RoleEditor, s.handleIngestKubernetes))
+	s.mux.HandleFunc("POST /api/ingest/codeowners", s.withRole(auth.RoleEditor, s.handleIngestCodeowners))
+	s.mux.HandleFunc("POST /api/ingest/catalog", s.withRole(auth.RoleEditor, s.handleIngestCatalog))
 	s.mux.HandleFunc("POST /v1/traces", s.withRole(auth.RoleEditor, s.handleIngestOTLP))
 
+	s.mux.HandleFunc("PATCH /api/services/{id}/owner", s.withRole(auth.RoleEditor, s.handleUpdateServiceOwner))
 	s.mux.HandleFunc("POST /api/services/{id}/snapshot", s.withRole(auth.RoleEditor, s.handleSaveSnapshot))
 	s.mux.HandleFunc("GET /api/services/{id}/snapshot", s.withRole(auth.RoleViewer, s.handleGetSnapshot))
 
@@ -299,6 +303,122 @@ func (s *Server) handleIngestCompose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, topo)
+}
+
+func (s *Server) handleUpdateServiceOwner(w http.ResponseWriter, r *http.Request) {
+	serviceID := strings.TrimSpace(r.PathValue("id"))
+	if serviceID == "" {
+		writeError(w, http.StatusBadRequest, "missing service id")
+		return
+	}
+	body, err := readLimitedBodyN(w, r, 16<<10)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req struct {
+		Owner string `json:"owner"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	var b strings.Builder
+	b.Grow(len(req.Owner))
+	for _, ru := range req.Owner {
+		switch {
+		case ru == '\r' || ru == '\n' || ru == '\t':
+			b.WriteByte(' ')
+		case ru < 0x20 || ru == 0x7f:
+			continue
+		default:
+			b.WriteRune(ru)
+		}
+	}
+	owner := strings.TrimSpace(b.String())
+	if utf8.RuneCountInString(owner) > 128 {
+		writeError(w, http.StatusBadRequest, "owner must be at most 128 characters")
+		return
+	}
+	locked := owner != ""
+	svc, err := s.repo.UpdateServiceOwner(r.Context(), serviceID, owner, locked)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "service not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.recordAudit(r, "service.owner.update", serviceID, http.StatusOK)
+	writeJSON(w, http.StatusOK, svc)
+}
+
+func (s *Server) handleIngestCodeowners(w http.ResponseWriter, r *http.Request) {
+	body, err := readLimitedBodyN(w, r, ingest.MaxOwnershipBytes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	current, err := s.repo.GetTopology(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	batch, matched, skippedLocked, err := ingest.ParseCodeowners(body, current.Services)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(batch.Services) > 0 {
+		if err := s.repo.ApplyBatch(r.Context(), batch); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	wsID := store.WorkspaceFromContext(r.Context())
+	s.recordAudit(r, "ingest.codeowners", wsID, http.StatusOK)
+	topo, err := s.repo.GetTopology(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"matched":       matched,
+		"updated":       len(batch.Services),
+		"skippedLocked": skippedLocked,
+		"topology":      topo,
+	})
+}
+
+func (s *Server) handleIngestCatalog(w http.ResponseWriter, r *http.Request) {
+	body, err := readLimitedBodyN(w, r, ingest.MaxOwnershipBytes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	batch, imported, err := ingest.ParseBackstageCatalog(body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if imported > 0 {
+		if err := s.repo.ApplyBatch(r.Context(), batch); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	wsID := store.WorkspaceFromContext(r.Context())
+	s.recordAudit(r, "ingest.catalog", wsID, http.StatusOK)
+	topo, err := s.repo.GetTopology(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"imported": imported,
+		"topology": topo,
+	})
 }
 
 func (s *Server) handleIngestOTLP(w http.ResponseWriter, r *http.Request) {

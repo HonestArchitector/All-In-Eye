@@ -78,6 +78,7 @@ type Service struct {
 	Name            string          `json:"name"`
 	Language        string          `json:"language,omitempty"`
 	Owner           string          `json:"owner,omitempty"`
+	OwnerLocked     bool            `json:"ownerLocked,omitempty"`
 	Domain          string          `json:"domain,omitempty"`
 	Health          string          `json:"health,omitempty"`
 	AvgLatencyMs    float64         `json:"avgLatencyMs,omitempty"`

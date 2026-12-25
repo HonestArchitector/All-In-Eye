@@ -10,6 +10,7 @@ import type {
   NodePosition,
   ResourceBinding,
   ScrapeTargetStatus,
+  Service,
   ServiceMetrics,
   ServiceSnapshotResponse,
   SharedDraftView,
@@ -75,6 +76,35 @@ export const atlasApi = {
 
   ingestKubernetes(yamlContent: string): Promise<Topology> {
     return request<Topology>("/api/ingest/k8s", {
+      method: "POST",
+      headers: { "Content-Type": "text/yaml" },
+      body: yamlContent,
+    });
+  },
+
+  updateServiceOwner(serviceId: string, owner: string): Promise<Service> {
+    return request<Service>(`/api/services/${encodeURIComponent(serviceId)}/owner`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ owner }),
+    });
+  },
+
+  ingestCodeowners(
+    content: string
+  ): Promise<{ matched: number; updated: number; skippedLocked: number; topology: Topology }> {
+    return request<{ matched: number; updated: number; skippedLocked: number; topology: Topology }>(
+      "/api/ingest/codeowners",
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: content,
+      }
+    );
+  },
+
+  ingestCatalog(yamlContent: string): Promise<{ imported: number; topology: Topology }> {
+    return request<{ imported: number; topology: Topology }>("/api/ingest/catalog", {
       method: "POST",
       headers: { "Content-Type": "text/yaml" },
       body: yamlContent,

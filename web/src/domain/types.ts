@@ -35,6 +35,7 @@ export interface Service {
   name: string;
   language?: string;
   owner?: string;
+  ownerLocked?: boolean;
   domain?: string;
   health?: string;
   avgLatencyMs?: number;

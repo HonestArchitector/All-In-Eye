@@ -46,6 +46,7 @@ type Repository interface {
 
 	// Topology & ingestion (scoped by WorkspaceFromContext(ctx))
 	ApplyBatch(ctx context.Context, batch domain.IngestBatch) error
+	UpdateServiceOwner(ctx context.Context, serviceID, owner string, locked bool) (domain.Service, error)
 	GetTopology(ctx context.Context) (domain.Topology, error)
 	ResetTopology(ctx context.Context) error
 

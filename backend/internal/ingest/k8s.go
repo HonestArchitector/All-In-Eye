@@ -298,9 +298,11 @@ func buildK8sBatch(objects []k8sObject) domain.IngestBatch {
 
 		svcID := SlugifyID("svc", name)
 		owner := firstNonEmpty(
-			obj.Metadata.Labels["owner"],
-			obj.Metadata.Labels["team"],
-			obj.Metadata.Labels["app.kubernetes.io/part-of"],
+			SanitizeOwner(obj.Metadata.Annotations["aine.dev/owner"]),
+			SanitizeOwner(obj.Metadata.Labels["aine.dev/owner"]),
+			SanitizeOwner(obj.Metadata.Labels["owner"]),
+			SanitizeOwner(obj.Metadata.Labels["team"]),
+			SanitizeOwner(obj.Metadata.Labels["app.kubernetes.io/part-of"]),
 			obj.Metadata.Namespace,
 		)
 		health := "Healthy"
@@ -323,7 +325,7 @@ func buildK8sBatch(objects []k8sObject) domain.IngestBatch {
 			cat := domain.ServiceCatalog{
 				Description:  obj.Metadata.Annotations["aine.dev/description"],
 				Tier:         obj.Metadata.Annotations["aine.dev/tier"],
-				RepoURL:      sanitizeExternalURL(firstNonEmpty(obj.Metadata.Annotations["aine.dev/repo"], obj.Metadata.Annotations["backstage.io/source-location"])),
+				RepoURL:      sanitizeExternalURL(stripBackstageURLPrefix(firstNonEmpty(obj.Metadata.Annotations["aine.dev/repo"], obj.Metadata.Annotations["backstage.io/source-location"]))),
 				RunbookURL:   sanitizeExternalURL(obj.Metadata.Annotations["aine.dev/runbook"]),
 				DashboardURL: sanitizeExternalURL(obj.Metadata.Annotations["aine.dev/dashboard"]),
 				OnCall:       obj.Metadata.Annotations["aine.dev/oncall"],
@@ -370,10 +372,15 @@ func buildK8sBatch(objects []k8sObject) domain.IngestBatch {
 			nameToKind[lower] = infraKind
 		} else {
 			svcID := SlugifyID("svc", name)
+			owner := firstNonEmpty(
+				SanitizeOwner(obj.Metadata.Annotations["aine.dev/owner"]),
+				extractOwnerFromLabels(obj.Metadata.Labels),
+				SanitizeOwner(obj.Metadata.Namespace),
+			)
 			services[svcID] = domain.Service{
 				ID:       svcID,
 				Name:     name,
-				Owner:    obj.Metadata.Namespace,
+				Owner:    owner,
 				Health:   "Healthy",
 				Source:   domain.SourceK8s,
 				LastSeen: now,

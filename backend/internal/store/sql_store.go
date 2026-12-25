@@ -171,7 +171,16 @@ func (s *sqlStore) ApplyBatch(ctx context.Context, batch domain.IngestBatch) err
 		}
 		catalogJSON := ""
 		if svc.Catalog != nil {
-			if raw, err := json.Marshal(svc.Catalog); err == nil {
+			mergedCat := svc.Catalog
+			var existingCatJSON string
+			scanErr := tx.QueryRowContext(ctx, s.q(`SELECT catalog_json FROM services WHERE workspace_id = ? AND id = ?`), wsID, svc.ID).Scan(&existingCatJSON)
+			if scanErr == nil && existingCatJSON != "" {
+				var existingCat domain.ServiceCatalog
+				if unmarshalErr := json.Unmarshal([]byte(existingCatJSON), &existingCat); unmarshalErr == nil {
+					mergedCat = mergeServiceCatalog(&existingCat, svc.Catalog)
+				}
+			}
+			if raw, err := json.Marshal(mergedCat); err == nil {
 				catalogJSON = string(raw)
 			}
 		}
@@ -181,7 +190,7 @@ func (s *sqlStore) ApplyBatch(ctx context.Context, batch domain.IngestBatch) err
 			ON CONFLICT(workspace_id, id) DO UPDATE SET
 				name = excluded.name,
 				language = CASE WHEN excluded.language != '' THEN excluded.language ELSE services.language END,
-				owner = CASE WHEN excluded.owner != '' THEN excluded.owner ELSE services.owner END,
+				owner = CASE WHEN services.owner_locked = 0 AND excluded.owner != '' THEN excluded.owner ELSE services.owner END,
 				domain = CASE WHEN excluded.domain != '' THEN excluded.domain ELSE services.domain END,
 				health = CASE WHEN excluded.health != '' THEN excluded.health ELSE services.health END,
 				avg_latency_ms = CASE WHEN excluded.avg_latency_ms > 0 THEN excluded.avg_latency_ms ELSE services.avg_latency_ms END,
@@ -236,6 +245,61 @@ func (s *sqlStore) ApplyBatch(ctx context.Context, batch domain.IngestBatch) err
 	}
 
 	return tx.Commit()
+}
+
+func (s *sqlStore) UpdateServiceOwner(ctx context.Context, serviceID, owner string, locked bool) (domain.Service, error) {
+	wsID := WorkspaceFromContext(ctx)
+	res, err := s.db.ExecContext(ctx, s.q(`
+		UPDATE services
+		SET owner = ?, owner_locked = ?
+		WHERE workspace_id = ? AND id = ?
+	`), owner, boolToInt(locked), wsID, serviceID)
+	if err != nil {
+		return domain.Service{}, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return domain.Service{}, err
+	}
+	if affected == 0 {
+		return domain.Service{}, ErrNotFound
+	}
+	row := s.db.QueryRowContext(ctx, s.q(`
+		SELECT id, name, language, owner, owner_locked, domain, health, avg_latency_ms, throughput, catalog_json, source, has_snapshot, snapshot_version, last_seen
+		FROM services
+		WHERE workspace_id = ? AND id = ?
+	`), wsID, serviceID)
+	svc, err := scanServiceRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Service{}, ErrNotFound
+	}
+	return svc, err
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanServiceRow(row rowScanner) (domain.Service, error) {
+	var svc domain.Service
+	var src, lastSeenStr, catalogJSON string
+	var hasSnap, ownerLocked int
+	if err := row.Scan(&svc.ID, &svc.Name, &svc.Language, &svc.Owner, &ownerLocked, &svc.Domain, &svc.Health, &svc.AvgLatencyMs, &svc.Throughput, &catalogJSON, &src, &hasSnap, &svc.SnapshotVersion, &lastSeenStr); err != nil {
+		return domain.Service{}, err
+	}
+	if catalogJSON != "" {
+		var cat domain.ServiceCatalog
+		if err := json.Unmarshal([]byte(catalogJSON), &cat); err == nil {
+			svc.Catalog = &cat
+		}
+	}
+	svc.OwnerLocked = ownerLocked != 0
+	svc.Source = domain.Source(src)
+	svc.HasSnapshot = hasSnap != 0
+	if parsed, parseErr := time.Parse(time.RFC3339, lastSeenStr); parseErr == nil {
+		svc.LastSeen = parsed
+	}
+	return svc, nil
 }
 
 func (s *sqlStore) upsertEdge(ctx context.Context, tx *sql.Tx, wsID string, e domain.Edge) error {
@@ -314,7 +378,7 @@ func (s *sqlStore) GetTopology(ctx context.Context) (domain.Topology, error) {
 	}
 
 	rows, err := s.db.QueryContext(ctx, s.q(`
-		SELECT id, name, language, owner, domain, health, avg_latency_ms, throughput, catalog_json, source, has_snapshot, snapshot_version, last_seen
+		SELECT id, name, language, owner, owner_locked, domain, health, avg_latency_ms, throughput, catalog_json, source, has_snapshot, snapshot_version, last_seen
 		FROM services
 		WHERE workspace_id = ?
 		ORDER BY id ASC
@@ -323,23 +387,10 @@ func (s *sqlStore) GetTopology(ctx context.Context) (domain.Topology, error) {
 		return topo, err
 	}
 	for rows.Next() {
-		var svc domain.Service
-		var src, lastSeenStr, catalogJSON string
-		var hasSnap int
-		if err := rows.Scan(&svc.ID, &svc.Name, &svc.Language, &svc.Owner, &svc.Domain, &svc.Health, &svc.AvgLatencyMs, &svc.Throughput, &catalogJSON, &src, &hasSnap, &svc.SnapshotVersion, &lastSeenStr); err != nil {
+		svc, scanErr := scanServiceRow(rows)
+		if scanErr != nil {
 			_ = rows.Close()
-			return topo, err
-		}
-		if catalogJSON != "" {
-			var cat domain.ServiceCatalog
-			if err := json.Unmarshal([]byte(catalogJSON), &cat); err == nil {
-				svc.Catalog = &cat
-			}
-		}
-		svc.Source = domain.Source(src)
-		svc.HasSnapshot = hasSnap != 0
-		if parsed, parseErr := time.Parse(time.RFC3339, lastSeenStr); parseErr == nil {
-			svc.LastSeen = parsed
+			return topo, scanErr
 		}
 		topo.Services = append(topo.Services, svc)
 	}
@@ -864,6 +915,35 @@ func (s *sqlStore) readJSONList(ctx context.Context, tx *sql.Tx, query string, a
 	var list []string
 	_ = json.Unmarshal([]byte(raw), &list)
 	return list, nil
+}
+
+func mergeServiceCatalog(existing, incoming *domain.ServiceCatalog) *domain.ServiceCatalog {
+	if existing == nil {
+		return incoming
+	}
+	if incoming == nil {
+		return existing
+	}
+	merged := *existing
+	if incoming.Description != "" {
+		merged.Description = incoming.Description
+	}
+	if incoming.Tier != "" {
+		merged.Tier = incoming.Tier
+	}
+	if incoming.RepoURL != "" {
+		merged.RepoURL = incoming.RepoURL
+	}
+	if incoming.RunbookURL != "" {
+		merged.RunbookURL = incoming.RunbookURL
+	}
+	if incoming.DashboardURL != "" {
+		merged.DashboardURL = incoming.DashboardURL
+	}
+	if incoming.OnCall != "" {
+		merged.OnCall = incoming.OnCall
+	}
+	return &merged
 }
 
 func mergeUniqueSorted(a, b []string) []string {

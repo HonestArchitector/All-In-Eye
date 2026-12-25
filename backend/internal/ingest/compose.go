@@ -18,6 +18,7 @@ type composeService struct {
 	Image       string `yaml:"image"`
 	DependsOn   any    `yaml:"depends_on"`
 	Environment any    `yaml:"environment"`
+	Labels      any    `yaml:"labels"`
 }
 
 // ParseCompose converts a docker-compose.yml payload into a normalized IngestBatch.
@@ -58,9 +59,16 @@ func ParseCompose(data []byte) (domain.IngestBatch, error) {
 			containerByName[name] = c
 			batch.Containers = append(batch.Containers, c)
 		} else {
+			labels := extractLabels(def.Labels)
+			owner := extractOwnerFromLabels(labels)
+			domainName := firstNonEmpty(labels["aine.dev/domain"], labels["domain"])
+			catalog := extractCatalogFromLabels(labels)
 			svc := domain.Service{
 				ID:       SlugifyID("svc", name),
 				Name:     name,
+				Owner:    owner,
+				Domain:   domainName,
+				Catalog:  catalog,
 				Source:   domain.SourceCompose,
 				LastSeen: now,
 			}

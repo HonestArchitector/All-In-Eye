@@ -167,3 +167,124 @@ func TestMultiTenantWorkspaceIsolationAndSharing(t *testing.T) {
 		t.Fatalf("expected error deleting default workspace")
 	}
 }
+
+func TestUpdateServiceOwnerLocking(t *testing.T) {
+	repo, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	ctx := WithWorkspace(context.Background(), domain.DefaultWorkspaceID)
+	if err := repo.ApplyBatch(ctx, domain.IngestBatch{
+		Services: []domain.Service{{ID: "svc:orders", Name: "orders", Owner: "auto-team", Source: domain.SourceCompose}},
+	}); err != nil {
+		t.Fatalf("apply initial batch: %v", err)
+	}
+
+	// Lock owner manually
+	updated, err := repo.UpdateServiceOwner(ctx, "svc:orders", "manual-team", true)
+	if err != nil {
+		t.Fatalf("update service owner: %v", err)
+	}
+	if updated.Owner != "manual-team" || !updated.OwnerLocked {
+		t.Fatalf("expected locked manual-team, got %+v", updated)
+	}
+
+	// Automated ingest must NOT overwrite locked owner
+	if err := repo.ApplyBatch(ctx, domain.IngestBatch{
+		Services: []domain.Service{{ID: "svc:orders", Name: "orders", Owner: "new-auto-team", Source: domain.SourceOTLP}},
+	}); err != nil {
+		t.Fatalf("apply second batch: %v", err)
+	}
+	topo, err := repo.GetTopology(ctx)
+	if err != nil {
+		t.Fatalf("get topology: %v", err)
+	}
+	if topo.Services[0].Owner != "manual-team" || !topo.Services[0].OwnerLocked {
+		t.Fatalf("locked owner was overwritten: %+v", topo.Services[0])
+	}
+
+	// Clearing owner unlocks it for subsequent ingest
+	cleared, err := repo.UpdateServiceOwner(ctx, "svc:orders", "", false)
+	if err != nil {
+		t.Fatalf("clear owner: %v", err)
+	}
+	if cleared.Owner != "" || cleared.OwnerLocked {
+		t.Fatalf("expected cleared unlocked owner, got %+v", cleared)
+	}
+	if err := repo.ApplyBatch(ctx, domain.IngestBatch{
+		Services: []domain.Service{{ID: "svc:orders", Name: "orders", Owner: "recovered-team", Source: domain.SourceK8s}},
+	}); err != nil {
+		t.Fatalf("apply third batch: %v", err)
+	}
+	topo, err = repo.GetTopology(ctx)
+	if err != nil {
+		t.Fatalf("get topology after unlock: %v", err)
+	}
+	if topo.Services[0].Owner != "recovered-team" || topo.Services[0].OwnerLocked {
+		t.Fatalf("expected unlocked owner updated by ingest, got %+v", topo.Services[0])
+	}
+
+	if _, err := repo.UpdateServiceOwner(ctx, "svc:missing", "x", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for unknown service, got %v", err)
+	}
+}
+
+func TestApplyBatchMergesServiceCatalog(t *testing.T) {
+	repo, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	ctx := WithWorkspace(context.Background(), domain.DefaultWorkspaceID)
+	if err := repo.ApplyBatch(ctx, domain.IngestBatch{
+		Services: []domain.Service{{
+			ID:     "svc:checkout",
+			Name:   "checkout",
+			Source: domain.SourceK8s,
+			Catalog: &domain.ServiceCatalog{
+				Description:  "Initial description",
+				Tier:         "tier-2",
+				RunbookURL:   "https://runbooks.example.com/checkout",
+				DashboardURL: "https://grafana.example.com/d/checkout",
+				OnCall:       "@checkout-oncall",
+			},
+		}},
+	}); err != nil {
+		t.Fatalf("initial catalog batch: %v", err)
+	}
+
+	// Incoming partial catalog updates only tier and description; other fields must survive.
+	if err := repo.ApplyBatch(ctx, domain.IngestBatch{
+		Services: []domain.Service{{
+			ID:     "svc:checkout",
+			Name:   "checkout",
+			Source: domain.SourceManual,
+			Catalog: &domain.ServiceCatalog{
+				Description: "Updated description",
+				Tier:        "tier-1",
+			},
+		}},
+	}); err != nil {
+		t.Fatalf("partial catalog batch: %v", err)
+	}
+
+	topo, err := repo.GetTopology(ctx)
+	if err != nil {
+		t.Fatalf("get topology: %v", err)
+	}
+	cat := topo.Services[0].Catalog
+	if cat == nil {
+		t.Fatal("expected merged catalog")
+	}
+	if cat.Description != "Updated description" || cat.Tier != "tier-1" {
+		t.Fatalf("expected updated description/tier, got %+v", cat)
+	}
+	if cat.RunbookURL != "https://runbooks.example.com/checkout" ||
+		cat.DashboardURL != "https://grafana.example.com/d/checkout" ||
+		cat.OnCall != "@checkout-oncall" {
+		t.Fatalf("existing catalog fields were clobbered: %+v", cat)
+	}
+}

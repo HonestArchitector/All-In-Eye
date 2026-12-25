@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/auth"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/store"
 )
@@ -292,5 +293,167 @@ func TestSnapshotEnvelopeAndResourceNameBinding(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected explicit resourceName binding for Order 1 -> internal/kafka, got %+v", bindings)
+	}
+}
+
+func TestOwnershipEndpoints(t *testing.T) {
+	srv, cleanup := newTestServer(t)
+	defer cleanup()
+
+	// Seed demo topology (svc:service-a, svc:service-b)
+	seedRec := httptest.NewRecorder()
+	srv.ServeHTTP(seedRec, httptest.NewRequest(http.MethodPost, "/api/demo/seed", nil))
+	if seedRec.Code != http.StatusOK {
+		t.Fatalf("seed failed: %d", seedRec.Code)
+	}
+
+	// PATCH owner happy path (control chars stripped/normalized)
+	patchReq := httptest.NewRequest(http.MethodPatch, "/api/services/svc:service-a/owner", bytes.NewReader([]byte("{\"owner\":\"  core\\r\\nplatform\\t\\u0000team  \"}")))
+	patchRec := httptest.NewRecorder()
+	srv.ServeHTTP(patchRec, patchReq)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH owner status = %d, body = %s", patchRec.Code, patchRec.Body.String())
+	}
+	var updated domain.Service
+	if err := json.Unmarshal(patchRec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("decode updated service: %v", err)
+	}
+	if updated.Owner != "core  platform team" || !updated.OwnerLocked {
+		t.Fatalf("unexpected updated service: %+v", updated)
+	}
+
+	// Invalid JSON -> 400
+	badJSONRec := httptest.NewRecorder()
+	srv.ServeHTTP(badJSONRec, httptest.NewRequest(http.MethodPatch, "/api/services/svc:service-a/owner", strings.NewReader("{bad")))
+	if badJSONRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid JSON, got %d", badJSONRec.Code)
+	}
+
+	// PATCH unknown service -> 404
+	missRec := httptest.NewRecorder()
+	srv.ServeHTTP(missRec, httptest.NewRequest(http.MethodPatch, "/api/services/svc:nope/owner", bytes.NewReader([]byte(`{"owner":"team"}`))))
+	if missRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown service, got %d", missRec.Code)
+	}
+
+	// PATCH 128 multi-byte runes -> 200; 129 multi-byte runes -> 400
+	exact128 := `{"owner":"` + strings.Repeat("é", 128) + `"}`
+	ok128Rec := httptest.NewRecorder()
+	srv.ServeHTTP(ok128Rec, httptest.NewRequest(http.MethodPatch, "/api/services/svc:service-a/owner", bytes.NewReader([]byte(exact128))))
+	if ok128Rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for 128 multi-byte runes, got %d (%s)", ok128Rec.Code, ok128Rec.Body.String())
+	}
+	tooLong129 := `{"owner":"` + strings.Repeat("é", 129) + `"}`
+	longRec := httptest.NewRecorder()
+	srv.ServeHTTP(longRec, httptest.NewRequest(http.MethodPatch, "/api/services/svc:service-a/owner", bytes.NewReader([]byte(tooLong129))))
+	if longRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for 129 multi-byte runes, got %d", longRec.Code)
+	}
+
+	// Restore clean ASCII locked owner before CODEOWNERS test
+	restoreRec := httptest.NewRecorder()
+	srv.ServeHTTP(restoreRec, httptest.NewRequest(http.MethodPatch, "/api/services/svc:service-a/owner", bytes.NewReader([]byte(`{"owner":"core-platform team"}`))))
+	if restoreRec.Code != http.StatusOK {
+		t.Fatalf("restore owner failed: %d", restoreRec.Code)
+	}
+
+	// POST /api/ingest/codeowners must update unlocked service-b and skip locked service-a
+	coBody := "/services/service-a/ @override-attempt\n/services/service-b/ @fulfillment-team\n"
+	coRec := httptest.NewRecorder()
+	srv.ServeHTTP(coRec, httptest.NewRequest(http.MethodPost, "/api/ingest/codeowners", strings.NewReader(coBody)))
+	if coRec.Code != http.StatusOK {
+		t.Fatalf("POST codeowners status = %d, body = %s", coRec.Code, coRec.Body.String())
+	}
+	var coResp struct {
+		Matched       int             `json:"matched"`
+		Updated       int             `json:"updated"`
+		SkippedLocked int             `json:"skippedLocked"`
+		Topology      domain.Topology `json:"topology"`
+	}
+	if err := json.Unmarshal(coRec.Body.Bytes(), &coResp); err != nil {
+		t.Fatalf("decode codeowners resp: %v", err)
+	}
+	if coResp.Matched != 2 || coResp.Updated != 1 || coResp.SkippedLocked != 1 {
+		t.Fatalf("expected matched=2 updated=1 skippedLocked=1, got %+v", coResp)
+	}
+	for _, s := range coResp.Topology.Services {
+		if s.ID == "svc:service-a" && s.Owner != "core-platform team" {
+			t.Fatalf("locked service-a owner was overwritten: %+v", s)
+		}
+		if s.ID == "svc:service-b" && s.Owner != "@fulfillment-team" {
+			t.Fatalf("service-b owner not updated from CODEOWNERS: %+v", s)
+		}
+	}
+
+	// Whitespace-only owner clears and unlocks
+	unlockRec := httptest.NewRecorder()
+	srv.ServeHTTP(unlockRec, httptest.NewRequest(http.MethodPatch, "/api/services/svc:service-a/owner", bytes.NewReader([]byte(`{"owner":"   \t  "}`))))
+	if unlockRec.Code != http.StatusOK {
+		t.Fatalf("unlock owner status = %d", unlockRec.Code)
+	}
+	var unlocked domain.Service
+	if err := json.Unmarshal(unlockRec.Body.Bytes(), &unlocked); err != nil {
+		t.Fatalf("decode unlocked service: %v", err)
+	}
+	if unlocked.Owner != "" || unlocked.OwnerLocked {
+		t.Fatalf("expected cleared unlocked owner, got %+v", unlocked)
+	}
+
+	// POST /api/ingest/catalog happy path
+	catYAML := `
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: search-api
+spec:
+  owner: group:default/search-squad
+  system: discovery
+`
+	catRec := httptest.NewRecorder()
+	srv.ServeHTTP(catRec, httptest.NewRequest(http.MethodPost, "/api/ingest/catalog", strings.NewReader(catYAML)))
+	if catRec.Code != http.StatusOK {
+		t.Fatalf("POST catalog status = %d, body = %s", catRec.Code, catRec.Body.String())
+	}
+	var catResp struct {
+		Imported int             `json:"imported"`
+		Topology domain.Topology `json:"topology"`
+	}
+	if err := json.Unmarshal(catRec.Body.Bytes(), &catResp); err != nil {
+		t.Fatalf("decode catalog resp: %v", err)
+	}
+	if catResp.Imported != 1 {
+		t.Fatalf("expected 1 imported component, got %d", catResp.Imported)
+	}
+
+	// POST /api/ingest/catalog YAML bomb -> 400
+	bomb := "a: &a [\"x\",\"x\"]\nb: &b [*a, *a]\nkind: Component\nmetadata:\n  name: bad\n"
+	bombRec := httptest.NewRecorder()
+	srv.ServeHTTP(bombRec, httptest.NewRequest(http.MethodPost, "/api/ingest/catalog", strings.NewReader(bomb)))
+	if bombRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for YAML bomb catalog, got %d", bombRec.Code)
+	}
+
+	// Viewer role -> 403 and Editor role -> 200 when auth enabled
+	srv.SetAuthenticator(auth.NewAuthenticator(auth.Config{
+		Enabled: true,
+		Tokens: []auth.TokenEntry{
+			{Name: "viewer-tok", TokenHash: auth.HashToken("viewer-secret"), Role: "viewer"},
+			{Name: "editor-tok", TokenHash: auth.HashToken("editor-secret"), Role: "editor"},
+		},
+	}))
+	viewerReq := httptest.NewRequest(http.MethodPatch, "/api/services/svc:service-a/owner", bytes.NewReader([]byte(`{"owner":"denied"}`)))
+	viewerReq.Header.Set("Authorization", "Bearer viewer-secret")
+	viewerRec := httptest.NewRecorder()
+	srv.ServeHTTP(viewerRec, viewerReq)
+	if viewerRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for viewer PATCH owner, got %d", viewerRec.Code)
+	}
+
+	editorReq := httptest.NewRequest(http.MethodPatch, "/api/services/svc:service-a/owner", bytes.NewReader([]byte(`{"owner":"editor-team"}`)))
+	editorReq.Header.Set("Authorization", "Bearer editor-secret")
+	editorRec := httptest.NewRecorder()
+	srv.ServeHTTP(editorRec, editorReq)
+	if editorRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for editor PATCH owner, got %d (%s)", editorRec.Code, editorRec.Body.String())
 	}
 }

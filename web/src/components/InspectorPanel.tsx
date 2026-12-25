@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { computeBlastRadius, inferEdgeProtocol } from "../domain/blastRadius";
 import { getEdgeHealthStatus } from "../domain/edgeHealth";
 import type { FocusTarget } from "../domain/focus";
@@ -37,6 +37,8 @@ interface InspectorPanelProps {
   bindings: ResourceBinding[];
   draftMode: boolean;
   dropzoneMode?: boolean;
+  canEdit?: boolean;
+  onUpdateServiceOwner?: (serviceId: string, owner: string) => Promise<void> | void;
   focusTarget: FocusTarget | null;
   onToggleFocus: (target: FocusTarget | null) => void;
   isEdgeRemoved: (edgeId: string) => boolean;
@@ -70,6 +72,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   bindings,
   draftMode,
   dropzoneMode = false,
+  canEdit = false,
+  onUpdateServiceOwner,
   focusTarget,
   onToggleFocus,
   isEdgeRemoved,
@@ -88,6 +92,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onClose,
 }) => {
   const [commentText, setCommentText] = useState("");
+  const [editingOwner, setEditingOwner] = useState(false);
+  const [ownerDraft, setOwnerDraft] = useState("");
+  const [savingOwner, setSavingOwner] = useState(false);
+  const selectedServiceId = selection?.type === "service" ? selection.service.id : null;
+  const selectedServiceIdRef = useRef<string | null>(selectedServiceId);
+  selectedServiceIdRef.current = selectedServiceId;
+
+  useEffect(() => {
+    setEditingOwner(false);
+    setOwnerDraft("");
+    setSavingOwner(false);
+  }, [selectedServiceId]);
+
   const serviceById = new Map<string, Service>();
   for (const s of topology.services) serviceById.set(s.id, s);
 
@@ -325,7 +342,87 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </>
           )}
           <dt>Owner</dt>
-          <dd>{svc.owner || "Unassigned"}</dd>
+          <dd className="owner-meta-cell">
+            {editingOwner && !dropzoneMode && canEdit && onUpdateServiceOwner ? (
+              <form
+                className="owner-edit-form"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (savingOwner) return;
+                  const targetId = svc.id;
+                  setSavingOwner(true);
+                  try {
+                    await onUpdateServiceOwner(targetId, ownerDraft.trim());
+                    if (selectedServiceIdRef.current === targetId) {
+                      setEditingOwner(false);
+                    }
+                  } catch {
+                    // Keep editor open with current draft when save fails.
+                  } finally {
+                    if (selectedServiceIdRef.current === targetId) {
+                      setSavingOwner(false);
+                    }
+                  }
+                }}
+              >
+                <input
+                  type="text"
+                  className="input input-sm owner-edit-input"
+                  value={ownerDraft}
+                  maxLength={128}
+                  autoFocus
+                  disabled={savingOwner}
+                  placeholder="Team or owner (blank to unlock)"
+                  title="Team or owner (blank to unlock)"
+                  aria-label="Service owner"
+                  onChange={(e) => setOwnerDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setEditingOwner(false);
+                    }
+                  }}
+                />
+                <div className="owner-edit-actions">
+                  <button type="submit" className="btn btn-sm btn-accent" disabled={savingOwner}>
+                    {savingOwner ? "Saving..." : "Save"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={savingOwner}
+                    onClick={() => setEditingOwner(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="owner-display-row">
+                <span className="owner-display-value">{svc.owner || "Unassigned"}</span>
+                {svc.ownerLocked && (
+                  <span
+                    className="owner-lock-pill"
+                    title="Manually locked (protected from automated ingest)"
+                  >
+                    Manual
+                  </span>
+                )}
+                {!dropzoneMode && canEdit && onUpdateServiceOwner && (
+                  <button
+                    type="button"
+                    className="owner-edit-btn"
+                    onClick={() => {
+                      setOwnerDraft(svc.owner ?? "");
+                      setEditingOwner(true);
+                    }}
+                  >
+                    Edit
+                  </button>
+                )}
+              </div>
+            )}
+          </dd>
           {svc.catalog?.tier && (
             <>
               <dt>Tier</dt>

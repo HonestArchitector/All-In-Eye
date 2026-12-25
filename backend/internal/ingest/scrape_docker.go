@@ -81,10 +81,16 @@ func (s *DockerScraper) Scrape(ctx context.Context) (domain.IngestBatch, error) 
 			if c.State != "" && !strings.EqualFold(c.State, "running") {
 				health = "degraded"
 			}
+			owner := extractOwnerFromLabels(c.Labels)
+			domainName := firstNonEmpty(c.Labels["aine.dev/domain"], c.Labels["domain"])
+			catalog := extractCatalogFromLabels(c.Labels)
 			batch.Services = append(batch.Services, domain.Service{
 				ID:       SlugifyID("svc", name),
 				Name:     name,
+				Owner:    owner,
+				Domain:   domainName,
 				Health:   health,
+				Catalog:  catalog,
 				Source:   domain.SourceScrape,
 				LastSeen: now,
 			})
