@@ -15,13 +15,13 @@ import type {
   Service,
 } from "../domain/types";
 import {
-  computeConnectorGeometry,
   formatEdgeBadge,
   formatRawEdgeBadge,
   resolveEdgeLabelPositions,
   routeAllConnectors,
   shouldShowEdgeBadge,
   type ColumnBounds,
+  type ConnectorGeometry,
 } from "../layout/connectors";
 import type { AtlasLayoutResult, Rect } from "../layout/style2Layout";
 import {
@@ -112,6 +112,28 @@ function formatMiniTelemetry(service: Service): string | null {
     parts.push(service.throughput);
   }
   return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+function measureStickyNote(text: string): { lines: string[]; width: number; height: number } {
+  const maxChars = 34;
+  const words = text.split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let currentLine = "";
+  for (const word of words) {
+    if (!currentLine) {
+      currentLine = word;
+    } else if (currentLine.length + 1 + word.length <= maxChars) {
+      currentLine += " " + word;
+    } else {
+      lines.push(currentLine);
+      currentLine = word;
+    }
+  }
+  if (currentLine) lines.push(currentLine);
+  if (lines.length === 0) lines.push("");
+  const width = lines.length > 1 ? 260 : 210;
+  const height = 30 + lines.length * 16 + 12;
+  return { lines, width, height };
 }
 
 export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
@@ -533,6 +555,113 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     return { preparedEdges, resolvedBadges };
   }, [layout.edges, routedEdges, cardObstacles, diffEdgeStatus, readOnly, removedEdges, selectedId, hoveredNodeId, lowDetail]);
 
+  const renderDraftLayer = showDraftOverlay ?? !readOnly;
+
+  const draftEdgeLayout = useMemo(() => {
+    if (!renderDraftLayer || draft.addedEdges.length === 0) {
+      return {
+        routedDraftEdges: [] as Array<{
+          edge: DraftOverlay["addedEdges"][number];
+          geom: ConnectorGeometry;
+          isEdgeSel: boolean;
+          showPill: boolean;
+          pillLabel: string;
+          pillW: number;
+        }>,
+        resolvedDraftBadges: new Map<string, { x: number; y: number }>(),
+      };
+    }
+
+    const draftNodeRects: Rect[] = draft.addedNodes.map((dn) => ({ x: dn.x, y: dn.y, w: 164, h: 56 }));
+    const validEdges: Array<{
+      edge: DraftOverlay["addedEdges"][number];
+      fromRect: Rect;
+      toRect: Rect;
+    }> = [];
+    for (const de of draft.addedEdges) {
+      const fromRect = allRects.get(de.from);
+      const toRect = allRects.get(de.to);
+      if (fromRect && toRect) {
+        validEdges.push({ edge: de, fromRect, toRect });
+      }
+    }
+
+    const draftEdgeInputs = validEdges.map(({ edge: de, fromRect, toRect }) => ({
+      id: de.id,
+      fromId: de.from,
+      toId: de.to,
+      fromRect,
+      toRect,
+      fromIsResource: resourceIdSet.has(de.from),
+      obstacles: [
+        ...getObstaclesForEdge(de.from, de.to),
+        ...draft.addedNodes
+          .filter((dn) => dn.id !== de.from && dn.id !== de.to)
+          .map((dn) => ({ x: dn.x, y: dn.y, w: 164, h: 56 })),
+      ],
+      isCritical: false,
+    }));
+
+    const routedMap = routeAllConnectors(draftEdgeInputs);
+
+    const routedDraftEdges = validEdges
+      .map(({ edge: de }) => {
+        const geom = routedMap.get(de.id);
+        if (!geom) return null;
+        const isEdgeSel = selectedDraft?.kind === "edge" && selectedDraft.id === de.id;
+        const showPill = Boolean(de.label || isEdgeSel);
+        const pillLabel = de.label || "double-click";
+        const pillW = Math.max(76, Math.round(pillLabel.length * 6.4 + 16));
+        return { edge: de, geom, isEdgeSel, showPill, pillLabel, pillW };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const liveSegs = layout.edges.map(({ edge }) => ({
+      id: edge.id,
+      points: routedEdges.get(edge.id)?.points ?? [],
+      isCritical: isEdgeCritical(edge),
+    }));
+    const draftSegs = routedDraftEdges.map(({ edge, geom }) => ({
+      id: edge.id,
+      points: geom.points,
+      isCritical: false,
+    }));
+    const allSegs = [...liveSegs, ...draftSegs];
+
+    const draftBadgeInputs = routedDraftEdges
+      .filter((e) => e.showPill)
+      .map((e) => ({
+        id: e.edge.id,
+        points: e.geom.points,
+        x: e.geom.labelX,
+        y: e.geom.labelY,
+        w: e.pillW,
+        h: 18,
+        isCritical: false,
+        priority: e.isEdgeSel ? 5 : 0,
+      }));
+
+    const resolvedDraftBadges = resolveEdgeLabelPositions(
+      draftBadgeInputs,
+      [...cardObstacles, ...draftNodeRects],
+      allSegs
+    );
+
+    return { routedDraftEdges, resolvedDraftBadges };
+  }, [
+    renderDraftLayer,
+    draft.addedEdges,
+    draft.addedNodes,
+    allRects,
+    resourceIdSet,
+    getObstaclesForEdge,
+    selectedDraft,
+    layout.edges,
+    routedEdges,
+    isEdgeCritical,
+    cardObstacles,
+  ]);
+
   const contentBounds = useMemo<WorldBounds | null>(() => {
     let minX = Infinity;
     let minY = Infinity;
@@ -553,9 +682,36 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     for (const b of defaultBadgePositions) {
       include(b.x - b.w / 2, b.y - 9.5, b.x + b.w / 2, b.y + 9.5);
     }
+    if (renderDraftLayer) {
+      for (const dc of draft.addedContainers ?? []) {
+        include(dc.x, dc.y, dc.x + dc.w, dc.y + dc.h);
+      }
+      for (const note of draft.notes) {
+        const { width, height } = measureStickyNote(note.text);
+        include(note.x, note.y, note.x + width, note.y + height);
+      }
+      for (const { edge, geom, showPill, pillW } of draftEdgeLayout.routedDraftEdges) {
+        include(geom.bounds.minX, geom.bounds.minY, geom.bounds.maxX, geom.bounds.maxY);
+        if (showPill) {
+          const badgePos = draftEdgeLayout.resolvedDraftBadges.get(edge.id) ?? {
+            x: geom.labelX,
+            y: geom.labelY,
+          };
+          include(badgePos.x - pillW / 2, badgePos.y - 9, badgePos.x + pillW / 2, badgePos.y + 9);
+        }
+      }
+    }
     if (!Number.isFinite(minX)) return null;
     return { minX, minY, maxX, maxY };
-  }, [allRects, routedEdges, defaultBadgePositions]);
+  }, [
+    allRects,
+    routedEdges,
+    defaultBadgePositions,
+    renderDraftLayer,
+    draft.addedContainers,
+    draft.notes,
+    draftEdgeLayout,
+  ]);
 
   const hasUserPannedRef = useRef(false);
   const contentBoundsRef = useRef<WorldBounds | null>(contentBounds);
@@ -911,7 +1067,6 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     dragRef.current = null;
   };
 
-  const renderDraftLayer = showDraftOverlay ?? !readOnly;
   const isSelected = (id: string) => {
     if (!selection) return false;
     if (selection.type === "service") return selection.service.id === id;
@@ -1839,6 +1994,51 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
               );
             })}
 
+          {/* 4.8. Board Added Edge Paths (below draft nodes so strokes never cover card text) */}
+          {renderDraftLayer &&
+            draftEdgeLayout.routedDraftEdges.map(({ edge: de, geom, isEdgeSel }) => {
+              const badgePos = draftEdgeLayout.resolvedDraftBadges.get(de.id) ?? {
+                x: geom.labelX,
+                y: geom.labelY,
+              };
+              return (
+                <g
+                  key={de.id}
+                  style={{ cursor: readOnly ? "default" : "pointer" }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!readOnly) setSelectedDraft({ kind: "edge", id: de.id });
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (!readOnly) {
+                      setInlineEdit({
+                        kind: "edge",
+                        id: de.id,
+                        value: de.label ?? "",
+                        x: badgePos.x - 55,
+                        y: badgePos.y - 22,
+                        w: 110,
+                      });
+                    }
+                  }}
+                >
+                  {/* Wide transparent hit area for easy edge clicking */}
+                  <path d={geom.d} fill="none" stroke="transparent" strokeWidth={14} />
+                  <path
+                    d={geom.d}
+                    fill="none"
+                    stroke={isEdgeSel ? tokens.accent : "#10b981"}
+                    strokeWidth={isEdgeSel ? 2.8 : 2}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeDasharray="6 4"
+                    markerEnd="url(#arrow-added)"
+                  />
+                </g>
+              );
+            })}
+
           {/* 5. Board Added Nodes */}
           {renderDraftLayer &&
             draft.addedNodes.map((dn) => {
@@ -1938,23 +2138,17 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
               );
             })}
 
-          {/* 6. Board Added Edges */}
+          {/* 6. Board Added Edge Labels */}
           {renderDraftLayer &&
-            draft.addedEdges.map((de) => {
-              const fromRect = allRects.get(de.from);
-              const toRect = allRects.get(de.to);
-              if (!fromRect || !toRect) return null;
-              const obstacles = getObstaclesForEdge(de.from, de.to);
-              const geom = computeConnectorGeometry(
-                fromRect,
-                toRect,
-                resourceIdSet.has(de.from),
-                obstacles
-              );
-              const isEdgeSel = selectedDraft?.kind === "edge" && selectedDraft.id === de.id;
+            draftEdgeLayout.routedDraftEdges.map(({ edge: de, geom, isEdgeSel, showPill, pillLabel, pillW }) => {
+              if (!showPill) return null;
+              const badgePos = draftEdgeLayout.resolvedDraftBadges.get(de.id) ?? {
+                x: geom.labelX,
+                y: geom.labelY,
+              };
               return (
                 <g
-                  key={de.id}
+                  key={`draft-badge-${de.id}`}
                   style={{ cursor: readOnly ? "default" : "pointer" }}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -1967,79 +2161,60 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                         kind: "edge",
                         id: de.id,
                         value: de.label ?? "",
-                        x: geom.labelX - 55,
-                        y: geom.labelY - 22,
+                        x: badgePos.x - 55,
+                        y: badgePos.y - 22,
                         w: 110,
                       });
                     }
                   }}
                 >
-                  {/* Wide transparent hit area for easy edge clicking */}
-                  <path d={geom.d} fill="none" stroke="transparent" strokeWidth={14} />
-                  <path
-                    d={geom.d}
-                    fill="none"
-                    stroke={isEdgeSel ? tokens.accent : "#10b981"}
-                    strokeWidth={isEdgeSel ? 2.8 : 2}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeDasharray="6 4"
-                    markerEnd="url(#arrow-added)"
-                  />
-                  {(de.label || isEdgeSel) && (() => {
-                    const pillLabel = de.label || "double-click";
-                    const pillW = Math.max(76, Math.round(pillLabel.length * 6.4 + 16));
-                    return (
-                      <>
-                        <g>
-                          <rect
-                            x={geom.labelX - pillW / 2}
-                            y={geom.labelY - 19}
-                            width={pillW}
-                            height={18}
-                            rx={6}
-                            fill={pillFill}
-                            stroke={isEdgeSel ? tokens.accent : "#10b981"}
-                            strokeWidth={1}
-                          />
-                          <text
-                            x={geom.labelX}
-                            y={geom.labelY - 10}
-                            textAnchor="middle"
-                            dominantBaseline="central"
-                            fontSize="10.5"
-                            fontWeight="600"
-                            fill={isEdgeSel ? tokens.accent : "#10b981"}
-                          >
-                            {pillLabel}
-                          </text>
-                        </g>
-                        {!readOnly && isEdgeSel && (
-                          <g
-                            style={{ cursor: "pointer" }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onRemoveDraftEdge?.(de.id);
-                              setSelectedDraft(null);
-                            }}
-                          >
-                            <circle cx={geom.labelX + pillW / 2 + 10} cy={geom.labelY - 10} r={8} fill="#ef4444" />
-                            <text
-                              x={geom.labelX + pillW / 2 + 10}
-                              y={geom.labelY - 10}
-                              textAnchor="middle"
-                              dominantBaseline="central"
-                              fontSize="11"
-                              fontWeight="700"
-                              fill="#fff"
-                            >
-                              ×
-                            </text>
-                          </g>
-                        )}
-                      </>
-                    );
-                  })()}
+                  <g>
+                    <rect
+                      x={badgePos.x - pillW / 2}
+                      y={badgePos.y - 9}
+                      width={pillW}
+                      height={18}
+                      rx={6}
+                      fill={pillFill}
+                      stroke={isEdgeSel ? tokens.accent : "#10b981"}
+                      strokeWidth={1}
+                      filter="url(#pill-shadow)"
+                    />
+                    <text
+                      x={badgePos.x}
+                      y={badgePos.y}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fontSize="10.5"
+                      fontWeight="600"
+                      fill={isEdgeSel ? tokens.accent : theme === "light" ? "#047857" : "#10b981"}
+                    >
+                      {pillLabel}
+                    </text>
+                  </g>
+                  {!readOnly && isEdgeSel && (
+                    <g
+                      style={{ cursor: "pointer" }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveDraftEdge?.(de.id);
+                        setSelectedDraft(null);
+                      }}
+                    >
+                      <circle cx={badgePos.x + pillW / 2 + 10} cy={badgePos.y} r={8} fill="#ef4444" />
+                      <text
+                        x={badgePos.x + pillW / 2 + 10}
+                        y={badgePos.y}
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fontSize="11"
+                        fontWeight="700"
+                        fill="#fff"
+                      >
+                        ×
+                      </text>
+                    </g>
+                  )}
                 </g>
               );
             })}
@@ -2088,24 +2263,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
           {/* 7. Board Sticky Notes */}
           {renderDraftLayer &&
             draft.notes.map((note) => {
-              const maxChars = 34;
-              const words = note.text.split(/\s+/).filter(Boolean);
-              const lines: string[] = [];
-              let currentLine = "";
-              for (const word of words) {
-                if (!currentLine) {
-                  currentLine = word;
-                } else if (currentLine.length + 1 + word.length <= maxChars) {
-                  currentLine += " " + word;
-                } else {
-                  lines.push(currentLine);
-                  currentLine = word;
-                }
-              }
-              if (currentLine) lines.push(currentLine);
-              if (lines.length === 0) lines.push("");
-              const noteW = lines.length > 1 ? 260 : 210;
-              const noteH = 30 + lines.length * 16 + 12;
+              const { lines, width: noteW, height: noteH } = measureStickyNote(note.text);
               return (
                 <g
                   key={note.id}

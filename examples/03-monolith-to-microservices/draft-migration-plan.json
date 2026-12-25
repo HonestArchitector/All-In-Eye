@@ -1,6 +1,6 @@
 {
   "id": "plan-strangler-phase-1",
-  "name": "Strangler Fig Phase 1: Extract Billing & Notifications",
+  "name": "Strangler Phase 1: Billing",
   "mode": "fork",
   "status": "in_review",
   "removedEdges": [],
