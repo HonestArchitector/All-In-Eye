@@ -18,7 +18,7 @@ ARG GO_BUILD_TAGS=""
 RUN CGO_ENABLED=0 GOOS=linux go build -tags "${GO_BUILD_TAGS}" -trimpath -ldflags="-s -w" -o /out/aine ./cmd/aine
 
 # Stage 3: Minimal hardened non-root runtime image
-FROM alpine:3.21
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata \
  && addgroup -S -g 10001 aine \
  && adduser -S -u 10001 -G aine -h /app -s /sbin/nologin aine \
