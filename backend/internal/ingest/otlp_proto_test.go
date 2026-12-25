@@ -5,9 +5,13 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -260,4 +264,198 @@ func TestBatchAggregatorDedupAndGracefulFlush(t *testing.T) {
 	if topo.Edges[0].AvgLatencyMs != 20 {
 		t.Fatalf("expected weighted avg latency 20, got %v", topo.Edges[0].AvgLatencyMs)
 	}
+}
+
+func TestParseOTLPTracesProtobufExtractsSpansAndScrubsPII(t *testing.T) {
+	traceID, _ := hex.DecodeString("0102030405060708090a0b0c0d0e0f10")
+	spanID, _ := hex.DecodeString("1112131415161718")
+	parentID, _ := hex.DecodeString("2122232425262728")
+
+	var res []byte
+	res = pbAppendBytes(res, 1, pbKV("service.name", "payments-api"))
+
+	var status []byte
+	status = pbAppendString(status, 2, "declined for alice@example.com")
+	status = pbAppendVarint(status, 3, 2) // ERROR
+
+	var sp []byte
+	sp = pbAppendBytes(sp, 1, traceID)
+	sp = pbAppendBytes(sp, 2, spanID)
+	sp = pbAppendBytes(sp, 4, parentID)
+	sp = pbAppendString(sp, 5, "POST /charge")
+	sp = pbAppendVarint(sp, 6, 2) // SERVER
+	sp = pbAppendFixed64(sp, 7, 1_700_000_000_000_000_000)
+	sp = pbAppendFixed64(sp, 8, 1_700_000_000_042_000_000) // +42ms
+	sp = pbAppendBytes(sp, 9, pbKV("user.email", "bob@corp.io"))
+	sp = pbAppendBytes(sp, 15, status)
+
+	var scopeSpans []byte
+	scopeSpans = pbAppendBytes(scopeSpans, 2, sp)
+	var resSpans []byte
+	resSpans = pbAppendBytes(resSpans, 1, res)
+	resSpans = pbAppendBytes(resSpans, 2, scopeSpans)
+	raw := pbAppendBytes(nil, 1, resSpans)
+
+	_, spans, err := ParseOTLPTracesProtobufWithSpans(raw)
+	if err != nil {
+		t.Fatalf("ParseOTLPTracesProtobufWithSpans failed: %v", err)
+	}
+	if len(spans) != 1 {
+		t.Fatalf("expected 1 span, got %d", len(spans))
+	}
+	got := spans[0]
+	if got.TraceID != "0102030405060708090a0b0c0d0e0f10" {
+		t.Fatalf("unexpected traceID: %q", got.TraceID)
+	}
+	if got.SpanID != "1112131415161718" {
+		t.Fatalf("unexpected spanID: %q", got.SpanID)
+	}
+	if got.ParentSpanID != "2122232425262728" {
+		t.Fatalf("unexpected parentSpanID: %q", got.ParentSpanID)
+	}
+	if got.Status != "error" {
+		t.Fatalf("expected error status, got %q", got.Status)
+	}
+	if got.DurationMs != 42 {
+		t.Fatalf("expected duration 42ms, got %v", got.DurationMs)
+	}
+	if strings.Contains(got.ErrorMessage, "alice@example.com") {
+		t.Fatalf("expected PII email scrubbed from ErrorMessage, got %q", got.ErrorMessage)
+	}
+	if strings.Contains(got.Attributes["user.email"], "bob@corp.io") {
+		t.Fatalf("expected PII email scrubbed from attributes, got %q", got.Attributes["user.email"])
+	}
+}
+
+func TestOTLPGRPCHandlerRateLimitReturnsResourceExhausted(t *testing.T) {
+	h := NewOTLPGRPCHandler(nil, nil)
+	h.SetRateLimiter(func(_ *http.Request) bool { return false })
+
+	req := httptest.NewRequest(http.MethodPost, otlpGRPCTraceExportPath, bytes.NewReader([]byte{0, 0, 0, 0, 0}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Header().Get("Grpc-Status") != "8" {
+		t.Fatalf("expected Grpc-Status 8 (RESOURCE_EXHAUSTED), got %q", rec.Header().Get("Grpc-Status"))
+	}
+	if !strings.Contains(rec.Header().Get("Grpc-Message"), "rate limit") {
+		t.Fatalf("expected rate limit message, got %q", rec.Header().Get("Grpc-Message"))
+	}
+}
+
+func TestBatchAggregatorBoundedConcurrencyEntityAndOpsCaps(t *testing.T) {
+	repo, err := store.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	var flushCount atomic.Int64
+	agg := NewBatchAggregator(repo, AggregatorOptions{
+		FlushInterval:       10 * time.Second,
+		MaxPending:          2,
+		FlushWorkers:        2,
+		MaxBufferedEntities: 5,
+		OnFlush: func(_ string, _ domain.IngestBatch, _ time.Duration) {
+			flushCount.Add(1)
+		},
+	})
+
+	// Add 10 distinct services in a single batch; only 5 should be accepted in the buffer window
+	svcs := make([]domain.Service, 10)
+	for i := range svcs {
+		svcs[i] = domain.Service{ID: fmt.Sprintf("svc:s-%d", i), Name: fmt.Sprintf("S%d", i), Source: domain.SourceOTLP}
+	}
+	ops := make([]string, 50)
+	for i := range ops {
+		ops[i] = fmt.Sprintf("GET /op/%d", i)
+	}
+	agg.Add(domain.DefaultWorkspaceID, domain.IngestBatch{
+		Services: svcs,
+		Edges: []domain.Edge{{
+			ID:         "edge:ops",
+			From:       "svc:s-0",
+			To:         "svc:s-1",
+			Kind:       domain.EdgeHTTP,
+			Direction:  domain.DirectionOut,
+			Operations: ops,
+			Count:      1,
+			Source:     domain.SourceOTLP,
+		}},
+	})
+	if err := agg.Close(context.Background()); err != nil {
+		t.Fatalf("close aggregator: %v", err)
+	}
+
+	topo, err := repo.GetTopology(context.Background())
+	if err != nil {
+		t.Fatalf("get topology: %v", err)
+	}
+	if len(topo.Services) > 5 {
+		t.Fatalf("expected MaxBufferedEntities=5 to cap services, got %d", len(topo.Services))
+	}
+	if len(topo.Edges) == 1 && len(topo.Edges[0].Operations) > maxOperationsPerEdge {
+		t.Fatalf("expected Operations capped at %d, got %d", maxOperationsPerEdge, len(topo.Edges[0].Operations))
+	}
+
+	// Verify addEdge also caps Operations directly
+	edges := make(map[string]domain.Edge)
+	for i := 0; i < 60; i++ {
+		addEdge(edges, "svc:a", "svc:b", domain.EdgeHTTP, "HTTP", domain.DirectionOut, fmt.Sprintf("OP-%d", i), domain.SourceOTLP, 1, false)
+	}
+	if len(edges[SlugifyID("edge", "svc:a", "svc:b")].Operations) != maxOperationsPerEdge {
+		t.Fatalf("expected addEdge operations capped at %d, got %d", maxOperationsPerEdge, len(edges[SlugifyID("edge", "svc:a", "svc:b")].Operations))
+	}
+}
+
+func TestOTLPCardinalityAndWorkspaceCeilings(t *testing.T) {
+	// 1. attrsToMap caps attributes at maxProtoAttrsPerItem (64)
+	attrs := make([]otlpKeyValue, 120)
+	for i := range attrs {
+		attrs[i] = otlpKeyValue{
+			Key:   fmt.Sprintf("k-%d", i),
+			Value: otlpAnyValue{StringValue: "v"},
+		}
+	}
+	mapped := attrsToMap(attrs)
+	if len(mapped) != maxProtoAttrsPerItem {
+		t.Fatalf("expected attrsToMap capped at %d, got %d", maxProtoAttrsPerItem, len(mapped))
+	}
+
+	// 2. Empty ResourceSpans flood (>512 blocks) is capped at decode time
+	var protoFlood []byte
+	for i := 0; i < 700; i++ {
+		protoFlood = pbAppendBytes(protoFlood, 1, nil)
+	}
+	req, err := decodeOTLPExportRequestProto(protoFlood)
+	if err != nil {
+		t.Fatalf("decode empty resource spans flood: %v", err)
+	}
+	if len(req.ResourceSpans) > maxResourceBlocksPerRequest {
+		t.Fatalf("expected ResourceSpans capped at %d, got %d", maxResourceBlocksPerRequest, len(req.ResourceSpans))
+	}
+
+	// 3. BatchAggregator caps new workspace buffers at MaxWorkspaces
+	repo, err := store.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	agg := NewBatchAggregator(repo, AggregatorOptions{
+		FlushInterval: 10 * time.Second,
+		MaxPending:    1000,
+		MaxWorkspaces: 3,
+	})
+	for i := 0; i < 10; i++ {
+		agg.Add(fmt.Sprintf("ws-%d", i), domain.IngestBatch{
+			Services: []domain.Service{{ID: fmt.Sprintf("svc:s-%d", i), Name: "S", Source: domain.SourceOTLP}},
+		})
+	}
+	agg.mu.Lock()
+	bufCount := len(agg.buffers)
+	agg.mu.Unlock()
+	if bufCount > 3 {
+		t.Fatalf("expected BatchAggregator buffers capped at MaxWorkspaces=3, got %d", bufCount)
+	}
+	_ = agg.Close(context.Background())
 }

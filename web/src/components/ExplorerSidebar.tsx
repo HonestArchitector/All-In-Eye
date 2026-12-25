@@ -123,7 +123,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                         onClick={() => onSelect({ type: "service", service: svc })}
                       >
                         <ServiceIcon size={14} color="var(--accent)" />
-                        <span className="explorer-item-name">{svc.name}</span>
+                        <span className="explorer-item-name" title={svc.name}>{svc.name}</span>
                         {errs > 0 ? (
                           <span className="explorer-err-pill" title={`${errs} recent errors`}>
                             {errs > 99 ? "99+" : errs}
@@ -178,7 +178,7 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
                         }
                       >
                         <span className="explorer-dot" />
-                        <span className="explorer-item-name">{r.name}</span>
+                        <span className="explorer-item-name" title={r.name}>{r.name}</span>
                       </button>
                       <button
                         className={`explorer-focus-btn ${focused ? "explorer-focus-active" : ""}`}

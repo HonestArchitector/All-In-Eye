@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,15 @@ import (
 
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
 )
+
+const shareTokenHashPrefix = "sha256:"
+
+// hashRawShareToken unconditionally hashes a raw share token with SHA-256.
+// Passing an already-prefixed hash does NOT bypass hashing (prevents pass-the-hash).
+func hashRawShareToken(raw string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(raw)))
+	return shareTokenHashPrefix + hex.EncodeToString(sum[:])
+}
 
 type sqlDialect int
 
@@ -571,7 +582,8 @@ func (s *sqlStore) ListDrafts(ctx context.Context) ([]domain.DraftOverlay, error
 		}
 		var d domain.DraftOverlay
 		if err := json.Unmarshal([]byte(raw), &d); err == nil {
-			d.ShareToken = shareToken
+			d.IsShared = strings.TrimSpace(shareToken) != ""
+			d.ShareToken = ""
 			drafts = append(drafts, d)
 		}
 	}
@@ -596,7 +608,8 @@ func (s *sqlStore) GetDraft(ctx context.Context, id string) (domain.DraftOverlay
 	if err := json.Unmarshal([]byte(raw), &d); err != nil {
 		return domain.DraftOverlay{}, err
 	}
-	d.ShareToken = shareToken
+	d.IsShared = strings.TrimSpace(shareToken) != ""
+	d.ShareToken = ""
 	return d, nil
 }
 
@@ -617,26 +630,21 @@ func (s *sqlStore) SaveDraft(ctx context.Context, draft domain.DraftOverlay) err
 	if draft.Notes == nil {
 		draft.Notes = []domain.DraftNote{}
 	}
-	// Preserve existing share token if caller didn't pass one explicitly on save
-	if draft.ShareToken == "" {
-		var existingToken string
-		if err := s.db.QueryRowContext(ctx, s.q(`SELECT share_token FROM drafts WHERE workspace_id = ? AND id = ?`), wsID, draft.ID).Scan(&existingToken); err == nil {
-			draft.ShareToken = existingToken
-		}
-	}
+	// Never persist plaintext share tokens inside payload_json.
+	draft.ShareToken = ""
+	draft.IsShared = false
 	payload, err := json.Marshal(draft)
 	if err != nil {
 		return err
 	}
 	_, err = s.db.ExecContext(ctx, s.q(`
 		INSERT INTO drafts (workspace_id, id, name, share_token, payload_json, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, '', ?, ?)
 		ON CONFLICT(workspace_id, id) DO UPDATE SET
 			name = excluded.name,
-			share_token = CASE WHEN excluded.share_token != '' THEN excluded.share_token ELSE drafts.share_token END,
 			payload_json = excluded.payload_json,
 			updated_at = excluded.updated_at
-	`), wsID, draft.ID, draft.Name, draft.ShareToken, string(payload), draft.UpdatedAt.Format(time.RFC3339))
+	`), wsID, draft.ID, draft.Name, string(payload), draft.UpdatedAt.Format(time.RFC3339))
 	return err
 }
 
@@ -663,12 +671,16 @@ func (s *sqlStore) SetDraftShare(ctx context.Context, draftID, shareToken string
 	if err != nil {
 		return domain.DraftOverlay{}, err
 	}
-	draft.ShareToken = shareToken
-	if shareToken == "" {
-		draft.ShareExpiresAt = nil
-	} else {
+	storedToken := ""
+	if strings.TrimSpace(shareToken) != "" {
+		storedToken = hashRawShareToken(shareToken)
 		draft.ShareExpiresAt = expiresAt
+	} else {
+		draft.ShareExpiresAt = nil
 	}
+	// Never persist share token or derived flag inside payload_json.
+	draft.ShareToken = ""
+	draft.IsShared = false
 	payload, err := json.Marshal(draft)
 	if err != nil {
 		return domain.DraftOverlay{}, err
@@ -681,23 +693,27 @@ func (s *sqlStore) SetDraftShare(ctx context.Context, draftID, shareToken string
 		UPDATE drafts
 		SET share_token = ?, share_expires_at = ?, payload_json = ?
 		WHERE workspace_id = ? AND id = ?
-	`), shareToken, expiresStr, string(payload), wsID, draftID)
+	`), storedToken, expiresStr, string(payload), wsID, draftID)
 	if err != nil {
 		return domain.DraftOverlay{}, err
 	}
+	draft.IsShared = storedToken != ""
+	draft.ShareToken = ""
 	return draft, nil
 }
 
 func (s *sqlStore) GetSharedDraft(ctx context.Context, shareToken string) (domain.SharedDraftView, error) {
-	if strings.TrimSpace(shareToken) == "" {
+	rawToken := strings.TrimSpace(shareToken)
+	if rawToken == "" {
 		return domain.SharedDraftView{}, ErrNotFound
 	}
+	hashed := hashRawShareToken(rawToken)
 	var wsID, raw, expiresRaw string
 	err := s.db.QueryRowContext(ctx, s.q(`
 		SELECT workspace_id, payload_json, share_expires_at
 		FROM drafts
 		WHERE share_token = ?
-	`), shareToken).Scan(&wsID, &raw, &expiresRaw)
+	`), hashed).Scan(&wsID, &raw, &expiresRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.SharedDraftView{}, ErrNotFound
 	}
@@ -716,14 +732,30 @@ func (s *sqlStore) GetSharedDraft(ctx context.Context, shareToken string) (domai
 	if draft.ShareExpiresAt != nil && !draft.ShareExpiresAt.IsZero() && time.Now().UTC().After(*draft.ShareExpiresAt) {
 		return domain.SharedDraftView{}, ErrNotFound
 	}
-	draft.ShareToken = shareToken
+	draft.IsShared = true
+	draft.ShareToken = ""
 
 	wsName := wsID
 	_ = s.db.QueryRowContext(ctx, s.q(`SELECT name FROM workspaces WHERE id = ?`), wsID).Scan(&wsName)
 
-	topo, err := s.GetTopology(WithWorkspace(ctx, wsID))
-	if err != nil {
-		return domain.SharedDraftView{}, err
+	var topo domain.Topology
+	if draft.Mode == "blank" {
+		topo = domain.Topology{
+			SchemaVersion: domain.SchemaVersion,
+			Services:      []domain.Service{},
+			Containers:    []domain.Container{},
+			Edges:         []domain.Edge{},
+		}
+	} else {
+		topo, err = s.GetTopology(WithWorkspace(ctx, wsID))
+		if err != nil {
+			return domain.SharedDraftView{}, err
+		}
+		for i := range topo.Services {
+			topo.Services[i].Catalog = nil
+			topo.Services[i].HasSnapshot = false
+			topo.Services[i].SnapshotVersion = ""
+		}
 	}
 	return domain.SharedDraftView{
 		WorkspaceID:   wsID,

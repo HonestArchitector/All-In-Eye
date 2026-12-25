@@ -1,4 +1,4 @@
-﻿param(
+param(
     [ValidateSet("all", "ecommerce", "fintech", "monolith", "ai")]
     [string]$Project = "all",
     [string]$BaseUrl = "http://localhost:8080"

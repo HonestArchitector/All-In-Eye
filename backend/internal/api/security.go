@@ -203,10 +203,21 @@ func isLocalDevOrigin(origin string) bool {
 func (s *Server) clientIP(r *http.Request) string {
 	if s.auth != nil && s.auth.IsTrustedProxy(r.RemoteAddr) {
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			if idx := strings.IndexByte(xff, ','); idx > 0 {
-				return strings.TrimSpace(xff[:idx])
+			parts := strings.Split(xff, ",")
+			var firstValid string
+			for i := len(parts) - 1; i >= 0; i-- {
+				candidate := strings.TrimSpace(parts[i])
+				if candidate == "" {
+					continue
+				}
+				firstValid = candidate
+				if !s.auth.IsTrustedProxy(candidate) {
+					return candidate
+				}
 			}
-			return xff
+			if firstValid != "" {
+				return firstValid
+			}
 		}
 		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
 			return xri

@@ -365,7 +365,7 @@ a:focus-visible {
 
 .floating-explorer {
   left: 16px;
-  width: 244px;
+  width: 280px;
   padding: 14px 12px;
   display: flex;
   flex-direction: column;
@@ -1001,7 +1001,7 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 6px 6px;
+  padding: 6px 4px;
   border: none;
   background: transparent;
   color: var(--text);
@@ -1011,6 +1011,8 @@ a:focus-visible {
 }
 
 .explorer-item-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1018,6 +1020,8 @@ a:focus-visible {
 
 .explorer-tag {
   margin-left: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 10px;
   color: var(--muted);
   background: var(--surface-alt);
@@ -1038,7 +1042,7 @@ a:focus-visible {
   background: transparent;
   color: var(--muted);
   font-size: 13px;
-  padding: 4px 6px;
+  padding: 4px;
   border-radius: 5px;
   cursor: pointer;
   opacity: 0.55;
@@ -1585,7 +1589,7 @@ a:focus-visible {
 }
 
 .board-palette-shifted {
-  left: 272px;
+  left: 308px;
 }
 
 .space-mode-pill {
@@ -1647,9 +1651,15 @@ a:focus-visible {
   font-weight: 700;
   padding: 1px 5px;
   border-radius: 999px;
-  background: rgba(239, 68, 68, 0.18);
-  color: #f87171;
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
   font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .explorer-err-pill {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
 }
 
 .palette-btn {

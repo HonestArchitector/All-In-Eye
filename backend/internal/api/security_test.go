@@ -253,3 +253,106 @@ func TestShareLinkTTLAndMetricsEndpoint(t *testing.T) {
 		t.Fatalf("expected schema version >= 2, got %d (err=%v)", ver, err)
 	}
 }
+
+func TestClientIPIgnoresSpoofedForwardedHeadersWithoutTrustedCIDRs(t *testing.T) {
+	repo, err := store.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	srv := NewServer(repo)
+
+	// Without TrustedProxyCIDRs, clientIP and audit log must ignore X-Forwarded-For / X-Real-IP.
+	reqSpoof := httptest.NewRequest(http.MethodDelete, "/api/topology", nil)
+	reqSpoof.RemoteAddr = "198.51.100.7:4321"
+	reqSpoof.Header.Set("X-Forwarded-For", "1.2.3.4, 5.6.7.8")
+	reqSpoof.Header.Set("X-Real-IP", "9.9.9.9")
+	if got := srv.clientIP(reqSpoof); got != "198.51.100.7" {
+		t.Fatalf("expected clientIP to ignore spoofed headers without trusted CIDRs, got %q", got)
+	}
+	recSpoof := httptest.NewRecorder()
+	srv.ServeHTTP(recSpoof, reqSpoof)
+	if recSpoof.Code != http.StatusOK {
+		t.Fatalf("expected 200 resetting topology, got %d", recSpoof.Code)
+	}
+
+	events, err := repo.ListAuditEvents(context.Background(), domain.AuditQuery{Action: "topology.reset", Limit: 5})
+	if err != nil {
+		t.Fatalf("list audit events: %v", err)
+	}
+	if len(events) == 0 || events[0].RemoteIP != "198.51.100.7" {
+		t.Fatalf("expected audit remote_ip=198.51.100.7, got %+v", events)
+	}
+
+	// With TrustedProxyCIDRs configured, forwarded headers are honored only from trusted proxies.
+	srv.SetAuthenticator(auth.NewAuthenticator(auth.Config{
+		Enabled:           false,
+		TrustedProxyCIDRs: []string{"10.0.0.0/8"},
+	}))
+	reqUntrusted := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+	reqUntrusted.RemoteAddr = "203.0.113.99:5555"
+	reqUntrusted.Header.Set("X-Forwarded-For", "1.2.3.4")
+	if got := srv.clientIP(reqUntrusted); got != "203.0.113.99" {
+		t.Fatalf("expected untrusted remote IP to ignore X-Forwarded-For, got %q", got)
+	}
+	reqTrusted := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+	reqTrusted.RemoteAddr = "10.0.1.5:5555"
+	reqTrusted.Header.Set("X-Forwarded-For", "192.0.2.42, 10.0.1.5")
+	if got := srv.clientIP(reqTrusted); got != "192.0.2.42" {
+		t.Fatalf("expected trusted proxy to honor X-Forwarded-For, got %q", got)
+	}
+	reqTrustedRealIP := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+	reqTrustedRealIP.RemoteAddr = "10.0.1.5:5555"
+	reqTrustedRealIP.Header.Set("X-Real-IP", "192.0.2.77")
+	if got := srv.clientIP(reqTrustedRealIP); got != "192.0.2.77" {
+		t.Fatalf("expected trusted proxy to honor X-Real-IP, got %q", got)
+	}
+
+	// Multi-hop spoofed X-Forwarded-For from trusted proxy: walk right-to-left skipping trusted CIDRs.
+	reqMultiHop := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+	reqMultiHop.RemoteAddr = "10.0.1.5:5555"
+	reqMultiHop.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.77, 10.0.1.5")
+	if got := srv.clientIP(reqMultiHop); got != "203.0.113.77" {
+		t.Fatalf("expected right-to-left XFF to return 203.0.113.77, got %q", got)
+	}
+}
+
+func TestMetricsEndpointRequiresAuthWhenEnabled(t *testing.T) {
+	repo, err := store.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	srv := NewServer(repo)
+
+	// Auth disabled -> 200
+	recOpen := httptest.NewRecorder()
+	srv.ServeHTTP(recOpen, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if recOpen.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /metrics when auth disabled, got %d", recOpen.Code)
+	}
+
+	// Auth enabled -> 401 without token, 200 with viewer token
+	srv.SetAuthenticator(auth.NewAuthenticator(auth.Config{
+		Enabled: true,
+		Tokens: []auth.TokenEntry{
+			{Name: "prom-scraper", Token: "viewer-tok", Role: "viewer"},
+		},
+	}))
+
+	recUnauth := httptest.NewRecorder()
+	srv.ServeHTTP(recUnauth, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 from /metrics without token when auth enabled, got %d", recUnauth.Code)
+	}
+
+	reqViewer := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	reqViewer.Header.Set("Authorization", "Bearer viewer-tok")
+	recViewer := httptest.NewRecorder()
+	srv.ServeHTTP(recViewer, reqViewer)
+	if recViewer.Code != http.StatusOK || !strings.Contains(recViewer.Body.String(), "atlas_http_requests_total") {
+		t.Fatalf("expected 200 Prometheus metrics with viewer token, got %d", recViewer.Code)
+	}
+}

@@ -1,6 +1,10 @@
 package auth
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -81,12 +85,98 @@ func TestAuthenticatorHS256JWT(t *testing.T) {
 	if _, err := a.Authenticate(reqExp); err != ErrUnauthorized {
 		t.Fatalf("expected ErrUnauthorized for expired JWT, got %v", err)
 	}
+
+	// Reject JWT missing exp
+	noExpTok := SignHS256JWT(secret, "alice", "", RoleAdmin, nil, time.Time{})
+	reqNoExp := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+	reqNoExp.Header.Set("Authorization", "Bearer "+noExpTok)
+	if _, err := a.Authenticate(reqNoExp); err != ErrUnauthorized {
+		t.Fatalf("expected ErrUnauthorized for JWT missing exp, got %v", err)
+	}
+
+	signCustomClaims := func(claims map[string]any) string {
+		hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+		pl, _ := json.Marshal(claims)
+		input := hdr + "." + base64.RawURLEncoding.EncodeToString(pl)
+		mac := hmac.New(sha256.New, []byte(secret))
+		_, _ = mac.Write([]byte(input))
+		return input + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	}
+
+	// Reject future nbf
+	futureNbf := signCustomClaims(map[string]any{
+		"sub": "alice",
+		"role": "viewer",
+		"exp": time.Now().Add(time.Hour).Unix(),
+		"nbf": time.Now().Add(10 * time.Minute).Unix(),
+	})
+	reqNbf := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+	reqNbf.Header.Set("Authorization", "Bearer "+futureNbf)
+	if _, err := a.Authenticate(reqNbf); err != ErrUnauthorized {
+		t.Fatalf("expected ErrUnauthorized for future nbf, got %v", err)
+	}
+
+	// Enforce iss & aud (string and array)
+	aStrict := NewAuthenticator(Config{
+		Enabled:     true,
+		JWTSecret:   secret,
+		JWTIssuer:   "https://idp.internal",
+		JWTAudience: "all-in-eye",
+	})
+	badIss := signCustomClaims(map[string]any{
+		"sub": "alice", "role": "viewer",
+		"exp": time.Now().Add(time.Hour).Unix(),
+		"iss": "https://evil.example",
+		"aud": "all-in-eye",
+	})
+	reqBadIss := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+	reqBadIss.Header.Set("Authorization", "Bearer "+badIss)
+	if _, err := aStrict.Authenticate(reqBadIss); err != ErrUnauthorized {
+		t.Fatalf("expected ErrUnauthorized for wrong iss, got %v", err)
+	}
+
+	badAud := signCustomClaims(map[string]any{
+		"sub": "alice", "role": "viewer",
+		"exp": time.Now().Add(time.Hour).Unix(),
+		"iss": "https://idp.internal",
+		"aud": []string{"other-app"},
+	})
+	reqBadAud := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+	reqBadAud.Header.Set("Authorization", "Bearer "+badAud)
+	if _, err := aStrict.Authenticate(reqBadAud); err != ErrUnauthorized {
+		t.Fatalf("expected ErrUnauthorized for wrong aud, got %v", err)
+	}
+
+	goodStrAud := signCustomClaims(map[string]any{
+		"sub": "alice", "role": "editor",
+		"exp": time.Now().Add(time.Hour).Unix(),
+		"iss": "https://idp.internal",
+		"aud": "all-in-eye",
+	})
+	reqGoodStr := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+	reqGoodStr.Header.Set("Authorization", "Bearer "+goodStrAud)
+	if p, err := aStrict.Authenticate(reqGoodStr); err != nil || p.Role != RoleEditor {
+		t.Fatalf("expected matching iss & string aud to succeed, got p=%+v err=%v", p, err)
+	}
+
+	goodArrAud := signCustomClaims(map[string]any{
+		"sub": "alice", "role": "viewer",
+		"exp": time.Now().Add(time.Hour).Unix(),
+		"iss": "https://idp.internal",
+		"aud": []string{"other", "all-in-eye"},
+	})
+	reqGoodArr := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+	reqGoodArr.Header.Set("Authorization", "Bearer "+goodArrAud)
+	if p, err := aStrict.Authenticate(reqGoodArr); err != nil || p.Role != RoleViewer {
+		t.Fatalf("expected matching iss & array aud to succeed, got p=%+v err=%v", p, err)
+	}
 }
 
 func TestAuthenticatorProxySSOHeaders(t *testing.T) {
 	a := NewAuthenticator(Config{
 		Enabled:             true,
 		TrustedProxyHeaders: true,
+		TrustedProxyCIDRs:   []string{"192.0.2.0/24"},
 		DefaultRole:         "viewer",
 		AdminGroups:         []string{"platform-admins"},
 		EditorGroups:        []string{"architects"},
@@ -101,5 +191,36 @@ func TestAuthenticatorProxySSOHeaders(t *testing.T) {
 	}
 	if p.Subject != "bob@acme.io" || p.Role != RoleEditor || p.AuthMethod != "proxy-sso" {
 		t.Fatalf("unexpected SSO principal: %+v", p)
+	}
+}
+
+func TestAuthenticatorProxySSOFailsClosedWithoutCIDRs(t *testing.T) {
+	a := NewAuthenticator(Config{
+		Enabled:             true,
+		TrustedProxyHeaders: true,
+		TrustedProxyCIDRs:   nil,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+	req.Header.Set("X-Auth-Email", "attacker@acme.io")
+	req.Header.Set("X-Auth-Role", "admin")
+	if _, err := a.Authenticate(req); err != ErrUnauthorized {
+		t.Fatalf("expected ErrUnauthorized when TrustedProxyCIDRs is empty, got %v", err)
+	}
+}
+
+func TestAuthenticatorProxySSORejectsUntrustedRemoteIP(t *testing.T) {
+	a := NewAuthenticator(Config{
+		Enabled:             true,
+		TrustedProxyHeaders: true,
+		TrustedProxyCIDRs:   []string{"10.0.0.0/8"},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+	req.RemoteAddr = "203.0.113.5:1234"
+	req.Header.Set("X-Auth-Email", "attacker@acme.io")
+	req.Header.Set("X-Auth-Role", "admin")
+	if _, err := a.Authenticate(req); err != ErrUnauthorized {
+		t.Fatalf("expected ErrUnauthorized for untrusted remote IP, got %v", err)
 	}
 }

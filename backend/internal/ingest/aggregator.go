@@ -13,19 +13,22 @@ import (
 // BatchAggregator buffers and deduplicates high-throughput OTLP IngestBatches in memory
 // per workspace, flushing merged batches to the store on a periodic window or threshold.
 type BatchAggregator struct {
-	repo          store.Repository
-	flushInterval time.Duration
-	maxPending    int
-	onError       func(error)
-	onFlush       func(workspaceID string, batch domain.IngestBatch, dur time.Duration)
+	repo                store.Repository
+	flushInterval       time.Duration
+	maxPending          int
+	maxBufferedEntities int
+	maxWorkspaces       int
+	onError             func(error)
+	onFlush             func(workspaceID string, batch domain.IngestBatch, dur time.Duration)
 
 	mu      sync.Mutex
 	buffers map[string]*workspaceBuffer
 	pending int
 
-	stopCh chan struct{}
-	doneCh chan struct{}
-	closed bool
+	flushCh chan struct{}
+	stopCh  chan struct{}
+	wg      sync.WaitGroup
+	closed  bool
 }
 
 type workspaceBuffer struct {
@@ -33,6 +36,10 @@ type workspaceBuffer struct {
 	containers map[string]domain.Container
 	resources  map[string]domain.Resource
 	edges      map[string]domain.Edge
+}
+
+func (b *workspaceBuffer) entityCount() int {
+	return len(b.services) + len(b.containers) + len(b.resources) + len(b.edges)
 }
 
 func newWorkspaceBuffer() *workspaceBuffer {
@@ -46,13 +53,16 @@ func newWorkspaceBuffer() *workspaceBuffer {
 
 // AggregatorOptions configures BatchAggregator.
 type AggregatorOptions struct {
-	FlushInterval time.Duration
-	MaxPending    int
-	OnError       func(error)
-	OnFlush       func(workspaceID string, batch domain.IngestBatch, dur time.Duration)
+	FlushInterval       time.Duration
+	MaxPending          int
+	FlushWorkers        int
+	MaxBufferedEntities int
+	MaxWorkspaces       int
+	OnError             func(error)
+	OnFlush             func(workspaceID string, batch domain.IngestBatch, dur time.Duration)
 }
 
-// NewBatchAggregator creates and starts a background BatchAggregator.
+// NewBatchAggregator creates and starts a bounded-concurrency background BatchAggregator.
 func NewBatchAggregator(repo store.Repository, opts AggregatorOptions) *BatchAggregator {
 	if opts.FlushInterval <= 0 {
 		opts.FlushInterval = 3 * time.Second
@@ -60,22 +70,38 @@ func NewBatchAggregator(repo store.Repository, opts AggregatorOptions) *BatchAgg
 	if opts.MaxPending <= 0 {
 		opts.MaxPending = 500
 	}
-	a := &BatchAggregator{
-		repo:          repo,
-		flushInterval: opts.FlushInterval,
-		maxPending:    opts.MaxPending,
-		onError:       opts.OnError,
-		onFlush:       opts.OnFlush,
-		buffers:       make(map[string]*workspaceBuffer),
-		stopCh:        make(chan struct{}),
-		doneCh:        make(chan struct{}),
+	if opts.FlushWorkers <= 0 {
+		opts.FlushWorkers = 1
+	} else if opts.FlushWorkers > 4 {
+		opts.FlushWorkers = 4
 	}
-	go a.loop()
+	if opts.MaxBufferedEntities <= 0 {
+		opts.MaxBufferedEntities = 10000
+	}
+	if opts.MaxWorkspaces <= 0 {
+		opts.MaxWorkspaces = 256
+	}
+	a := &BatchAggregator{
+		repo:                repo,
+		flushInterval:       opts.FlushInterval,
+		maxPending:          opts.MaxPending,
+		maxBufferedEntities: opts.MaxBufferedEntities,
+		maxWorkspaces:       opts.MaxWorkspaces,
+		onError:             opts.OnError,
+		onFlush:             opts.OnFlush,
+		buffers:             make(map[string]*workspaceBuffer),
+		flushCh:             make(chan struct{}, 1),
+		stopCh:              make(chan struct{}),
+	}
+	for i := 0; i < opts.FlushWorkers; i++ {
+		a.wg.Add(1)
+		go a.loop()
+	}
 	return a
 }
 
 // Add merges batch into the in-memory workspace buffer. If the pending count hits MaxPending,
-// an asynchronous flush is triggered immediately.
+// a non-blocking flush signal is sent to the bounded worker pool.
 func (a *BatchAggregator) Add(workspaceID string, batch domain.IngestBatch) {
 	if workspaceID == "" {
 		workspaceID = domain.DefaultWorkspaceID
@@ -87,20 +113,23 @@ func (a *BatchAggregator) Add(workspaceID string, batch domain.IngestBatch) {
 	a.mu.Lock()
 	buf, ok := a.buffers[workspaceID]
 	if !ok {
+		if len(a.buffers) >= a.maxWorkspaces {
+			a.mu.Unlock()
+			return
+		}
 		buf = newWorkspaceBuffer()
 		a.buffers[workspaceID] = buf
 	}
-	mergeIntoBuffer(buf, batch)
+	mergeIntoBuffer(buf, batch, a.maxBufferedEntities)
 	a.pending++
 	shouldFlush := a.pending >= a.maxPending
 	a.mu.Unlock()
 
 	if shouldFlush {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			_ = a.Flush(ctx)
-		}()
+		select {
+		case a.flushCh <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -140,7 +169,7 @@ func (a *BatchAggregator) Flush(ctx context.Context) error {
 	return firstErr
 }
 
-// Close stops the background flusher and guarantees a final flush before returning.
+// Close stops the background flush workers and guarantees a final flush before returning.
 func (a *BatchAggregator) Close(ctx context.Context) error {
 	a.mu.Lock()
 	if a.closed {
@@ -151,12 +180,12 @@ func (a *BatchAggregator) Close(ctx context.Context) error {
 	close(a.stopCh)
 	a.mu.Unlock()
 
-	<-a.doneCh
+	a.wg.Wait()
 	return a.Flush(ctx)
 }
 
 func (a *BatchAggregator) loop() {
-	defer close(a.doneCh)
+	defer a.wg.Done()
 	ticker := time.NewTicker(a.flushInterval)
 	defer ticker.Stop()
 	for {
@@ -167,11 +196,15 @@ func (a *BatchAggregator) loop() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			_ = a.Flush(ctx)
 			cancel()
+		case <-a.flushCh:
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = a.Flush(ctx)
+			cancel()
 		}
 	}
 }
 
-func mergeIntoBuffer(buf *workspaceBuffer, batch domain.IngestBatch) {
+func mergeIntoBuffer(buf *workspaceBuffer, batch domain.IngestBatch, maxEntities int) {
 	for _, svc := range batch.Services {
 		if existing, ok := buf.services[svc.ID]; ok {
 			if svc.Name != "" {
@@ -205,22 +238,24 @@ func mergeIntoBuffer(buf *workspaceBuffer, batch domain.IngestBatch) {
 				existing.Source = svc.Source
 			}
 			buf.services[svc.ID] = existing
-		} else {
+		} else if maxEntities <= 0 || buf.entityCount() < maxEntities {
 			buf.services[svc.ID] = svc
 		}
 	}
 
 	for _, c := range batch.Containers {
-		buf.containers[c.ID] = c
+		if _, ok := buf.containers[c.ID]; ok || maxEntities <= 0 || buf.entityCount() < maxEntities {
+			buf.containers[c.ID] = c
+		}
 	}
 
 	for _, r := range batch.Resources {
 		if existing, ok := buf.resources[r.ID]; ok {
-			existing.OwnerServices = mergeUniqueStrings(existing.OwnerServices, r.OwnerServices)
+			existing.OwnerServices = mergeUniqueStrings(existing.OwnerServices, r.OwnerServices, maxOwnerServicesPerResource)
 			buf.resources[r.ID] = existing
-		} else {
+		} else if maxEntities <= 0 || buf.entityCount() < maxEntities {
 			cp := r
-			cp.OwnerServices = append([]string(nil), r.OwnerServices...)
+			cp.OwnerServices = mergeUniqueStrings(nil, r.OwnerServices, maxOwnerServicesPerResource)
 			buf.resources[r.ID] = cp
 		}
 	}
@@ -253,14 +288,14 @@ func mergeIntoBuffer(buf *workspaceBuffer, batch domain.IngestBatch) {
 			if existing.Protocol == "" && e.Protocol != "" {
 				existing.Protocol = e.Protocol
 			}
-			existing.Operations = mergeUniqueStrings(existing.Operations, e.Operations)
+			existing.Operations = mergeUniqueStrings(existing.Operations, e.Operations, maxOperationsPerEdge)
 			buf.edges[e.ID] = existing
-		} else {
+		} else if maxEntities <= 0 || buf.entityCount() < maxEntities {
 			cp := e
 			if cp.Count <= 0 {
 				cp.Count = 1
 			}
-			cp.Operations = append([]string(nil), e.Operations...)
+			cp.Operations = mergeUniqueStrings(nil, e.Operations, maxOperationsPerEdge)
 			buf.edges[e.ID] = cp
 		}
 	}
@@ -288,28 +323,34 @@ func (b *workspaceBuffer) toBatch() domain.IngestBatch {
 	return batch
 }
 
-func mergeUniqueStrings(a, b []string) []string {
-	if len(b) == 0 {
+func mergeUniqueStrings(a, b []string, maxLen int) []string {
+	if len(b) == 0 && (maxLen <= 0 || len(a) <= maxLen) {
 		return a
 	}
 	seen := make(map[string]struct{}, len(a)+len(b))
 	out := make([]string, 0, len(a)+len(b))
-	for _, s := range a {
+	appendItem := func(s string) bool {
 		if s == "" {
-			continue
+			return true
 		}
-		if _, ok := seen[s]; !ok {
-			seen[s] = struct{}{}
-			out = append(out, s)
+		if _, ok := seen[s]; ok {
+			return true
+		}
+		if maxLen > 0 && len(out) >= maxLen {
+			return false
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+		return true
+	}
+	for _, s := range a {
+		if !appendItem(s) {
+			return out
 		}
 	}
 	for _, s := range b {
-		if s == "" {
-			continue
-		}
-		if _, ok := seen[s]; !ok {
-			seen[s] = struct{}{}
-			out = append(out, s)
+		if !appendItem(s) {
+			return out
 		}
 	}
 	return out

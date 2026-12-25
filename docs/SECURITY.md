@@ -1,51 +1,272 @@
 # All In Eye — Security, Privacy & High Availability Guide
 
-## 1. Security Model & Self-Hosted Guarantee
-- **Zero Phone-Home:** All In Eye runs 100% inside your network perimeter (Docker, Kubernetes, air-gapped VPC). No telemetry, topology data, or license beacons leave your infrastructure.
+All In Eye is built from the ground up for **self-hosted, zero-trust engineering environments**. Your topology, service catalog, and telemetry metadata never leave your network perimeter.
+
+---
+
+## 1. Security & Privacy Architecture
+
+Every HTTP and OTLP request passes through a deterministic chain of defense-in-depth controls before anything enters in-memory buffers or the database:
+
+```mermaid
+flowchart TB
+    Client["Callers<br/>(Web UI · OTel Collector · Beyla · CI/CD)"] --> Edge
+
+    subgraph Edge["1. Edge Hardening (internal/api/security.go · otlp_grpc.go)"]
+        Headers["Security Headers<br/>CSP · HSTS · X-Frame-Options · nosniff"]
+        CORS["Strict CORS Allowlist<br/>(corsAllowedOrigins)"]
+        Rate["Per-IP Token-Bucket Rate Limiter<br/>(API Bucket + OTLP Bucket across /v1/traces,<br/>/v1/logs, /v1/metrics & gRPC :4317)"]
+        Caps["Size & Compression Ceilings<br/>10 MiB Body Cap · 32 MiB Gzip Ceiling<br/>(Header & Magic-Byte Detection)"]
+    end
+
+    subgraph AuthN["2. Authentication & RBAC (internal/auth)"]
+        Methods["SHA-256 Hashed DB Tokens (nat_...)<br/>HS256 JWT (Mandatory exp · Optional nbf/iss/aud)<br/>Trusted Proxy SSO (trustedProxyCidrs Required)"]
+        RBAC["Role & Workspace Enforcement<br/>viewer · editor · admin + X-Atlas-Workspace<br/>GET /metrics: viewer or Dedicated -metrics-addr"]
+        Methods --> RBAC
+    end
+
+    subgraph Privacy["3. Privacy-by-Design Ingest (internal/ingest · internal/telemetry)"]
+        PII["Best-Effort PII Scrubber & Normalizer<br/>Redacts Keys · DSNs · JWTs · Secrets · PANs<br/>Emails · Phones · SNILS/INN · IPs · SQL Literals<br/>Drops Auth/Cookie/Query Headers"]
+        Bounds["Bounded Buffering & Raw-Log Gate<br/>telemetry.storeRawLogs: false (Default)<br/>Bounded RingBuffer & BatchAggregator Workers"]
+        PII --> Bounds
+    end
+
+    subgraph Persistence["4. Hardened Storage & HA (Non-Root 10001:10001)"]
+        DB[("PostgreSQL HA / SQLite<br/>pg_try_advisory_lock Leader Election<br/>App-Level Workspace Isolation (RLS in Enterprise)")]
+        Audit["Append-Only Audit Log<br/>(audit_events · 14 Action Categories)"]
+        TTL["Automated TTL Retention<br/>(nodeTtl · snapshotTtl · auditTtl)"]
+    end
+
+    Edge --> AuthN
+    AuthN --> Privacy
+    Privacy --> DB
+    AuthN --> Audit
+    TTL --> DB
+```
+
+### Core Guarantees
+
+- **Zero Phone-Home:** All In Eye runs 100% inside your own Docker host, Kubernetes cluster, or air-gapped VPC. No telemetry, topology data, or external beacons leave your infrastructure. Both UI fonts (**Inter** and **JetBrains Mono**) are bundled inside the binary via `@fontsource/*` with zero external CDN requests.
 - **Least-Privilege Runtime:**
-  - Official Docker image runs as non-root user `10001:10001` (`aine`).
-  - Kubernetes manifests enforce `runAsNonRoot: true`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `seccompProfile: RuntimeDefault`, and `capabilities.drop: ["ALL"]`.
-- **Metadata-Only Ingestion:** All In Eye stores architectural metadata (service names, tables, topics, normalized routes, latency aggregates) — never raw SQL row payloads, HTTP bodies, or message contents.
+  - The official Docker image runs as non-root user `10001:10001` (`aine`).
+  - Kubernetes manifests (`deploy/k8s/aine-deployment.yaml` and `deploy/helm/aine/`) enforce `runAsNonRoot: true`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `seccompProfile.type: RuntimeDefault`, and `capabilities.drop: ["ALL"]`.
+- **Metadata-First Persistence & Opt-In Raw Telemetry:** The database stores architectural metadata (service names, tables, topics, normalized routes, RED latency/error aggregates) — **never** raw SQL result rows, HTTP request/response bodies, or message payloads. Live trace/log inspection lives strictly in a bounded in-memory `RingBuffer`, and raw log bodies and stacktraces are stripped by default (`telemetry.storeRawLogs: false`).
 
-## 2. Authentication, RBAC & Proxy SSO
-Enable RBAC in `aine.yaml` under `auth:`:
-- **Roles:** `viewer` (read-only), `editor` (ingest, boards, snapshots), `admin` (workspaces, API tokens, topology reset, audit log).
-- **Hashed API Tokens (Recommended):**
-  - Manage revocable, optionally expiring API tokens via `POST /api/tokens`, `GET /api/tokens`, `DELETE /api/tokens/{id}`.
-  - Raw tokens are returned once on creation (`nat_...`); only their **SHA-256** digest is stored in the `api_tokens` table.
-  - Static tokens in `aine.yaml` also support `tokenHash` (SHA-256 hex) in addition to `${ENV_VAR}` expansion.
-- **Trusted Reverse-Proxy SSO:**
-  - When `trustedProxyHeaders: true` (for `oauth2-proxy`, Keycloak, Pomerium, Authelia, Cloudflare Access), **always** configure `trustedProxyCidrs` (e.g. `["10.0.0.0/8", "127.0.0.1/32"]`) so `X-Auth-*` headers are accepted exclusively from your ingress/proxy network.
-- **Share Links with TTL:**
-  - `POST /api/drafts/{id}/share` accepts optional `{"ttlHours": 24}` or `{"expiresAt": "..."}`. Expired or revoked links immediately return `404`.
+---
 
-## 3. HTTP Hardening & Secret Management
+## 2. Authentication, RBAC & Reverse-Proxy SSO
+
+Enable authentication in `aine.yaml` under `auth:` (`enabled: true`).
+
+### Role-Based Access Control (RBAC)
+
+| Role | Typical Users / Systems | Permitted Operations |
+| :--- | :--- | :--- |
+| **`viewer`** | Engineers, PMs, stakeholders, Prometheus scrapers | Read live topology, findings, bindings, telemetry hub, release diffs, drafts, `GET /metrics` (when `auth.enabled: true`), and add board comments. |
+| **`editor`** | OTLP collectors, Beyla, CI/CD, architects | All `viewer` permissions plus OTLP/Compose/K8s ingestion, `facts.json` snapshots, layout saves, board editing/sharing, and release snapshots. |
+| **`admin`** | Platform & security engineers | All `editor` permissions plus workspace creation/deletion, API token management, topology reset, manual scrape triggers, webhook tests, and audit log queries. |
+
+### Workspace Isolation (OSS vs. Enterprise)
+
+- **OSS Core** enforces **application-level workspace isolation** across API handlers and SQL queries (`WHERE workspace_id = ?`), scoped by `X-Atlas-Workspace` (or `?workspace=`) and each principal's allowed `workspaces` list.
+- **Self-Hosted Enterprise** (optional commercial edition) adds database-enforced **PostgreSQL Row-Level Security (RLS)** (`SET LOCAL app.workspace_id`) for defense-in-depth multi-tenant isolation.
+
+### Hashed API Tokens (Recommended for Automation)
+
+Create revocable, optionally expiring API tokens via the API:
+- `POST /api/tokens` — returns the raw secret (`nat_...`) **exactly once**; only its **SHA-256** digest is stored in the `api_tokens` table. Supports `role`, `workspaces`, and `ttlHours` / `expiresAt`.
+- `GET /api/tokens` — lists token metadata (ID, name, prefix, role, expiration) without exposing secrets.
+- `DELETE /api/tokens/{id}` — immediately revokes a token.
+
+Static tokens declared in `aine.yaml` also support `tokenHash` (hex-encoded SHA-256 digest) in addition to `${ENV_VAR}` expansion.
+
+### HS256 JWT Hardening
+
+When using `auth.jwtSecret` (or `security.jwtSecretFile`), HS256 JWT verification enforces:
+- **Strict algorithm check:** only `alg: "HS256"` is accepted, with constant-time HMAC-SHA256 signature verification.
+- **Mandatory expiration (`exp`):** tokens without `exp` or where `now >= exp` are rejected.
+- **Optional `nbf` check:** when `nbf` is present and `now < nbf`, the token is rejected.
+- **Optional issuer & audience validation:** set `auth.jwtIssuer` (validates `iss`) and `auth.jwtAudience` (validates `aud`, accepting either a single string or a JSON array of strings).
+
+```yaml
+auth:
+  enabled: true
+  jwtIssuer: "https://idp.internal.example"
+  jwtAudience: "all-in-eye"
+
+security:
+  jwtSecretFile: "/var/run/secrets/aine/jwt-secret"
+```
+
+### Trusted Reverse-Proxy SSO
+
+Integrate with `oauth2-proxy`, Keycloak, Pomerium, Authelia, or Cloudflare Access by setting `auth.trustedProxyHeaders: true` (`X-Auth-User`, `X-Auth-Email`, `X-Auth-Role`, `X-Auth-Groups`, `X-Auth-Workspaces`).
+
+> [!CAUTION]
+> Whenever `auth.trustedProxyHeaders: true` is enabled, **always** configure `auth.trustedProxyCidrs` (for example, `["10.0.0.0/8", "127.0.0.1/32"]`). The server **refuses to start** if `trustedProxyHeaders: true` is set with an empty `trustedProxyCidrs` list, and `IsTrustedProxy` fails closed so `X-Auth-*` and `X-Forwarded-For` headers are accepted **exclusively** from your reverse proxy or ingress controller. When resolving client IPs for rate limiting and audit logs, `X-Forwarded-For` is walked **right-to-left**, skipping configured `trustedProxyCidrs` so spoofed leftmost header values cannot bypass per-IP controls.
+
+### Authenticated Comment Author Binding
+
+When `auth.enabled: true`, `POST /api/drafts/{id}/comments` ignores any client-supplied `author` field and binds the comment author strictly to the authenticated principal (`p.Subject`, falling back to `p.Email`, then `"architect"`). Board comment text is also capped at **`4096` runes**.
+
+### Hashed & Scoped Read-Only Share Links
+
+Editors can share a read-only planning board for RFCs or ADRs without opening the entire platform:
+- `POST /api/drafts/{id}/share` generates a cryptographically random **24-byte (48-hex-character)** token and returns the plaintext token **exactly once**. Accepts optional `{"ttlHours": 24}` or `{"expiresAt": "2026-12-31T00:00:00Z"}`.
+- **Digest-only storage:** Only the `sha256:` hex digest is persisted in `drafts.share_token` (incoming share lookups always hash the raw token unconditionally). Share tokens and `isShared` flags are **never** written into `payload_json`, and are stripped from `draft_versions` snapshots on save, read, and restore, as well as from list, get, and public share-view responses (which expose only the derived `isShared` boolean).
+- **Rotation & revocation:** Calling `POST /api/drafts/{id}/share` again rotates the token and invalidates the previous link. `DELETE /api/drafts/{id}/share` revokes access immediately; expired or revoked tokens return `404`.
+- **Scoped public view (`GET /api/share/{token}`):**
+  - **`blank` boards** return an **empty topology** (no workspace services, containers, or edges).
+  - **`fork` boards** return the workspace topology with `Service.Catalog`, `HasSnapshot`, and `SnapshotVersion` stripped from every service.
+
+---
+
+## 3. HTTP Hardening, Metrics & Secret Management
+
 Configure `security:` in `aine.yaml`:
-- **CORS Allowlist:** `corsAllowedOrigins` enforces strict origin matching (no wildcard `*` by default).
-- **Security Headers:** Every response includes `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, and `Strict-Transport-Security` (when served over TLS or behind `X-Forwarded-Proto: https`).
-- **Rate Limiting:** Per-IP token bucket (`rateLimitRps`, `rateLimitBurst`, plus dedicated `otlpRateLimitRps`/`otlpRateLimitBurst` for `/v1/traces`). Health probes (`/healthz`, `/readyz`) bypass rate limiting.
-- **Secrets via Env or Files:** `aine.yaml` expands `${ENV_VAR}` and supports `*_file` paths (`security.jwtSecretFile`, `scrape.postgres[].passwordFile`, `scrape.rabbitmq[].passwordFile`, `scrape.kubernetes[].tokenFile`) for Kubernetes Secrets / Vault Agent mounts.
 
-## 4. Privacy & PII Scrubbing
-`internal/ingest/normalize.go` automatically scrubs PII before saving normalized HTTP routes, Redis cache keys, and RPC operation labels:
-- Emails → `:email` / `<email>`
-- International phone numbers → `:phone` / `<phone>`
-- JWTs (`eyJ...`) → `:redacted` / `<jwt>`
-- Known API keys (`sk_live_`, `ghp_`, `AKIA...`, `nat_...`) → `:redacted` / `<redacted>`
-- UUIDs, numeric IDs, and long hex hashes → `:id` / `*`
+- **Strict CORS Allowlist (`corsAllowedOrigins`):** Enforces exact origin matching. Wildcard `*` is never enabled by default (when `auth.enabled: false`, only `localhost` / `127.0.0.1` dev origins are permitted automatically).
+- **Security Headers:** Every response sets `Content-Security-Policy` (`default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` (relaxed to `frame-ancestors` only on `?embed=1` and `/api/embed/svg` when `embedAllowedOrigins` is explicitly configured), `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, and `Strict-Transport-Security` (when served over TLS or behind `X-Forwarded-Proto: https`).
+- **Rate Limiting (API + All OTLP Transports):** Per-IP token bucket (`rateLimitRps`, `rateLimitBurst`) with a separate higher-throughput OTLP bucket (`otlpRateLimitRps`, `otlpRateLimitBurst`) applied across **all** OTLP endpoints:
+  - HTTP `POST /v1/traces`, `POST /v1/logs`, and `POST /v1/metrics` (returns `429 Too Many Requests` with `Retry-After: 1`).
+  - gRPC `:4317` `TraceService/Export` (returns gRPC status **`8` / `RESOURCE_EXHAUSTED`** **before reading the request body**).
+  - Health probes (`/healthz`, `/readyz`, `/api/health`) bypass rate limiting so orchestrators never receive `429`.
+- **Body Size & Decompression Ceilings:** Every HTTP endpoint enforces a **`10 MiB`** body limit via `http.MaxBytesReader`. OTLP HTTP endpoints (`/v1/traces`, `/v1/logs`, `/v1/metrics`) and gRPC frames enforce a **`32 MiB`** decompressed gzip ceiling (protecting against zip bombs). Gzip payloads are detected both by `Content-Encoding: gzip` and by magic bytes (`0x1f 0x8b`).
+- **Protected Prometheus Metrics (`GET /metrics`):**
+  - On the main HTTP listener, `GET /metrics` requires the **`viewer` role** whenever `auth.enabled: true` (it is open only when `auth.enabled: false`).
+  - To keep Prometheus scrapes completely off public ingress without sharing user credentials, configure a **dedicated internal listener** via `security.metricsAddr` in `aine.yaml`, the `-metrics-addr` CLI flag, or the `AINE_METRICS_ADDR` environment variable (e.g., `:9090`). The dedicated listener exposes only `/metrics` without authentication, intended for cluster-internal scraping behind a Kubernetes `NetworkPolicy`.
+- **Externalized Secrets (`${ENV_VAR}` & `*_file`):** `aine.yaml` expands `${ENV_VAR}` placeholders and reads Kubernetes Secret / Vault Agent mounted files via `security.jwtSecretFile`, `scrape.postgres[].passwordFile`, `scrape.rabbitmq[].passwordFile`, and `scrape.kubernetes[].tokenFile`.
 
-## 5. Immutable Audit Log
-Administrative and state-changing actions (`workspace.create`, `workspace.delete`, `topology.reset`, `token.create`, `token.revoke`, `draft.save`, `draft.delete`, `draft.share`, `draft.revoke_share`) are recorded in `audit_events` with `actor`, `role`, `authMethod`, `workspaceId`, `requestId`, and `remoteIp`.
-Query via `GET /api/audit?workspace=...&action=...&limit=200` (requires `admin` role).
+---
 
-## 6. High Availability, Scaling & Operations
-- **OTLP Scale:** Supports `OTLP/HTTP` (JSON, `application/x-protobuf`, `gzip`) on `:8080/v1/traces` and `OTLP/gRPC` (h2c) on `:4317`, buffered through an in-memory `BatchAggregator` (default `3s` flush + guaranteed flush on `SIGTERM`).
-- **Multi-Replica HA (PostgreSQL):**
-  - Run `replicas: 2+` with `PodDisruptionBudget` (`minAvailable: 1`).
-  - Pull scrapers and Retention/TTL jobs coordinate via PostgreSQL `pg_try_advisory_lock` so only one leader replica executes background tasks.
-- **Observability:**
-  - `GET /healthz` — liveness probe.
-  - `GET /readyz` — readiness probe verifying `db.PingContext` and reporting `dbSchemaVersion`.
-  - `GET /metrics` — Prometheus exposition format (`atlas_http_requests_total`, `atlas_otlp_batches_total`, `atlas_rate_limited_total`, `atlas_topology_services`, `atlas_topology_edges`).
-  - Structured logs via `log/slog` (`AINE_LOG_FORMAT=json`, `AINE_LOG_LEVEL=info|debug|warn|error`) with `X-Request-ID` correlation and automatic PostgreSQL DSN credential redaction.
-- **Retention / TTL:** Configure `retention:` (`nodeTtl`, `snapshotTtl`, `auditTtl`, `cleanupPeriod`) to automatically purge stale entities and enforce data minimization policies.
+## 4. OTLP Ingest Limits, Bounded Buffering & Raw-Log Redaction
+
+### Default Off: `telemetry.storeRawLogs: false`
+
+By default, All In Eye operates with **`telemetry.storeRawLogs: false`** (opt-in via `telemetry.storeRawLogs: true` in `aine.yaml` or `AINE_STORE_RAW_LOGS=true|1`).
+
+| Data Element | `storeRawLogs: false` *(Default)* | `storeRawLogs: true` *(Opt-In)* |
+| :--- | :--- | :--- |
+| **Log bodies** | Replaced with `"[redacted: telemetry.storeRawLogs=false]"` | PII-scrubbed, UTF-8-safely truncated to `2048` runes |
+| **Stacktraces** (`exception.stacktrace`, `stacktrace`) | Stripped completely | PII-scrubbed, UTF-8-safely truncated to `2048` runes |
+| **Span `ErrorMessage` & identifiers** | On error spans, `ErrorMessage` is replaced with `error.type` / `exception.type` (or `"span error"`) and cleared on non-error spans; `TraceID`, `SpanID`, `Operation`, and `ErrorMessage` are UTF-8-safely truncated to `512` runes (`MaxAttributeValueLen`) | `TraceID`, `SpanID`, `Operation`, and `ErrorMessage` are UTF-8-safely truncated to `512` runes (`MaxAttributeValueLen`) |
+| **Span & log attributes** | Filtered through a **strict 29-key architectural allowlist** (`http.method`, `http.request.method`, `http.route`, `http.response.status_code`, `http.status_code`, `url.path`, `db.system`, `db.operation`, `db.operation.name`, `db.collection.name`, `db.sql.table`, `db.name`, `messaging.system`, `messaging.destination`, `messaging.destination.name`, `messaging.operation`, `messaging.operation.name`, `rpc.system`, `rpc.service`, `rpc.method`, `peer.service`, `server.address`, `error`, `error.type`, `exception.type`, `service.name`, `service.namespace`, `k8s.namespace.name`, `log.level`) | PII-scrubbed, capped at `32` attributes per item and `512` runes per value |
+| **Error group signatures (from logs)** | Built from `service: error.type` (or severity), never the log body | Built from `service:` + first `96` runes of scrubbed log body |
+
+> [!NOTE]
+> Synthetic **`-demo`** telemetry is recorded via `RecordDemoData` so interactive demo traces, logs, and stacktraces remain readable even while `telemetry.storeRawLogs` stays `false` for all live ingested traffic. All size and cardinality caps are still enforced on demo data.
+
+### Bounded Memory & Request-Level Caps
+
+| Layer | Control | Default | Configurable |
+| :--- | :--- | :--- | :--- |
+| **`RingBuffer`** *(global)* | `MaxWorkspaces` | `256` | Built-in default |
+| **`RingBuffer`** *(per workspace)* | `MaxTraces` | `2000` | `telemetry.maxTraces` |
+| **`RingBuffer`** *(per trace)* | `MaxSpansPerTrace` | `256` | `telemetry.maxSpansPerTrace` |
+| **`RingBuffer`** *(per workspace)* | `MaxLogs` | `5000` | `telemetry.maxLogs` |
+| **`RingBuffer`** *(per workspace)* | `MaxErrorGroups` | `1000` | `telemetry.maxErrorGroups` |
+| **`RingBuffer`** *(per item)* | `MaxAttributesPerItem` | `32` | Built-in default |
+| **`RingBuffer`** *(per value)* | `MaxAttributeValueLen` | `512` runes *(UTF-8-safe)* | Built-in default |
+| **`RingBuffer`** *(when `storeRawLogs: true`)* | `MaxLogBodyLen` / `MaxStacktraceLen` | `2048` runes each *(UTF-8-safe)* | Built-in default |
+| **OTLP Request Parser** | Max spans / logs per request | `5000` spans · `5000` logs | Built-in default |
+| **OTLP Request Parser** | Max resource / scope blocks per request | `512` resource · `1024` scope | Built-in default |
+| **OTLP Request Parser** | Max services per batch | `1000` | Built-in default |
+| **OTLP Request Parser** | Max attributes parsed per item (protobuf & JSON) | `64` | Built-in default |
+| **Topology Resources & Edges** | Max `ownerServices` per resource / operations per edge | `64` owners · `32` operations | Built-in default |
+| **HTTP / gRPC Framing** | Max compressed body / decompressed gzip | `10 MiB` / `32 MiB` | Built-in default |
+| **`BatchAggregator`** | `MaxWorkspaces` | `256` | Built-in default |
+| **`BatchAggregator`** | `FlushInterval` / `MaxPending` | `3s` / `500` batches | `otlp.flushInterval` / `otlp.maxPending` |
+| **`BatchAggregator`** | `FlushWorkers` | `1` (hard cap: `4`) | Built-in default |
+| **`BatchAggregator`** | `MaxBufferedEntities` *(per workspace)* | `10000` | Built-in default |
+
+---
+
+## 5. Privacy & Automatic PII Scrubbing
+
+Before normalized HTTP routes, Redis cache keys, RPC operation labels, trace spans, or log records enter memory or storage, `backend/internal/ingest/normalize.go` and `backend/internal/ingest/otlp_telemetry.go` run header dropping, URL/SQL sanitization, `ScrubPII`, and cardinality collapsing:
+
+### Always-Dropped Sensitive Attributes
+
+The following attributes are discarded unconditionally during OTLP span and log sanitization:
+- `http.request.header.authorization`
+- `http.request.header.cookie`
+- `http.response.header.set-cookie`
+- `url.query`
+
+Query strings (`?...`) are also stripped from `url.full` / `http.url` (`StripURLQuery`) and from HTTP routes before normalization, and SQL literals are masked via `SanitizeSQLStatement` (string literals become `'?'`, numeric comparisons become `?`, and numeric tokens inside `IN (...)` / `VALUES (...)` become `?`).
+
+### `ScrubPII` Redaction Matrix
+
+| Sensitive / High-Cardinality Pattern | Replaced With (`ScrubPII`) | Route Segment / Redis Label |
+| :--- | :--- | :--- |
+| PEM private key blocks (`-----BEGIN ... PRIVATE KEY-----`) | `<private_key>` | `:redacted` / `*` |
+| DSN credentials (`scheme://user:pass@host`) | `user:<redacted>@` | `:redacted` / `*` |
+| JSON Web Tokens (`eyJ...`) | `<jwt>` | `:redacted` / `*` |
+| `Bearer` / `Basic` Authorization headers | `Bearer <redacted>` / `Basic <redacted>` | `:redacted` / `*` |
+| API keys & tokens (`sk_live_`, `sk_test_`, `pk_live_`, `sk-proj-`, `sk-ant-`, `AIza...`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `glpat-`, `xox[baprs]-`, `xapp-`, `SG....`, `AKIA...`, `nat_...`) | `<redacted>` | `:redacted` / `*` |
+| Key-value secrets (`password`, `passwd`, `pwd`, `api_key`, `access_token`, `refresh_token`, `client_secret`, `secret`) | `<key>=<redacted>` | `:redacted` / `*` |
+| Email addresses (`alice@company.com`) | `<email>` | `:email` / `*` |
+| Payment card PANs (IIN prefix + Luhn validated, 13–19 digits) | `<pan>` | `:redacted` / `*` |
+| International `+` phones & non-`+` Russian mobile phones (`7`/`8` + `9XX...`) | `<phone>` | `:phone` / `*` |
+| Russian SNILS (`NNN-NNN-NNN NN`) | `<snils>` | `:redacted` / `*` |
+| Context-prefixed Russian INN (localized or `inn` label + 10/12 digits) | `<inn>` | `:redacted` / `*` |
+| IPv4 and validated IPv6 addresses (`netip.ParseAddr`) | `<ip>` | `:redacted` / `*` |
+| UUIDs, numeric path IDs, 16+ char hex hashes | *(path/key normalization)* | `:id` / `*` |
+
+> [!WARNING]
+> **Defense-in-Depth Disclaimer:** Regex-based scrubbing is **best-effort defense-in-depth, not a certified DLP engine**. If your workloads emit regulated data in free-form attributes or logs (for example, unprefixed national IDs, custom proprietary tokens, or sensitive names/addresses), apply upstream redaction and filtering in your **OpenTelemetry Collector** before forwarding telemetry to All In Eye.
+
+---
+
+## 6. Append-Only Audit Log
+
+State-changing and administrative actions are recorded in the `audit_events` table with `timestamp`, `workspaceId`, `actor`, `role`, `authMethod`, `action`, `target`, `status`, `requestId`, and `remoteIp`:
+
+- **14 Audited Action Categories:** `workspace.create`, `workspace.delete`, `topology.reset`, `token.create`, `token.revoke`, `draft.save`, `draft.delete`, `draft.status`, `draft.comment`, `draft.restore_version`, `draft.share`, `draft.revoke_share`, `flow.save`, `flow.delete`.
+- **Immutability Note:** `audit_events` is **append-only in application logic** (pruned only via configured `retention.auditTtl`), not hardware-backed WORM storage. For strict WORM immutability, apply database-level `REVOKE UPDATE, DELETE ON audit_events FROM <app_role>` or stream audit records to an external SIEM.
+- **Query Endpoint (`admin` role):**
+  ```bash
+  curl -sf "http://localhost:8080/api/audit?workspace=default&action=token.create&limit=200" \
+    -H "Authorization: Bearer $AINE_ADMIN_TOKEN"
+  ```
+
+---
+
+## 7. High Availability, Observability & Data Retention
+
+- **High-Throughput OTLP Ingestion:** Supports `OTLP/HTTP` (JSON, `application/x-protobuf`, `gzip`) on `:8080/v1/traces`, `OTLP/HTTP` JSON/gzip on `:8080/v1/logs` and `:8080/v1/metrics`, and `OTLP/gRPC` (h2c) on `:4317`, buffered through a bounded `BatchAggregator` (default `3s` flush interval, `1` worker up to `4` max, `10000` entities/workspace + guaranteed flush on `SIGTERM`/`SIGINT`).
+- **Multi-Replica PostgreSQL HA:** Run `replicas: 2+` with `PodDisruptionBudget` (`minAvailable: 1`). Pull scrapers and TTL retention jobs coordinate via PostgreSQL `pg_try_advisory_lock` so **only one leader replica** executes background tasks.
+- **Health Probes & Prometheus Metrics:**
+  - `GET /healthz` — Liveness probe.
+  - `GET /readyz` — Readiness probe verifying `db.Ping` and reporting `dbSchemaVersion`.
+  - `GET /metrics` — Prometheus exposition format (`atlas_uptime_seconds`, `atlas_http_requests_total`, `atlas_http_errors_total`, `atlas_rate_limited_total`, `atlas_otlp_batches_total`, `atlas_otlp_errors_total`, `atlas_audit_events_total`, `atlas_topology_services`, `atlas_topology_edges`). Protected by `viewer` role when `auth.enabled: true`, or served on a dedicated internal listener (`-metrics-addr` / `AINE_METRICS_ADDR` / `security.metricsAddr`).
+- **Structured Logs & Credential Redaction:** `log/slog` (`AINE_LOG_FORMAT=json`, `AINE_LOG_LEVEL=info|debug|warn|error`) correlates logs with `X-Request-ID` and automatically masks PostgreSQL DSN passwords (`postgres://***:***@host/db`) before logging.
+- **Automated TTL Retention:** Configure `retention:` (`nodeTtl`, `snapshotTtl`, `auditTtl`, `cleanupPeriod`) to purge stale entities automatically and enforce data minimization policies.
+
+---
+
+## 8. Production Hardening Checklist
+
+| Area | Threat / Risk | Recommended Action |
+| :--- | :--- | :--- |
+| **Authentication** | Open unauthenticated access in shared environments | Set `auth.enabled: true` in `aine.yaml` and configure Proxy SSO or HS256 JWT (`exp` required; set `jwtIssuer` and `jwtAudience`). |
+| **Proxy Spoofing** | Untrusted client forging `X-Auth-Role: admin` | Set `auth.trustedProxyCidrs` to your exact ingress/proxy CIDR range (server refuses to start without it when `trustedProxyHeaders: true`). |
+| **Metrics Exposure** | Operational counters exposed on public ingress | Use `security.metricsAddr` / `-metrics-addr` / `AINE_METRICS_ADDR` (e.g., `:9090`) behind a Kubernetes `NetworkPolicy`, or scrape with a `viewer` token. |
+| **Token Leakage** | Long-lived plaintext CI tokens committed to Git | Mint hashed DB tokens via `POST /api/tokens` with `ttlHours` and workspace scoping. |
+| **Raw Telemetry Exposure** | Sensitive strings inside free-form logs/stacktraces | Keep `telemetry.storeRawLogs: false` (default) and apply upstream OpenTelemetry Collector redaction for regulated fields. |
+| **Database Credentials** | Plaintext passwords in `aine.yaml` or container args | Use Kubernetes Secrets (`AINE_DB`) and `*_file` secret mounts (`jwtSecretFile`, `passwordFile`). |
+| **Clickjacking / CSRF** | Unauthorized iframe embedding or cross-origin calls | Keep `corsAllowedOrigins` and `embedAllowedOrigins` restricted to explicit internal hostnames. |
+| **Traffic Spikes / DoS** | OTLP flood or zip-bomb starving UI/API requests | Configure both `rateLimitRps` and `otlpRateLimitRps` (applies to HTTP `/v1/*` and gRPC `:4317`); built-in `10 MiB` body / `32 MiB` gzip limits protect memory. |
+| **Audit Immutability** | Privileged DB user altering `audit_events` | Apply `REVOKE UPDATE, DELETE` on `audit_events` for the app role or export audit records to an external SIEM. |
+| **Data Minimization** | Unbounded growth of stale nodes or audit rows | Configure `retention.nodeTtl` (e.g., `168h`), `snapshotTtl` (`720h`), and `auditTtl` (`2160h`). |
+| **Enterprise Compliance** | Need for native OIDC (`RS256`/`ES256`), SCIM 2.0, or PostgreSQL RLS | Available in the optional **Self-Hosted Enterprise** edition (offline Ed25519 license, zero phone-home). |
+
+---
+
+## Related Documentation
+
+- **[User & Deployment Guide](./USER_AND_DEPLOY_GUIDE.md)** — Helm installation, CLI flags, and troubleshooting.
+- **[InfoSec & Procurement Brief](./INFOSEC_BRIEF.md)** — 1-page executive summary for CISOs, security reviews, and procurement teams.
+- **[Licensing FAQ (AGPL v3.0)](./LICENSING_FAQ.md)** — Scenario matrix, AGPL §13 overview, OSS vs. Enterprise boundary, and dependency licenses.
+- **[Kubernetes & Grafana Beyla eBPF Guide](./KUBERNETES_BEYLA.md)** — Deploying Beyla and AINE securely on Kubernetes.
+- **[Architecture Overview](../ARCHITECTURE.md)** — Internal boundaries and OSS vs. Enterprise build-tag isolation.

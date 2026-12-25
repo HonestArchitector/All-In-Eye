@@ -1,0 +1,97 @@
+All In Eye (AINE)
+Copyright (c) 2026 All In Eye (AINE) Contributors (HonestArchitector)
+SPDX-License-Identifier: AGPL-3.0-only
+
+This product is licensed under the GNU Affero General Public License v3.0
+(AGPL-3.0-only). The full verbatim text of the license is provided in the
+LICENSE file in the root of this repository.
+
+An optional Commercial Self-Hosted Enterprise License is available separately
+from the copyright holder for organizations requiring non-copyleft terms or
+Enterprise features.
+
+===============================================================================
+Third-Party Open-Source Software Notices
+===============================================================================
+
+This product incorporates or relies on the third-party open-source software
+listed below. All rights remain with their respective copyright holders.
+Complete license texts for each dependency are distributed with the
+corresponding upstream package repositories and module caches.
+
+-------------------------------------------------------------------------------
+Backend — Direct Runtime Dependencies (backend/go.mod)
+-------------------------------------------------------------------------------
+
+- gopkg.in/yaml.v3 (v3.0.1)
+  License: MIT / Apache-2.0
+
+- modernc.org/sqlite (v1.34.5)
+  License: BSD-3-Clause
+  Note: Embedded SQLite C core sources are dedicated to the Public Domain.
+
+-------------------------------------------------------------------------------
+Backend — Indirect Runtime Dependencies (backend/go.mod)
+-------------------------------------------------------------------------------
+
+- github.com/lib/pq (v1.10.9)
+  License: MIT
+
+- github.com/google/uuid (v1.6.0)
+  License: BSD-3-Clause
+
+- golang.org/x/sys (v0.22.0)
+  License: BSD-3-Clause
+
+- github.com/dustin/go-humanize (v1.0.1)
+  License: MIT
+
+- github.com/mattn/go-isatty (v0.0.20)
+  License: MIT
+
+- github.com/ncruces/go-strftime (v0.1.9)
+  License: MIT
+
+- github.com/remyoudompheng/bigfft (v0.0.0-20230129092748-24d4a6f8daec)
+  License: BSD-3-Clause
+
+- modernc.org/libc (v1.55.3)
+  License: BSD-3-Clause
+
+- modernc.org/mathutil (v1.6.0)
+  License: BSD-3-Clause
+
+- modernc.org/memory (v1.8.0)
+  License: BSD-3-Clause
+
+-------------------------------------------------------------------------------
+Frontend — Direct Runtime Dependencies (web/package.json)
+-------------------------------------------------------------------------------
+
+- react, react-dom
+  Copyright (c) Meta Platforms, Inc. and affiliates.
+  License: MIT
+
+- @fontsource/inter
+  Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+  License: SIL Open Font License 1.1 (OFL-1.1)
+  Note: Self-hosted font files are bundled with the web UI. Preserve this
+  notice when redistributing; do not sell the font files by themselves.
+
+- @fontsource/jetbrains-mono
+  Copyright 2020 The JetBrains Mono Project Authors (JetBrains s.r.o.,
+  https://github.com/JetBrains/JetBrainsMono)
+  License: SIL Open Font License 1.1 (OFL-1.1)
+  Note: Self-hosted font files are bundled with the web UI. Preserve this
+  notice when redistributing; do not sell the font files by themselves.
+
+-------------------------------------------------------------------------------
+Frontend — Build & Development Dependencies (web/package.json)
+-------------------------------------------------------------------------------
+
+Build-time and development tooling (including typescript, vite,
+@vitejs/plugin-react, @types/react, @types/react-dom, and their transitive
+dependencies) are licensed under MIT, Apache-2.0, BSD-3-Clause, and ISC.
+The build-time browser compatibility database caniuse-lite is licensed under
+CC-BY-4.0 and is used only during the build process (not bundled into the
+production runtime).

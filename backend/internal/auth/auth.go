@@ -98,6 +98,8 @@ type TokenEntry struct {
 type Config struct {
 	Enabled             bool         `yaml:"enabled"`
 	JWTSecret           string       `yaml:"jwtSecret"`
+	JWTIssuer           string       `yaml:"jwtIssuer"`
+	JWTAudience         string       `yaml:"jwtAudience"`
 	OIDC                OIDCConfig   `yaml:"oidc"`
 	TrustedProxyHeaders bool         `yaml:"trustedProxyHeaders"`
 	TrustedProxyCIDRs   []string     `yaml:"trustedProxyCidrs"`
@@ -159,10 +161,10 @@ func (a *Authenticator) SetTokenVerifier(fn TokenVerifier) {
 }
 
 // IsTrustedProxy reports whether remoteAddr belongs to one of the configured TrustedProxyCIDRs.
-// If TrustedProxyCIDRs is empty, returns true for backwards-compatible explicit TrustedProxyHeaders configs.
+// Fails closed: returns false unless TrustedProxyCIDRs is explicitly configured.
 func (a *Authenticator) IsTrustedProxy(remoteAddr string) bool {
 	if a == nil || len(a.trustedCIDRs) == 0 {
-		return true
+		return false
 	}
 	host := strings.TrimSpace(remoteAddr)
 	if h, _, err := net.SplitHostPort(host); err == nil {
@@ -327,6 +329,9 @@ type jwtClaims struct {
 	Role       string   `json:"role"`
 	Workspaces []string `json:"workspaces"`
 	Exp        int64    `json:"exp"`
+	Nbf        int64    `json:"nbf,omitempty"`
+	Iss        string   `json:"iss,omitempty"`
+	Aud        any      `json:"aud,omitempty"`
 }
 
 func (a *Authenticator) verifyHS256JWT(token string) (Principal, error) {
@@ -363,7 +368,17 @@ func (a *Authenticator) verifyHS256JWT(token string) (Principal, error) {
 	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
 		return Principal{}, ErrUnauthorized
 	}
-	if claims.Exp > 0 && time.Now().Unix() > claims.Exp {
+	now := time.Now().Unix()
+	if claims.Exp <= 0 || now >= claims.Exp {
+		return Principal{}, ErrUnauthorized
+	}
+	if claims.Nbf > 0 && now < claims.Nbf {
+		return Principal{}, ErrUnauthorized
+	}
+	if a.cfg.JWTIssuer != "" && claims.Iss != a.cfg.JWTIssuer {
+		return Principal{}, ErrUnauthorized
+	}
+	if a.cfg.JWTAudience != "" && !jwtAudienceContains(claims.Aud, a.cfg.JWTAudience) {
 		return Principal{}, ErrUnauthorized
 	}
 	sub := claims.Sub
@@ -405,6 +420,22 @@ func SignHS256JWT(secret string, subject, email string, role Role, workspaces []
 	_, _ = mac.Write([]byte(signingInput))
 	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	return signingInput + "." + sig
+}
+
+func jwtAudienceContains(aud any, want string) bool {
+	switch v := aud.(type) {
+	case string:
+		return v == want
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok && s == want {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 func firstHeader(r *http.Request, names ...string) string {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/ingest"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/notify"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/store"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/telemetry"
 )
 
 const leaderLockKey int64 = 7861746173 // "natas" deterministic advisory lock key for HA scrapers/retention
@@ -26,6 +28,7 @@ const leaderLockKey int64 = 7861746173 // "natas" deterministic advisory lock ke
 func main() {
 	addr := flag.String("addr", firstEnv(":8080", "AINE_ADDR", "ATLAS_ADDR"), "HTTP listen address")
 	grpcAddr := flag.String("grpc-addr", firstEnv("", "AINE_GRPC_ADDR", "ATLAS_GRPC_ADDR"), "Optional OTLP/gRPC (h2c) listen address, e.g. :4317")
+	metricsAddr := flag.String("metrics-addr", firstEnv("", "AINE_METRICS_ADDR", "ATLAS_METRICS_ADDR"), "Optional internal Prometheus /metrics listen address, e.g. :9090")
 	dbPath := flag.String("db", firstEnv("./data/aine.db", "AINE_DB", "ATLAS_DB"), "Database path (SQLite) or PostgreSQL DSN (postgres://...)")
 	composePath := flag.String("compose", firstEnv("", "AINE_COMPOSE", "ATLAS_COMPOSE"), "Optional docker-compose.yml to ingest on startup")
 	configPath := flag.String("config", firstEnv("", "AINE_CONFIG", "ATLAS_CONFIG"), "Optional aine.yaml config file for infrastructure pull scrapers & security")
@@ -68,28 +71,46 @@ func main() {
 		}
 		logger.Info("ingested docker-compose", "path", *composePath)
 	} else if *seedDemo {
-		topo, err := repo.GetTopology(ctx)
+		demoWS := domain.Workspace{
+			ID:          "demo",
+			Name:        "Interactive Demo",
+			Description: "Isolated sample architecture and live telemetry workspace",
+		}
+		if err := repo.CreateWorkspace(ctx, demoWS); err != nil && !errors.Is(err, store.ErrConflict) {
+			logger.Error("failed to create demo workspace", "error", err)
+			os.Exit(1)
+		}
+		demoCtx := store.WithWorkspace(ctx, demoWS.ID)
+		topo, err := repo.GetTopology(demoCtx)
 		if err == nil && len(topo.Services) == 0 && len(topo.Containers) == 0 {
 			batch, snapshots := ingest.DemoSeed()
-			if err := repo.ApplyBatch(ctx, batch); err != nil {
+			if err := repo.ApplyBatch(demoCtx, batch); err != nil {
 				logger.Error("failed to seed demo topology", "error", err)
 				os.Exit(1)
 			}
 			for _, snap := range snapshots {
-				if err := repo.SaveSnapshot(ctx, snap); err != nil {
+				if err := repo.SaveSnapshot(demoCtx, snap); err != nil {
 					logger.Error("failed to seed demo snapshot", "error", err)
 					os.Exit(1)
 				}
 			}
-			logger.Info("seeded demo topology", "services", len(batch.Services))
+			_ = repo.SaveUserFlow(demoCtx, domain.UserFlow{
+				ID:          "flow-order-checkout",
+				Name:        "Order Checkout Flow",
+				Description: "End-to-end Transactional Outbox -> Kafka -> Inbox fulfillment path.",
+				Steps: []domain.UserFlowStep{
+					{Order: 1, NodeID: "svc:service-a", EdgeID: "edge:svc:service-a:res:container:postgres:transaction-outbox", Title: "Create Order & Write Outbox", Note: "Service A persists order + outbox event in PostgreSQL."},
+					{Order: 2, NodeID: "res:container:postgres:transaction-outbox", EdgeID: "edge:svc:service-a:res:container:kafka:order-1", Title: "Relay Outbox to Kafka", Note: "OutboxRelay publishes event to Order 1 topic."},
+					{Order: 3, NodeID: "res:container:kafka:order-1", EdgeID: "edge:res:container:kafka:order-1:svc:service-b", Title: "Consume in Fulfillment", Note: "Service B consumes Order 1 from Kafka."},
+					{Order: 4, NodeID: "svc:service-b", EdgeID: "edge:svc:service-b:res:container:postgres:transaction-inbox", Title: "Idempotent Inbox Write", Note: "Service B records message in Transaction Inbox."},
+				},
+				UpdatedAt: time.Now().UTC(),
+			})
+			logger.Info("seeded demo topology", "workspace", demoWS.ID, "services", len(batch.Services))
 		}
 	}
 
 	apiSrv := api.NewServer(repo)
-
-	if *seedDemo {
-		apiSrv.SeedDemoTelemetry(domain.DefaultWorkspaceID)
-	}
 
 	var cfg config.AtlasConfig
 	if *configPath != "" {
@@ -100,6 +121,10 @@ func main() {
 		}
 		cfg = loaded
 		if cfg.Auth.Enabled {
+			if cfg.Auth.TrustedProxyHeaders && len(cfg.Auth.TrustedProxyCIDRs) == 0 {
+				logger.Error("auth.trustedProxyHeaders requires non-empty auth.trustedProxyCidrs; refusing to start")
+				os.Exit(1)
+			}
 			apiSrv.SetAuthenticator(auth.NewAuthenticator(cfg.Auth))
 			logger.Info("RBAC/SSO authentication enabled",
 				"tokens", len(cfg.Auth.Tokens),
@@ -108,6 +133,22 @@ func main() {
 				"trusted_proxy_cidrs", len(cfg.Auth.TrustedProxyCIDRs),
 			)
 		}
+	}
+
+	storeRawLogs := cfg.Telemetry.StoreRawLogs
+	if rawEnv := strings.TrimSpace(firstEnv("", "AINE_STORE_RAW_LOGS")); rawEnv != "" {
+		storeRawLogs = rawEnv == "true" || rawEnv == "1"
+	}
+	apiSrv.SetTelemetryOptions(telemetry.Options{
+		MaxTraces:        cfg.Telemetry.MaxTraces,
+		MaxSpansPerTrace: cfg.Telemetry.MaxSpansPerTrace,
+		MaxLogs:          cfg.Telemetry.MaxLogs,
+		MaxErrorGroups:   cfg.Telemetry.MaxErrorGroups,
+		StoreRawLogs:     storeRawLogs,
+	})
+
+	if *seedDemo && *composePath == "" {
+		apiSrv.SeedDemoTelemetry("demo")
 	}
 
 	apiSrv.SetSecurityOptions(api.SecurityOptions{
@@ -168,11 +209,37 @@ func main() {
 				return nil
 			},
 		)
+		grpcHandler.SetRateLimiter(apiSrv.AllowOTLPRequest)
+		grpcHandler.SetSpansHandler(func(_ context.Context, wsID string, spans []domain.TraceSpan) {
+			apiSrv.RecordTelemetrySpans(wsID, spans)
+		})
 		grpcSrv = ingest.NewOTLPGRPCServer(effectiveGRPCAddr, grpcHandler)
 		go func() {
 			logger.Info("OTLP/gRPC (h2c) listener started", "addr", effectiveGRPCAddr)
 			if err := grpcSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				logger.Error("OTLP/gRPC server error", "error", err)
+			}
+		}()
+	}
+
+	// Optional dedicated internal Prometheus /metrics server
+	effectiveMetricsAddr := strings.TrimSpace(*metricsAddr)
+	if effectiveMetricsAddr == "" {
+		effectiveMetricsAddr = strings.TrimSpace(cfg.Security.MetricsAddr)
+	}
+	var metricsSrv *http.Server
+	if effectiveMetricsAddr != "" {
+		metricsMux := http.NewServeMux()
+		metricsMux.Handle("/metrics", apiSrv.MetricsHandler())
+		metricsSrv = &http.Server{
+			Addr:              effectiveMetricsAddr,
+			Handler:           metricsMux,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		go func() {
+			logger.Info("Prometheus /metrics listener started", "addr", effectiveMetricsAddr)
+			if err := metricsSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				logger.Error("metrics server error", "error", err)
 			}
 		}()
 	}
@@ -200,6 +267,9 @@ func main() {
 	defer cancel()
 	cancelBg()
 	_ = srv.Shutdown(shutdownCtx)
+	if metricsSrv != nil {
+		_ = metricsSrv.Shutdown(shutdownCtx)
+	}
 	if grpcSrv != nil {
 		_ = grpcSrv.Shutdown(shutdownCtx)
 	}

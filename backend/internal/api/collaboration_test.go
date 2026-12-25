@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/auth"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/store"
 )
@@ -119,5 +120,59 @@ func TestCollaborationFlowsVersionsCommentsAndEmbed(t *testing.T) {
 	}
 	if !strings.Contains(recSVG.Body.String(), "<svg") || !strings.Contains(recSVG.Body.String(), "Service A") {
 		t.Fatalf("expected valid SVG with Service A, got: %s", recSVG.Body.String())
+	}
+}
+
+func TestAddDraftCommentBindsAuthorWhenAuthEnabled(t *testing.T) {
+	repo, err := store.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	srv := NewServer(repo)
+	srv.SetAuthenticator(auth.NewAuthenticator(auth.Config{
+		Enabled: true,
+		Tokens: []auth.TokenEntry{
+			{Name: "alice-real", Token: "tok-alice", Role: "viewer"},
+			{Name: "editor", Token: "tok-editor", Role: "editor"},
+		},
+	}))
+
+	// Create draft as editor
+	reqSave := httptest.NewRequest(http.MethodPut, "/api/drafts/b-auth", strings.NewReader(`{"name":"Auth Plan"}`))
+	reqSave.Header.Set("Authorization", "Bearer tok-editor")
+	recSave := httptest.NewRecorder()
+	srv.ServeHTTP(recSave, reqSave)
+	if recSave.Code != http.StatusOK {
+		t.Fatalf("save draft status = %d", recSave.Code)
+	}
+
+	// Viewer attempts to spoof req.Author = "ceo-admin"
+	reqCmt := httptest.NewRequest(http.MethodPost, "/api/drafts/b-auth/comments", strings.NewReader(`{"targetId":"board","author":"ceo-admin","text":"LGTM"}`))
+	reqCmt.Header.Set("Authorization", "Bearer tok-alice")
+	recCmt := httptest.NewRecorder()
+	srv.ServeHTTP(recCmt, reqCmt)
+	if recCmt.Code != http.StatusCreated {
+		t.Fatalf("add comment status = %d: %s", recCmt.Code, recCmt.Body.String())
+	}
+	var cmtResp struct {
+		Comment domain.BoardComment `json:"comment"`
+	}
+	if err := json.Unmarshal(recCmt.Body.Bytes(), &cmtResp); err != nil {
+		t.Fatalf("decode comment response: %v", err)
+	}
+	if cmtResp.Comment.Author != "alice-real" {
+		t.Fatalf("expected author bound to authenticated subject 'alice-real', got %q", cmtResp.Comment.Author)
+	}
+
+	// Oversized comment text (>4096 chars) returns 400 Bad Request
+	tooLong := strings.Repeat("a", 4097)
+	reqLong := httptest.NewRequest(http.MethodPost, "/api/drafts/b-auth/comments", strings.NewReader(`{"targetId":"board","text":"`+tooLong+`"}`))
+	reqLong.Header.Set("Authorization", "Bearer tok-alice")
+	recLong := httptest.NewRecorder()
+	srv.ServeHTTP(recLong, reqLong)
+	if recLong.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for oversized comment text, got %d", recLong.Code)
 	}
 }

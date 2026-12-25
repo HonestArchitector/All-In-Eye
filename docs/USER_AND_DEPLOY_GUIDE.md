@@ -1,142 +1,270 @@
-# All In Eye — Руководство пользователя и план развертывания
+# All In Eye — User & Deployment Guide
 
-Этот документ состоит из двух частей:
-1. **Руководство пользователя** — как пользоваться всеми возможностями All In Eye в ежедневной работе команды.
-2. **План развертывания** — пошаговый переход от запуска на ноутбуке за 3 минуты до Production Kubernetes и Air-Gapped Enterprise.
+This guide takes you from your first live architecture map in **3 minutes** all the way to a **High-Availability Kubernetes** deployment.
 
----
-
-# Часть 1. Руководство пользователя
-
-## 1. Быстрый старт (за 3 минуты)
-
-Есть три способа получить первую карту системы — без ручного рисования:
-
-1. **Интерактивное демо (посмотреть интерфейс прямо сейчас):**
-   ```bash
-   docker compose -f docker-compose.demo.yml up --build
-   ```
-   Откройте `http://localhost:8080`. Вы увидите пример микросервисной архитектуры (Transactional Outbox / Inbox: `Service A`, `Service B`, `Redis`, `Kafka`, `PostgreSQL`) и живой генератор OTLP-трассировок.
-2. **Из существующего `docker-compose.yml`:**
-   - В верхнем меню нажмите **Sources ▾ → Import docker-compose.yml**, либо запустите бинарник с флагом `-compose ./docker-compose.yml`.
-3. **Из живого трафика OpenTelemetry / Grafana Beyla:**
-   - Укажите в сервисах или OTel Collector:
-     - OTLP/HTTP (JSON или Protobuf + gzip): `http://<aine-host>:8080/v1/traces`
-     - OTLP/gRPC (h2c): `<aine-host>:4317`
-   - Карта сама соберёт сервисы, HTTP/gRPC-вызовы, таблицы PostgreSQL/MySQL/MongoDB, топики Kafka, очереди RabbitMQ и нормализованные префиксы ключей Redis.
+- **Part 1: User Guide** — Navigating the live map, inspecting RED metrics & blast radius, planning architecture changes on Boards, exploring traces/logs, and integrating with AI assistants and CI/CD.
+- **Part 2: Deployment Guide** — Progressive rollout from local Docker + SQLite to a team server with PostgreSQL + SSO and multi-replica Kubernetes with Helm.
 
 ---
 
-## 2. Навигация и чтение карты
+# Part 1. User Guide
 
-- **Контейнеры инфраструктуры:** `PostgreSQL`, `MySQL`, `MongoDB`, `Redis`, `Kafka`, `RabbitMQ` отображаются как цветные зоны с логическими ресурсами (таблицами, топиками, очередями, кешами) внутри. Если в контейнере > 12 ресурсов, приватные ресурсы одного сервиса автоматически сворачиваются (anti-spaghetti folding), а общие (shared) всегда остаются на виду.
-- **Зум и панорамирование:** колёсико мыши приближает/отдаляет от точки курсора; перетаскивание фона двигает карту; кнопка Fit-to-Screen возвращает всё в центр.
-- **Инспектор (клик по любому узлу или стрелке):**
-  - Для **сервиса**: статус (`Active / Idle / Stale`), `Domain / Namespace`, `Owner`, `Health`, `Latency`, `Throughput`, **Blast Radius** (какие соседние сервисы затронет изменение), **Connected Resources** и **Service Catalog** (`Tier`, `On-Call`, описание, ссылки на `Repository`, `Runbook`, `Dashboard`).
-  - Для **связи (ребра)**: протокол, направление, список операций (SQL/HTTP/gRPC/Kafka), а также **RED-метрики** (`Avg / P95 Latency`, `RPS`, `Error Rate %`, `errorCount`).
-- **Focus Mode:** нажмите **Focus** в Инспекторе (или `Esc` для выхода), чтобы изолировать подсистему вокруг одного сервиса или ресурса.
-- **Домены и Временные окна (`View ▾`):**
-  - **Activity Window (`15m / 24h / 7d / All`):** сервисы без трафика в выбранном окне подсвечиваются полупрозрачным пунктиром («призраки»), помогая находить заброшенные ворклоады.
-  - **Domains / Namespaces:** можно свернуть целый домен в один блок (`Fold`) или провалиться внутрь домена (двойной клик по свёрнутому блоку или выбор в `View ▾`). При отдалении (`zoom < 0.45`) автоматически включается облегчённый режим **LOD**.
-- **Findings (кнопка в верхней панели):** включает слой объективных архитектурных фактов (без субъективных оценок «хорошо/плохо»): общие таблицы БД (`shared_db_table`), осиротевшие топики (`orphan_resource`), распределённые циклы (`distributed_cycle`), узлы с высоким blast radius — с указанием `confidence %` и доказательств.
+## 1. Quick Start (First Map in 3 Minutes)
 
----
+You never have to draw boxes and arrows by hand. Pick the fastest entry point for your situation:
 
-## 3. Планирование изменений (`Live` vs `Editable Boards`)
+### Option A: Interactive Demo (Explore the UI Immediately)
 
-В All In Eye живая карта (`Live Architecture`) всегда защищена от случайных правок (**Read-only**).
+Launch All In Eye with a pre-seeded Transactional Outbox / Inbox microservice architecture (`Service A`, `Service B`, `Redis`, `Kafka`, `PostgreSQL`) and a live OTLP trace generator:
 
-1. Нажмите **Fork to Board** (или выберите создание доски в списке пространств слева сверху) — создастся изолированный дубликат текущей карты.
-2. На редактируемой доске вы можете:
-   - пометить существующую связь на удаление (выберите связь → `Mark for Removal` или клавиша `Del` — станет красной пунктирной);
-   - добавить планируемые сервисы/топики/таблицы/кеши и новые связи (зелёный пунктир);
-   - расставить текстовые заметки и передвинуть карточки.
-3. **Совместная работа (Collaboration):**
-   - В Инспекторе редактируемой доски переключайте статус согласования: **`draft → in_review → approved → archived`**.
-   - Оставляйте комментарии на конкретных сервисах, рёбрах или всей доске и отмечайте их как `Resolve`.
-   - При каждом сохранении и смене статуса автоматически сохраняется снимок в **Version History** — можно в любой момент нажать `Restore` и откатить доску.
-4. **Шаринг и Экспорт:**
-   - **Share Link:** создаёт публичную read-only ссылку `/?share=<token>` (через API поддерживается TTL `ttlHours` / `expiresAt` и мгновенный отзыв).
-   - **Export ▾:** `PNG (2x)`, векторный `SVG` или `Mermaid` (с учётом всех правок на доске) для RFC, PR и Confluence.
+```bash
+docker compose -f docker-compose.demo.yml up --build
+```
 
----
+Open `http://localhost:8080` in your browser. Within seconds, live OTLP spans begin updating latencies, throughput, and the Observability Hub.
 
-## 4. User Flows, Embed, Code Drill-Down, MCP и PR Bot
+### Option B: Import an Existing `docker-compose.yml`
 
-- **User Flows (`View ▾ → User Flows`):** запускает пошаговый плеер бизнес-сценария (`1 → 2 → 3 → 4`) поверх карты с подсветкой маршрута и кнопкой **Export MD** (Markdown + Mermaid flowchart).
-- **Embed для Confluence / Notion / Backstage:**
-  - Интерактивный `iframe`: `https://<aine>/?embed=1` (или с `&share=<token>`). Для защиты настройте `security.embedAllowedOrigins` в `aine.yaml`.
-  - Живой серверный SVG (вставляется как обычная картинка): `https://<aine>/api/embed/svg?theme=light&domain=orders`.
-- **Сквозной Code Drill-Down (Zero-SDK через Iris CLI или опциональный Iris SDK):**
-  - **Без добавления зависимостей в код:** запустите автономный сканер `iris-cli scan ./src --out facts.json` в CI (или локально) и загрузите результат через `POST /api/services/{id}/snapshot`.
-  - **Опционально через Iris SDK:** для команд, которым нужны архитектурные тесты и бизнес-аннотации прямо внутри проекта.
-  - Двойной клик по сервису открывает его внутренние слои, модули, типы и привязку ресурсов к конкретным файлам кода; если `facts.json` не загружен, All In Eye остаётся полностью функциональным и показывает ссылки из Service Catalog (репозиторий, runbook, dashboard).
-- **ИИ-ассистенты (MCP):**
-  - Локальный stdio-сервер: `aine-mcp -url http://localhost:8080` (или напрямую к БД `-db ./data/aine.db`). Инструменты: `get_topology_summary`, `get_blast_radius`, `get_findings`, `get_service_architecture`, `compare_releases`.
-  - Удалённый Enterprise MCP (`POST /api/mcp` и `GET /api/mcp/sse` с RBAC и `X-Atlas-Workspace`) доступен в Self-Hosted Enterprise.
-- **PR Architecture Bot (`aine-pr`):**
-  - Готовые шаблоны: [`.github/workflows/aine-pr-bot.yml`](../.github/workflows/aine-pr-bot.yml) и [`deploy/ci/gitlab-aine-pr.yml`](../deploy/ci/gitlab-aine-pr.yml).
-  - Работает автономно на `docker-compose.yml` / K8s YAML против живого All In Eye (или baseline-файла) и при наличии `facts.json` углубляет комментарий в PR до конкретных модулей и файлов.
+- **Via Web UI:** Click **Sources ▾ → Import docker-compose.yml** in the top bar.
+- **Via CLI on startup:** Pass `-compose ./docker-compose.yml` (or `AINE_COMPOSE=./docker-compose.yml`).
+- **Via API:** `curl -X POST http://localhost:8080/api/ingest/compose --data-binary @docker-compose.yml`
+
+### Option C: Stream Live OpenTelemetry or Grafana Beyla Traffic
+
+Point your instrumented services, OpenTelemetry Collector, or Grafana Beyla DaemonSet directly at All In Eye:
+
+| Protocol | Endpoint | Content Types / Notes |
+| :--- | :--- | :--- |
+| **OTLP/HTTP** | `http://<aine-host>:8080/v1/traces` | `application/json` or `application/x-protobuf` (optional `gzip`) |
+| **OTLP/gRPC (h2c)** | `<aine-host>:4317` | Enabled via `-grpc-addr :4317`, `AINE_GRPC_ADDR=:4317`, or `otlp.grpcAddr` |
+| **OTLP Logs & Metrics** | `http://<aine-host>:8080/v1/logs` & `/v1/metrics` | Populates the built-in Observability Hub |
+
+> [!TIP]
+> Need step-by-step snippets for Go, Node.js, Python, Java, .NET, OTel Collector, or pull scrapers? See the dedicated **[Connecting Services Guide](./CONNECTING_SERVICES.md)**.
 
 ---
 
-# Часть 2. Поэтапный план развертывания
+## 2. Navigating the Live Architecture Map
 
-Переходите на следующий уровень только тогда, когда в этом появилась реальная потребность.
+![All In Eye Live Architecture Map](./assets/live-dark.png)
+*Live Architecture view showing services, infrastructure container zones (PostgreSQL, Kafka, Redis), orthogonal connectors, and the right-hand Inspector.*
+
+- **Infrastructure Containers & Anti-Spaghetti Folding:** `PostgreSQL`, `MySQL`, `MongoDB`, `Redis`, `Kafka`, and `RabbitMQ` render as grouped color-coded zones containing concrete tables, topics, queues, and normalized cache key prefixes. When a container holds more than 12 resources, private single-service resources fold automatically while **shared resources** stay visible.
+- **Pan, Zoom & Level-of-Detail (LOD):** Scroll to zoom around the cursor, drag the background to pan, and use **Fit-to-Screen** to recenter. Below `0.45` zoom, the canvas automatically switches to a lightweight LOD view so large topologies remain responsive.
+- **Inspector Panel (click any node or edge):**
+  - **Service Node:** Activity status (`Active` / `Idle` / `Stale`), `Domain / Namespace`, `Owner`, `Health`, `Latency`, `Throughput`, **Blast Radius** (upstream & downstream services affected by a change), **Connected Resources**, and **Service Catalog** (`Tier`, `On-Call`, description, plus links to `Repository`, `Runbook`, and `Dashboard`).
+  - **Edge (Connection):** Protocol (`HTTP/REST`, `gRPC`, `PostgreSQL`, `Kafka`, `RESP / Redis`, etc.), direction, observed operations (normalized routes, SQL verbs, RPC methods), and **RED metrics** (`Avg / P95 Latency`, `RPS`, `Error Rate %`, `errorCount`).
+- **Focus Mode:** Click **Focus** in the Inspector (or press `Esc` to exit) to isolate the immediate neighborhood around a single service or shared resource.
+- **Domains & Activity Windows (`View ▾`):**
+  - **Activity Window (`15m / 24h / 7d / All`):** Services with no traffic during the selected window fade into dashed "ghost" cards, making it easy to spot abandoned workloads.
+  - **Domains / Namespaces:** Collapse an entire domain into a single summary block (`Fold`) or double-click it to drill inside.
+- **Findings:** Toggle **Findings** in the top bar to overlay objective, evidence-backed architectural facts (never subjective scores): `shared_db_table`, `orphan_resource`, `distributed_cycle`, and `high_blast_radius`, each with a `confidence %` and concrete evidence.
+
+![All In Eye Architectural Findings Overlay](./assets/findings-overlay.png)
+*Findings & Overview drawer highlighting a Cross-Service Blast Radius finding across `Service A`, Kafka topic `Order 1`, and `Service B`.*
+
+---
+
+## 3. Built-In Observability Hub
+
+Click the **Observability** drawer at the bottom of the screen to correlate topology edges with live runtime telemetry — without leaving the architecture map.
+
+![All In Eye Observability Hub](./assets/observability-hub.png)
+*Live Observability Hub correlating distributed traces, structured logs, and grouped errors with services on the map.*
+
+- **Traces (`/api/telemetry/traces`):** Filter recent traces by service, status, or search query, and inspect span waterfalls (`/api/telemetry/traces/{traceId}`).
+- **Logs (`/api/telemetry/logs`):** Stream OTLP logs filtered by `service`, `traceId`, `severity`, or text query.
+- **Errors (`/api/telemetry/errors`):** Review grouped error signatures linked directly back to the affected service.
+
+---
+
+## 4. Planning Changes Safely (`Live` vs. `Editable Boards`)
+
+In All In Eye, the **Live Architecture** map is always **read-only** so observed production reality can never be accidentally overwritten by a design sketch.
+
+![All In Eye Editable Board](./assets/board-editor.png)
+*Editable Board forked from Live Architecture with proposed nodes, planned edge removals, notes, and review workflow.*
+
+1. **Fork to Board:** Click **Fork to Board** (or create a board from the workspace switcher in the top-left) to snapshot the current topology into an isolated planning canvas.
+2. **Design Your Change:**
+   - **Mark for Removal:** Select any existing edge and click `Mark for Removal` (or press `Del`) to render it as a red dashed line.
+   - **Propose New Components:** Add planned services, tables, topics, queues, or caches along with green dashed proposed edges.
+   - **Annotate:** Drop sticky notes and rearrange cards to communicate trade-offs clearly.
+3. **Team Review & Version History:**
+   - Move boards through an explicit approval lifecycle: **`draft → in_review → approved → archived`**.
+   - Leave threaded comments anchored to specific services, edges, or the entire board and mark them **Resolved** as feedback is addressed.
+   - Every save and status transition automatically records a snapshot in **Version History** so you can **Restore** any previous revision in one click.
+4. **Share & Export for RFCs / ADRs:**
+   - **Share Link:** Generate a read-only public link (`/?share=<token>`) with optional TTL (`ttlHours` or `expiresAt`) and instant revocation via `DELETE /api/drafts/{id}/share`.
+   - **Export ▾:** Export crisp **PNG (2x)**, vector **SVG**, or **Mermaid** diagrams reflecting all board edits.
+
+---
+
+## 5. User Flows, Embeds, Code Drill-Down, MCP & PR Bot
+
+- **User Flows (`View ▾ → User Flows`):** Step through end-to-end business scenarios (`1 → 2 → 3 → 4`) animated directly across the topology, and click **Export MD** to generate Markdown + Mermaid documentation.
+
+![All In Eye User Flow Player](./assets/user-flow-player.png)
+*Interactive User Flow Player stepping through `Order Checkout & Fulfillment` (Step 2/4) with live path highlighting and one-click Markdown export.*
+- **Confluence / Notion / Backstage Embeds:**
+  - **Interactive `iframe`:** Embed `https://<aine-host>/?embed=1` (optionally with `&share=<token>`). Add your wiki origin to `security.embedAllowedOrigins` in `aine.yaml` so the CSP `frame-ancestors` header permits framing.
+  - **Live Server-Rendered SVG:** Embed `https://<aine-host>/api/embed/svg?theme=light&domain=orders` as a standard image tag (`<img>` or Markdown image) that stays up to date automatically.
+- **Code-Level Service Drill-Down (`facts.json`):** Upload static architecture snapshots via `POST /api/services/{id}/snapshot` to unlock double-click inspection of internal layers, modules, types, and resource-to-file bindings. See **[Iris SDK & Code Drill-Down Contract](./IRIS_SDK_CONTRACT.md)**.
+- **AI Coding Assistants (Local Stdio MCP):** Connect Cursor, Claude Desktop, or Windsurf using the `aine-mcp` binary (`aine-mcp -url http://localhost:8080` or `-db ./data/aine.db`) so AI agents can query `get_topology_summary`, `get_blast_radius`, `get_findings`, `get_service_architecture`, and `compare_releases`. *(Note: Remote HTTP/SSE MCP endpoints `/api/mcp` and `/api/mcp/sse` are available in Self-Hosted Enterprise.)*
+- **PR Architecture Bot (`aine-pr`):** Automatically comment on Pull Requests / Merge Requests with architectural diffs and blast radius using the ready-to-use workflows in [`.github/workflows/aine-pr-bot.yml`](../.github/workflows/aine-pr-bot.yml) and [`deploy/ci/gitlab-aine-pr.yml`](../deploy/ci/gitlab-aine-pr.yml).
+
+---
+
+# Part 2. Progressive Deployment Guide
+
+Start simple and move to the next tier only when your team size, traffic volume, or HA requirements call for it.
 
 ```mermaid
 flowchart LR
-    L1["Уровень 1<br/>Ноутбук (Docker + SQLite)<br/>3 минуты"] --> L2["Уровень 2<br/>Командный сервер<br/>(Docker + Postgres + SSO)"]
-    L2 --> L3["Уровень 3<br/>Production Kubernetes<br/>(Helm + HA + Beyla)"]
-    L3 --> L4["Уровень 4<br/>Air-Gapped Enterprise<br/>(Offline Bundle + RLS + License)"]
+    L1["Tier 1: Local Laptop<br/>Docker + Embedded SQLite<br/>(3-Minute Setup)"] --> L2["Tier 2: Team Server<br/>Docker + PostgreSQL<br/>+ Proxy SSO & Scrapers"]
+    L2 --> L3["Tier 3: Production K8s<br/>Helm Chart + 2+ Replicas<br/>+ Postgres HA + Beyla eBPF"]
+    L3 -.->|"Optional Enterprise"| L4["Tier 4: Air-Gapped Enterprise<br/>Native OIDC · SCIM 2.0<br/>RLS · Offline Ed25519 License"]
 ```
 
-## Уровень 1. Локально на ноутбуке (для себя и демо команде)
-- **Хранилище:** встроенный SQLite (`/data/aine.db`), ноль внешних сервисов.
-- **Запуск:**
+## Tier 1. Local Laptop / Single-Developer Evaluation
+
+- **Storage:** Embedded SQLite (`/data/aine.db`) — zero external dependencies.
+- **Run with Docker:**
   ```bash
   docker run -d --name aine \
     -p 8080:8080 -p 4317:4317 \
     -e AINE_DEMO=1 \
+    -e AINE_GRPC_ADDR=:4317 \
     -v aine_data:/data \
     ghcr.io/honestarchitector/aine:1.0.0
   ```
-- **Когда достаточно:** личный анализ проекта, демонстрация коллегам, локальная разработка.
-
-## Уровень 2. Командный сервер (1–3 команды, 5–30 сервисов)
-- **Хранилище:** PostgreSQL (`AINE_DB=postgres://aine:...@pg-host:5432/aine?sslmode=require`). Миграции `schema_migrations` применяются автоматически при старте.
-- **Конфигурация (`aine.yaml`):**
-  - Включите `auth.enabled: true`, настройте `trustedProxyHeaders: true` + **обязательно** `trustedProxyCidrs` (IP вашего Nginx / Traefik / oauth2-proxy / Keycloak).
-  - Настройте `security.corsAllowedOrigins`, `security.rateLimitRps`, `retention.nodeTtl: "168h"`.
-  - Подключите pull-скрейперы (`scrape.kafka`, `scrape.postgres`, `scrape.rabbitmq`, `scrape.docker`) и уведомления (`notifications.webhooks` для Slack/Teams/Telegram).
-  - Выпустите отдельные хэшированные API-токены (`POST /api/tokens`) для CI/CD и OTLP-коллекторов с ограниченным сроком жизни (`ttlHours`).
-  - Подключите PR Architecture Bot (`cmd/aine-pr`) в GitHub Actions / GitLab CI.
-
-## Уровень 3. Production Kubernetes (HA, 20–120+ сервисов)
-- **Инструмент:** официальный Helm Chart [`deploy/helm/aine/`](../deploy/helm/aine/).
-- **Шаги:**
-  1. Создайте Kubernetes Secret `aine-secrets` с ключом `postgres-dsn`.
-  2. Установите чарт:
-     ```bash
-     helm upgrade --install aine deploy/helm/aine \
-       --namespace observability --create-namespace \
-       --set replicaCount=2
-     ```
-  3. (Рекомендуется) Разверните Grafana Beyla (`deploy/k8s/beyla-daemonset.yaml`), направив eBPF OTLP-трассировки на `aine.observability.svc:4317` — карта построится без изменения кода сервисов!
-  4. Подключите Prometheus к `/metrics` (аннотации `prometheus.io/scrape: "true"` уже добавлены в чарт) и настройте сбор JSON-логов (`AINE_LOG_FORMAT=json`).
-- **Отказоустойчивость:** при `replicaCount >= 2` pull-скрейперы и Retention/TTL автоматически координируются через PostgreSQL `pg_try_advisory_lock` (работает ровно один лидер), а `PodDisruptionBudget` (`minAvailable: 1`) защищает сервис при обновлениях кластера.
-
-## Уровень 4. Air-Gapped Self-Hosted Enterprise (закрытый контур без интернета)
-Для развертывания в полностью изолированных сетях (air-gapped VPC) редакция **Self-Hosted Enterprise** поставляется с готовым офлайн-бандлом (образы + SHA-256 + Helm Chart), нативным OIDC (`jwksFile` для `RS256`/`ES256`), SCIM 2.0, PostgreSQL Row-Level Security и офлайн-лицензией Ed25519 (**0 phone-home**).
+- **Best for:** Evaluating All In Eye, analyzing a local Docker Compose project, or preparing architecture diagrams for an RFC.
 
 ---
 
-## Диагностика (Troubleshooting)
+## Tier 2. Team Server (1–3 Teams, 5–30 Services)
 
-| Симптом | Что проверить |
-| :--- | :--- |
-| Контейнер не проходит `readinessProbe` | Вызовите `GET /readyz`: проверьте доступность PostgreSQL и корректность `AINE_DB`. |
-| `401 Unauthorized` за reverse-proxy | Проверьте, что IP-адрес прокси включён в `auth.trustedProxyCidrs` в `aine.yaml`. |
-| `429 Too Many Requests` от OTLP-коллектора | Увеличьте `security.otlpRateLimitRps` и `security.otlpRateLimitBurst` в `aine.yaml`. |
-| Карта пустая после отправки OTLP | Включите `AINE_LOG_LEVEL=debug`, проверьте `atlas_otlp_batches_total` и `atlas_otlp_errors_total` на `GET /metrics`; убедитесь, что у спанов заполнен `service.name` (или `k8s.deployment.name`). |
-| `iframe` не открывается в Confluence/Notion | Добавьте домен Confluence/Notion в `security.embedAllowedOrigins` в `aine.yaml` и используйте URL с `?embed=1`. |
+Move to PostgreSQL and enable authentication + pull scrapers via `aine.yaml`.
+
+1. **Create a PostgreSQL database** and pass the DSN via `AINE_DB`:
+   ```bash
+   export AINE_DB="postgres://aine:${PG_PASSWORD}@pg-host:5432/aine?sslmode=require"
+   ```
+   All In Eye detects `postgres://` / `postgresql://` automatically and runs idempotent schema migrations (`schema_migrations`) on startup.
+2. **Create `aine.yaml`** (start from [`aine.example.yaml`](../aine.example.yaml)):
+   - Enable `auth.enabled: true` and configure either **Reverse-Proxy SSO** (`trustedProxyHeaders: true` **plus** `trustedProxyCidrs` for Nginx, Traefik, `oauth2-proxy`, Keycloak, Pomerium, Authelia, or Cloudflare Access) or **HS256 JWT** (`auth.jwtSecret` / `security.jwtSecretFile`).
+   - Lock down `security.corsAllowedOrigins`, `security.rateLimitRps`, and `retention.nodeTtl: "168h"`.
+   - Enable infrastructure pull scrapers (`scrape.kafka`, `scrape.postgres`, `scrape.rabbitmq`, `scrape.docker`) and webhooks (`notifications.webhooks`).
+3. **Mint Scoped API Tokens** for CI/CD pipelines and OTLP collectors via `POST /api/tokens` (stored as SHA-256 hashes with optional `ttlHours`).
+4. **Enable PR Architecture Bot** using [`.github/workflows/aine-pr-bot.yml`](../.github/workflows/aine-pr-bot.yml) or [`deploy/ci/gitlab-aine-pr.yml`](../deploy/ci/gitlab-aine-pr.yml).
+
+---
+
+## Tier 3. Production Kubernetes (HA, 20–120+ Services)
+
+Deploy multiple stateless replicas behind a Kubernetes Service using the official Helm chart in [`deploy/helm/aine/`](../deploy/helm/aine/) (or raw manifests in [`deploy/k8s/aine-deployment.yaml`](../deploy/k8s/aine-deployment.yaml)).
+
+### Step 1: Create the Database Secret
+
+```bash
+kubectl create namespace observability
+kubectl -n observability create secret generic aine-secrets \
+  --from-literal=postgres-dsn='postgres://aine:STRONG_PASSWORD@postgres.observability.svc:5432/aine?sslmode=require'
+```
+
+### Step 2: Install the Helm Chart
+
+```bash
+helm upgrade --install aine deploy/helm/aine \
+  --namespace observability \
+  --set replicaCount=2 \
+  --set env.logFormat=json \
+  --set env.logLevel=info
+```
+
+### Step 3: Enable Zero-Code eBPF Discovery (Recommended)
+
+Deploy Grafana Beyla so cluster-wide HTTP, gRPC, database, and broker traffic populates All In Eye without modifying application code. See the full walkthrough in **[Kubernetes & Grafana Beyla eBPF Guide](./KUBERNETES_BEYLA.md)**.
+
+### How High Availability Works
+
+- **Leader Election (`pg_try_advisory_lock`):** When `replicaCount >= 2`, all replicas serve HTTP and OTLP traffic simultaneously, while pull scrapers and TTL retention cleanup coordinate through PostgreSQL advisory locks so **exactly one leader replica** executes scheduled background jobs.
+- **Disruption Safety:** The Helm chart provisions a `PodDisruptionBudget` (`minAvailable: 1`) and non-root security contexts (`runAsUser: 10001`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`).
+- **Observability:** Pod annotations (`prometheus.io/scrape: "true"`, `prometheus.io/port: "8080"`, `prometheus.io/path: "/metrics"`) are pre-configured out of the box.
+
+> [!NOTE]
+> **Tier 4 — Air-Gapped Self-Hosted Enterprise:** Organizations operating in fully isolated networks with strict compliance requirements can deploy the optional **Self-Hosted Enterprise** edition, which adds native OIDC (`RS256`/`ES256` with offline `jwksFile`), SCIM 2.0 provisioning, PostgreSQL Row-Level Security (RLS), cloud scrapers, remote HTTP/SSE MCP, and offline Ed25519 licensing (**zero phone-home**).
+
+---
+
+## Configuration Reference
+
+### CLI Flags & Environment Variables (`cmd/aine`)
+
+| CLI Flag | Environment Variable | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `-addr` | `AINE_ADDR` | `:8080` | HTTP listen address (Web UI, REST API, OTLP/HTTP, `/metrics`). |
+| `-grpc-addr` | `AINE_GRPC_ADDR` | `""` | Optional OTLP/gRPC (h2c) listen address (e.g., `:4317`). Overrides `otlp.grpcAddr`. |
+| `-db` | `AINE_DB` | `./data/aine.db` | SQLite file path or PostgreSQL DSN (`postgres://...` / `postgresql://...`). |
+| `-config` | `AINE_CONFIG` | `""` | Path to `aine.yaml` (supports `${ENV_VAR}` expansion and `*_file` secret mounts). |
+| `-compose` | `AINE_COMPOSE` | `""` | Optional `docker-compose.yml` to ingest once on startup. |
+| `-demo` | `AINE_DEMO` | `false` (`1`/`true`) | Seed demo topology & telemetry if the database is empty. |
+| `-generate-demo-otlp` | `AINE_GENERATE_DEMO_OTLP` | `""` | Run binary as a demo OTLP/HTTP trace generator targeting the given `/v1/traces` URL. |
+| `-generate-interval` | — | `5s` | Interval between demo OTLP batches when `-generate-demo-otlp` is set. |
+| — | `AINE_LOG_FORMAT` | `text` | Log format: `text` or `json` (recommended in Kubernetes). |
+| — | `AINE_LOG_LEVEL` | `info` | Log verbosity: `debug`, `info`, `warn`, or `error`. |
+
+### `aine.yaml` Top-Level Sections
+
+| Section | Key Fields | Purpose |
+| :--- | :--- | :--- |
+| `auth` | `enabled`, `jwtSecret`, `trustedProxyHeaders`, `trustedProxyCidrs`, `defaultRole`, `adminGroups`, `editorGroups`, `tokens` | RBAC (`viewer`, `editor`, `admin`), proxy SSO, HS256 JWT, static or hashed API tokens. |
+| `security` | `corsAllowedOrigins`, `embedAllowedOrigins`, `rateLimitRps`, `rateLimitBurst`, `otlpRateLimitRps`, `otlpRateLimitBurst`, `jwtSecretFile` | Strict CORS allowlist, iframe framing allowlist, per-IP token-bucket rate limits, secret file mounts. |
+| `retention` | `nodeTtl`, `snapshotTtl`, `auditTtl`, `cleanupPeriod` | Automatic TTL cleanup of stale nodes, snapshots, and audit logs (default `cleanupPeriod: 1h`). |
+| `otlp` | `grpcAddr`, `flushInterval`, `maxPending` | OTLP/gRPC port and `BatchAggregator` tuning (defaults: `flushInterval: 3s`, `maxPending: 500`). |
+| `notifications` | `webhooks` | Outbound Slack, MS Teams, Telegram, or generic JSON webhooks for drift and board events. |
+| `scrape` | `interval`, `kafka`, `rabbitmq`, `postgres`, `docker`, `kubernetes` | Leader-elected pull scrapers (default `interval: 60s`, minimum `5s`). |
+
+---
+
+## Verification Checklist
+
+After starting All In Eye, verify health, database readiness, and ingestion metrics:
+
+```bash
+# 1. Liveness probe (always 200 OK while process is alive)
+curl -sf http://localhost:8080/healthz
+
+# 2. Readiness probe (pings SQLite/PostgreSQL and reports schema version)
+curl -sf http://localhost:8080/readyz
+
+# 3. Prometheus metrics (confirm OTLP batches and discovered services/edges)
+curl -sf http://localhost:8080/metrics | grep -E "atlas_(otlp|topology|rate_limited|http_errors)"
+```
+
+**What you should see:**
+- `/healthz` returns `{"schemaVersion":"...","status":"ok"}`.
+- `/readyz` returns `{"dbSchemaVersion":...,"schemaVersion":"...","status":"ready"}`.
+- `/metrics` exposes `atlas_uptime_seconds`, `atlas_http_requests_total`, `atlas_http_errors_total`, `atlas_rate_limited_total`, `atlas_otlp_batches_total`, `atlas_otlp_errors_total`, `atlas_audit_events_total`, `atlas_topology_services`, and `atlas_topology_edges`.
+
+---
+
+## Troubleshooting
+
+| Symptom | Likely Cause | How to Fix |
+| :--- | :--- | :--- |
+| Pod fails `readinessProbe` (`/readyz` returns `503`) | Database unreachable or invalid `AINE_DB` DSN. | Check pod logs (`AINE_LOG_LEVEL=debug`), verify the `aine-secrets` PostgreSQL DSN, and confirm network policies allow port `5432`. |
+| `401 Unauthorized` behind Nginx / Traefik / `oauth2-proxy` | Reverse proxy IP is not trusted for `X-Auth-*` headers. | Add your ingress/proxy subnet to `auth.trustedProxyCidrs` in `aine.yaml` (e.g., `["10.0.0.0/8", "127.0.0.1/32"]`). |
+| `429 Too Many Requests` from OTel Collector or Beyla | High-volume trace bursts hit the per-IP rate limiter. | Increase `security.otlpRateLimitRps` and `security.otlpRateLimitBurst` in `aine.yaml` (separate from the general UI/API limit). |
+| Map stays empty after sending OTLP traces | Missing `service.name` or decoding error on `/v1/traces`. | Check `atlas_otlp_batches_total` and `atlas_otlp_errors_total` on `/metrics`. Enable `AINE_LOG_LEVEL=debug` and confirm spans include `service.name` (or `k8s.deployment.name` for Beyla). |
+| Embedded `iframe` is blocked in Confluence / Notion | Default CSP sets `frame-ancestors 'none'` and `X-Frame-Options: DENY`. | Add your wiki domain to `security.embedAllowedOrigins` in `aine.yaml` and load the URL with `?embed=1`. |
+
+---
+
+## Next Steps
+
+- **[Connecting Services](./CONNECTING_SERVICES.md)** — Connect OTLP SDKs, OTel Collector, Docker Compose, or pull scrapers.
+- **[Kubernetes & Grafana Beyla eBPF Guide](./KUBERNETES_BEYLA.md)** — Zero-code cluster-wide discovery on Kubernetes.
+- **[Iris SDK & Code Drill-Down Contract](./IRIS_SDK_CONTRACT.md)** — Add code-level module drill-down and MCP AI integration.
+- **[Security, Privacy & HA Guide](./SECURITY.md)** — Harden RBAC, PII scrubbing, rate limits, and audit logging.
+- **[Architecture Overview](../ARCHITECTURE.md)** — Deep dive into internal layers and design decisions.

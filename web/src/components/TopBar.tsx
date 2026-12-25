@@ -59,6 +59,7 @@ interface TopBarProps {
   theme: "light" | "dark";
   onToggleTheme: () => void;
   onSeedDemo: () => void;
+  onResetWorkspace: () => void;
   onUploadCompose: (yamlContent: string) => void;
   onUploadKubernetes: (yamlContent: string) => void;
   onExportPng: () => void;
@@ -120,6 +121,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   theme,
   onToggleTheme,
   onSeedDemo,
+  onResetWorkspace,
   onUploadCompose,
   onUploadKubernetes,
   onExportPng,
@@ -531,7 +533,19 @@ export const TopBar: React.FC<TopBarProps> = ({
                   }}
                 >
                   <span>Load Demo Architecture</span>
-                  <span className="dropdown-hint">Seed</span>
+                  <span className="dropdown-hint">Replaces</span>
+                </button>
+                <button
+                  className="dropdown-item"
+                  disabled={isBusy || !isAdmin || isEmpty}
+                  style={{ color: "var(--danger)" }}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onResetWorkspace();
+                  }}
+                >
+                  <span>Reset Workspace</span>
+                  <span className="dropdown-hint">Clear</span>
                 </button>
                 <button
                   className="dropdown-item"
@@ -593,6 +607,19 @@ export const TopBar: React.FC<TopBarProps> = ({
                     </button>
                   </>
                 )}
+                <div className="dropdown-sep" />
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    window.alert(
+                      "All In Eye (AINE) OSS\nCopyright (c) 2026 All In Eye (AINE) Contributors (HonestArchitector)\n\nLicensed under GNU AGPL v3.0 (SPDX: AGPL-3.0-only).\nProvided AS-IS, without warranty of any kind.\nFull license & notices: see LICENSE and NOTICE in the repository."
+                    );
+                  }}
+                >
+                  <span>License: AGPL-3.0</span>
+                  <span className="dropdown-hint">Notice</span>
+                </button>
               </div>
             )}
           </div>

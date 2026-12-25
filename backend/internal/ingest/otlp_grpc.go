@@ -28,7 +28,9 @@ type OTLPGRPCAuthFunc func(r *http.Request) (workspaceID string, grpcStatus int,
 // using Go 1.24 stdlib without external gRPC runtime dependencies.
 type OTLPGRPCHandler struct {
 	authFn  OTLPGRPCAuthFunc
+	allowFn func(r *http.Request) bool
 	onBatch func(ctx context.Context, workspaceID string, batch domain.IngestBatch) error
+	onSpans func(ctx context.Context, workspaceID string, spans []domain.TraceSpan)
 }
 
 // NewOTLPGRPCHandler constructs an HTTP/2 gRPC handler for OTLP trace ingestion.
@@ -39,6 +41,21 @@ func NewOTLPGRPCHandler(
 	return &OTLPGRPCHandler{
 		authFn:  authFn,
 		onBatch: onBatch,
+	}
+}
+
+// SetSpansHandler registers an optional callback to record normalized TraceSpan records
+// extracted from incoming OTLP/gRPC TraceService/Export requests.
+func (h *OTLPGRPCHandler) SetSpansHandler(fn func(ctx context.Context, workspaceID string, spans []domain.TraceSpan)) {
+	if h != nil {
+		h.onSpans = fn
+	}
+}
+
+// SetRateLimiter registers an optional request rate limiter checked before reading the gRPC body.
+func (h *OTLPGRPCHandler) SetRateLimiter(fn func(r *http.Request) bool) {
+	if h != nil {
+		h.allowFn = fn
 	}
 }
 
@@ -75,6 +92,11 @@ func (h *OTLPGRPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if h.allowFn != nil && !h.allowFn(r) {
+		writeGRPCResponse(w, 8, "rate limit exceeded") // RESOURCE_EXHAUSTED
+		return
+	}
+
 	defer func() { _ = r.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxGRPCFrameBytes+5))
 	if err != nil {
@@ -88,10 +110,14 @@ func (h *OTLPGRPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	batch, err := ParseOTLPTracesProtobuf(msgBytes)
+	batch, spans, err := ParseOTLPTracesProtobufWithSpans(msgBytes)
 	if err != nil {
 		writeGRPCResponse(w, 3, err.Error()) // INVALID_ARGUMENT
 		return
+	}
+
+	if h.onSpans != nil && len(spans) > 0 {
+		h.onSpans(r.Context(), wsID, spans)
 	}
 
 	if h.onBatch != nil {

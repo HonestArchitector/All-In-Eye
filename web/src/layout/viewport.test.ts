@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { centerPointInSafeArea, fitBoundsInSafeArea, zoomAroundPoint } from "./viewport.ts";
+import {
+  centerPointInSafeArea,
+  fitBoundsInSafeArea,
+  isBoundsClippedBySafeArea,
+  zoomAroundPoint,
+} from "./viewport.ts";
 
 test("keeps world point under cursor stationary when zooming in", () => {
   const current = { x: 0, y: 0, zoom: 1 };
@@ -69,4 +74,30 @@ test("centerPointInSafeArea places target world point in the center of unobstruc
   // Safe center X = (24 + (1440 - 344)) / 2 = 560
   const screenX = tf.x + 800 * tf.zoom;
   assert.ok(Math.abs(screenX - 560) < 1);
+});
+
+test("isBoundsClippedBySafeArea detects clipping when Explorer + Board palette or Telemetry Drawer open", () => {
+  const bounds = { minX: 40, minY: 72, maxX: 1445, maxY: 644 };
+  const openInsets = { top: 76, right: 24, bottom: 76, left: 368 };
+  const closedInsets = { top: 76, right: 24, bottom: 76, left: 24 };
+
+  const identity = { x: 0, y: 0, zoom: 1 };
+  assert.equal(
+    isBoundsClippedBySafeArea(bounds, 1480, 716, 1280, 800, openInsets, identity),
+    true
+  );
+
+  const fitted = fitBoundsInSafeArea(bounds, 1480, 716, 1280, 800, openInsets);
+  assert.equal(
+    isBoundsClippedBySafeArea(bounds, 1480, 716, 1280, 800, openInsets, fitted),
+    false
+  );
+
+  // Fitted for closed insets clips when Explorer + Palette + Telemetry Drawer open
+  const fittedClosed = fitBoundsInSafeArea(bounds, 1480, 716, 1280, 800, closedInsets);
+  assert.equal(
+    isBoundsClippedBySafeArea(bounds, 1480, 716, 1280, 800, openInsets, fittedClosed),
+    true
+  );
+  assert.ok(fitted.zoom <= 1.2);
 });

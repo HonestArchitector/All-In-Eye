@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,21 +22,28 @@ const maxDecompressedOTLPBytes = 32 << 20 // 32 MiB anti-zip-bomb ceiling
 // ParseOTLPTracesAuto detects gzip compression and JSON vs Protobuf encoding
 // (based on Content-Type / Content-Encoding / payload framing) and decodes OTLP traces.
 func ParseOTLPTracesAuto(contentType, contentEncoding string, data []byte) (domain.IngestBatch, bool, error) {
+	batch, _, isProto, err := ParseOTLPTracesAutoWithSpans(contentType, contentEncoding, data)
+	return batch, isProto, err
+}
+
+// ParseOTLPTracesAutoWithSpans detects gzip compression and JSON vs Protobuf encoding,
+// returning both the topology IngestBatch and normalized TraceSpan records.
+func ParseOTLPTracesAutoWithSpans(contentType, contentEncoding string, data []byte) (domain.IngestBatch, []domain.TraceSpan, bool, error) {
 	payload := data
 	isGzip := strings.Contains(strings.ToLower(contentEncoding), "gzip") ||
 		(len(payload) >= 2 && payload[0] == 0x1f && payload[1] == 0x8b)
 	if isGzip {
 		gr, err := gzip.NewReader(bytes.NewReader(payload))
 		if err != nil {
-			return domain.IngestBatch{}, false, fmt.Errorf("gunzip otlp payload: %w", err)
+			return domain.IngestBatch{}, nil, false, fmt.Errorf("gunzip otlp payload: %w", err)
 		}
 		decompressed, readErr := io.ReadAll(io.LimitReader(gr, maxDecompressedOTLPBytes+1))
 		_ = gr.Close()
 		if readErr != nil {
-			return domain.IngestBatch{}, false, fmt.Errorf("read gunzipped otlp payload: %w", readErr)
+			return domain.IngestBatch{}, nil, false, fmt.Errorf("read gunzipped otlp payload: %w", readErr)
 		}
 		if len(decompressed) > maxDecompressedOTLPBytes {
-			return domain.IngestBatch{}, false, errors.New("decompressed otlp payload exceeds limit")
+			return domain.IngestBatch{}, nil, false, errors.New("decompressed otlp payload exceeds limit")
 		}
 		payload = decompressed
 	}
@@ -49,21 +58,31 @@ func ParseOTLPTracesAuto(contentType, contentEncoding string, data []byte) (doma
 	}
 
 	if isProto {
-		batch, err := ParseOTLPTracesProtobuf(payload)
-		return batch, true, err
+		batch, spans, err := ParseOTLPTracesProtobufWithSpans(payload)
+		return batch, spans, true, err
 	}
-	batch, err := ParseOTLPTraces(payload)
-	return batch, false, err
+	var req otlpExportRequest
+	if err := json.Unmarshal(payload, &req); err != nil {
+		return domain.IngestBatch{}, nil, false, fmt.Errorf("decode otlp traces json: %w", err)
+	}
+	return buildBatchFromOTLPRequest(req), extractTraceSpansFromOTLPRequest(req), false, nil
 }
 
 // ParseOTLPTracesProtobuf decodes a binary OTLP ExportTraceServiceRequest protobuf message
 // without external protobuf runtime dependencies.
 func ParseOTLPTracesProtobuf(data []byte) (domain.IngestBatch, error) {
+	batch, _, err := ParseOTLPTracesProtobufWithSpans(data)
+	return batch, err
+}
+
+// ParseOTLPTracesProtobufWithSpans decodes a binary OTLP ExportTraceServiceRequest protobuf message
+// into both a topology IngestBatch and normalized TraceSpan records.
+func ParseOTLPTracesProtobufWithSpans(data []byte) (domain.IngestBatch, []domain.TraceSpan, error) {
 	req, err := decodeOTLPExportRequestProto(data)
 	if err != nil {
-		return domain.IngestBatch{}, fmt.Errorf("decode otlp traces protobuf: %w", err)
+		return domain.IngestBatch{}, nil, fmt.Errorf("decode otlp traces protobuf: %w", err)
 	}
-	return buildBatchFromOTLPRequest(req), nil
+	return buildBatchFromOTLPRequest(req), extractTraceSpansFromOTLPRequest(req), nil
 }
 
 func buildBatchFromOTLPRequest(req otlpExportRequest) domain.IngestBatch {
@@ -73,7 +92,12 @@ func buildBatchFromOTLPRequest(req otlpExportRequest) domain.IngestBatch {
 	resources := make(map[string]domain.Resource)
 	edges := make(map[string]domain.Edge)
 
-	for _, rs := range req.ResourceSpans {
+	totalSpans := 0
+	totalScopes := 0
+	for i, rs := range req.ResourceSpans {
+		if i >= maxResourceBlocksPerRequest || totalSpans >= maxSpansPerOTLPRequest || totalScopes >= maxScopeBlocksPerRequest {
+			break
+		}
 		resAttrs := attrsToMap(rs.Resource.Attributes)
 		serviceName := resolveOTLPServiceName(resAttrs)
 		if serviceName == "" {
@@ -81,19 +105,29 @@ func buildBatchFromOTLPRequest(req otlpExportRequest) domain.IngestBatch {
 		}
 		src := resolveOTLPSource(resAttrs)
 		svcID := SlugifyID("svc", serviceName)
-		services[svcID] = domain.Service{
-			ID:       svcID,
-			Name:     serviceName,
-			Language: resAttrs["telemetry.sdk.language"],
-			Owner:    firstNonEmpty(resAttrs["service.owner"], resAttrs["team"], resAttrs["k8s.namespace.name"]),
-			Domain:   firstNonEmpty(resAttrs["service.domain"], resAttrs["domain"], resAttrs["k8s.namespace.name"], resAttrs["service.namespace"]),
-			Health:   firstNonEmpty(resAttrs["service.health"], "Healthy"),
-			Source:   src,
-			LastSeen: now,
+		if _, exists := services[svcID]; !exists && len(services) < maxServicesPerBatch {
+			services[svcID] = domain.Service{
+				ID:       svcID,
+				Name:     serviceName,
+				Language: resAttrs["telemetry.sdk.language"],
+				Owner:    firstNonEmpty(resAttrs["service.owner"], resAttrs["team"], resAttrs["k8s.namespace.name"]),
+				Domain:   firstNonEmpty(resAttrs["service.domain"], resAttrs["domain"], resAttrs["k8s.namespace.name"], resAttrs["service.namespace"]),
+				Health:   firstNonEmpty(resAttrs["service.health"], "Healthy"),
+				Source:   src,
+				LastSeen: now,
+			}
 		}
 
 		for _, ss := range rs.ScopeSpans {
+			if totalScopes >= maxScopeBlocksPerRequest || totalSpans >= maxSpansPerOTLPRequest {
+				break
+			}
+			totalScopes++
 			for _, span := range ss.Spans {
+				if totalSpans >= maxSpansPerOTLPRequest {
+					break
+				}
+				totalSpans++
 				attrs := attrsToMap(span.Attributes)
 				latencyMs := spanDurationMs(span)
 				processSpan(svcID, src, span, latencyMs, attrs, services, containers, resources, edges, now)
@@ -203,6 +237,8 @@ func (p *protoReader) skip(wireType uint64) error {
 func decodeOTLPExportRequestProto(data []byte) (otlpExportRequest, error) {
 	var req otlpExportRequest
 	r := &protoReader{buf: data}
+	totalSpans := 0
+	totalScopes := 0
 	for !r.eof() {
 		fieldNum, wireType, err := r.readTag()
 		if err != nil {
@@ -213,11 +249,17 @@ func decodeOTLPExportRequestProto(data []byte) (otlpExportRequest, error) {
 			if err != nil {
 				return req, err
 			}
-			rs, err := decodeOTLPResourceSpansProto(raw)
+			if len(req.ResourceSpans) >= maxResourceBlocksPerRequest || totalSpans >= maxSpansPerOTLPRequest || totalScopes >= maxScopeBlocksPerRequest {
+				break
+			}
+			rs, err := decodeOTLPResourceSpansProto(raw, &totalSpans, &totalScopes)
 			if err != nil {
 				return req, err
 			}
 			req.ResourceSpans = append(req.ResourceSpans, rs)
+			if totalSpans >= maxSpansPerOTLPRequest || totalScopes >= maxScopeBlocksPerRequest {
+				break
+			}
 		} else if err := r.skip(wireType); err != nil {
 			return req, err
 		}
@@ -225,7 +267,7 @@ func decodeOTLPExportRequestProto(data []byte) (otlpExportRequest, error) {
 	return req, nil
 }
 
-func decodeOTLPResourceSpansProto(data []byte) (otlpResourceSpan, error) {
+func decodeOTLPResourceSpansProto(data []byte, totalSpans, totalScopes *int) (otlpResourceSpan, error) {
 	var rs otlpResourceSpan
 	r := &protoReader{buf: data}
 	for !r.eof() {
@@ -249,11 +291,18 @@ func decodeOTLPResourceSpansProto(data []byte) (otlpResourceSpan, error) {
 			if err != nil {
 				return rs, err
 			}
-			ss, err := decodeOTLPScopeSpansProto(raw)
+			if *totalScopes >= maxScopeBlocksPerRequest || *totalSpans >= maxSpansPerOTLPRequest {
+				return rs, nil
+			}
+			*totalScopes++
+			ss, err := decodeOTLPScopeSpansProto(raw, totalSpans)
 			if err != nil {
 				return rs, err
 			}
 			rs.ScopeSpans = append(rs.ScopeSpans, ss)
+			if *totalSpans >= maxSpansPerOTLPRequest || *totalScopes >= maxScopeBlocksPerRequest {
+				return rs, nil
+			}
 		default:
 			if err := r.skip(wireType); err != nil {
 				return rs, err
@@ -276,6 +325,9 @@ func decodeOTLPResourceProto(data []byte) (otlpResource, error) {
 			if err != nil {
 				return res, err
 			}
+			if len(res.Attributes) >= maxProtoAttrsPerItem {
+				continue
+			}
 			kv, err := decodeOTLPKeyValueProto(raw)
 			if err != nil {
 				return res, err
@@ -288,7 +340,7 @@ func decodeOTLPResourceProto(data []byte) (otlpResource, error) {
 	return res, nil
 }
 
-func decodeOTLPScopeSpansProto(data []byte) (otlpScopeSpan, error) {
+func decodeOTLPScopeSpansProto(data []byte, totalSpans *int) (otlpScopeSpan, error) {
 	var ss otlpScopeSpan
 	r := &protoReader{buf: data}
 	for !r.eof() {
@@ -301,11 +353,15 @@ func decodeOTLPScopeSpansProto(data []byte) (otlpScopeSpan, error) {
 			if err != nil {
 				return ss, err
 			}
+			if *totalSpans >= maxSpansPerOTLPRequest {
+				return ss, nil
+			}
 			sp, err := decodeOTLPSpanProto(raw)
 			if err != nil {
 				return ss, err
 			}
 			ss.Spans = append(ss.Spans, sp)
+			*totalSpans++
 		} else if err := r.skip(wireType); err != nil {
 			return ss, err
 		}
@@ -322,6 +378,24 @@ func decodeOTLPSpanProto(data []byte) (otlpSpan, error) {
 			return sp, err
 		}
 		switch {
+		case fieldNum == 1 && wireType == 2: // trace_id
+			raw, err := r.readBytes()
+			if err != nil {
+				return sp, err
+			}
+			sp.TraceID = hex.EncodeToString(raw)
+		case fieldNum == 2 && wireType == 2: // span_id
+			raw, err := r.readBytes()
+			if err != nil {
+				return sp, err
+			}
+			sp.SpanID = hex.EncodeToString(raw)
+		case fieldNum == 4 && wireType == 2: // parent_span_id
+			raw, err := r.readBytes()
+			if err != nil {
+				return sp, err
+			}
+			sp.ParentSpanID = hex.EncodeToString(raw)
 		case fieldNum == 5 && wireType == 2: // name
 			raw, err := r.readBytes()
 			if err != nil {
@@ -351,6 +425,9 @@ func decodeOTLPSpanProto(data []byte) (otlpSpan, error) {
 			if err != nil {
 				return sp, err
 			}
+			if len(sp.Attributes) >= maxProtoAttrsPerItem {
+				continue
+			}
 			kv, err := decodeOTLPKeyValueProto(raw)
 			if err != nil {
 				return sp, err
@@ -367,7 +444,11 @@ func decodeOTLPSpanProto(data []byte) (otlpSpan, error) {
 				if err != nil {
 					break
 				}
-				if sf == 3 && sw == 0 {
+				if sf == 2 && sw == 2 { // message
+					if msg, err := sr.readBytes(); err == nil {
+						sp.Status.Message = string(msg)
+					}
+				} else if sf == 3 && sw == 0 { // code
 					if code, err := sr.readVarint(); err == nil {
 						sp.Status.Code = int(code)
 					}

@@ -10,30 +10,6 @@ import (
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
 )
 
-type otlpRawTraceReq struct {
-	ResourceSpans []struct {
-		Resource struct {
-			Attributes []otlpKeyValue `json:"attributes"`
-		} `json:"resource"`
-		ScopeSpans []struct {
-			Spans []struct {
-				TraceID           string         `json:"traceId"`
-				SpanID            string         `json:"spanId"`
-				ParentSpanID      string         `json:"parentSpanId"`
-				Name              string         `json:"name"`
-				Kind              int            `json:"kind"`
-				StartTimeUnixNano any            `json:"startTimeUnixNano"`
-				EndTimeUnixNano   any            `json:"endTimeUnixNano"`
-				Attributes        []otlpKeyValue `json:"attributes"`
-				Status            struct {
-					Code    int    `json:"code"`
-					Message string `json:"message"`
-				} `json:"status"`
-			} `json:"spans"`
-		} `json:"scopeSpans"`
-	} `json:"resourceSpans"`
-}
-
 type otlpLogsRequest struct {
 	ResourceLogs []struct {
 		Resource struct {
@@ -68,20 +44,35 @@ type otlpMetricsRequest struct {
 
 // ExtractOTLPTraceSpans parses an OTLP/HTTP JSON traces payload into normalized domain.TraceSpan records.
 func ExtractOTLPTraceSpans(data []byte) ([]domain.TraceSpan, error) {
-	var req otlpRawTraceReq
+	var req otlpExportRequest
 	if err := json.Unmarshal(data, &req); err != nil {
 		return nil, fmt.Errorf("decode otlp trace spans: %w", err)
 	}
+	return extractTraceSpansFromOTLPRequest(req), nil
+}
+
+func extractTraceSpansFromOTLPRequest(req otlpExportRequest) []domain.TraceSpan {
 	now := time.Now().UTC()
 	out := make([]domain.TraceSpan, 0, 32)
 	seq := 0
-	for _, rs := range req.ResourceSpans {
+	totalScopes := 0
+	for i, rs := range req.ResourceSpans {
+		if i >= maxResourceBlocksPerRequest || totalScopes >= maxScopeBlocksPerRequest || len(out) >= maxSpansPerOTLPRequest {
+			break
+		}
 		resAttrs := kvMap(rs.Resource.Attributes)
 		svcName := firstNonEmpty(resAttrs["service.name"], "unknown-service")
 		svcID := SlugifyID("svc", svcName)
 
 		for _, ss := range rs.ScopeSpans {
+			if totalScopes >= maxScopeBlocksPerRequest || len(out) >= maxSpansPerOTLPRequest {
+				break
+			}
+			totalScopes++
 			for _, sp := range ss.Spans {
+				if len(out) >= maxSpansPerOTLPRequest {
+					return out
+				}
 				seq++
 				attrs := kvMap(sp.Attributes)
 				start := parseUnixNanoTime(sp.StartTimeUnixNano, now)
@@ -106,10 +97,7 @@ func ExtractOTLPTraceSpans(data []byte) ([]domain.TraceSpan, error) {
 				}
 
 				targetID := resolveSpanTargetNode(attrs)
-				cleanAttrs := make(map[string]string, len(attrs))
-				for k, v := range attrs {
-					cleanAttrs[k] = ScrubPII(v)
-				}
+				cleanAttrs := sanitizeTelemetryAttrs(attrs)
 
 				out = append(out, domain.TraceSpan{
 					TraceID:      traceID,
@@ -129,7 +117,7 @@ func ExtractOTLPTraceSpans(data []byte) ([]domain.TraceSpan, error) {
 			}
 		}
 	}
-	return out, nil
+	return out
 }
 
 // ParseOTLPLogs parses an OTLP/HTTP JSON ExportLogsServiceRequest into normalized LogRecords with PII scrubbing.
@@ -141,21 +129,29 @@ func ParseOTLPLogs(data []byte) ([]domain.LogRecord, error) {
 	now := time.Now().UTC()
 	out := make([]domain.LogRecord, 0, 32)
 	seq := 0
-	for _, rl := range req.ResourceLogs {
+	totalScopes := 0
+	for i, rl := range req.ResourceLogs {
+		if i >= maxResourceBlocksPerRequest || totalScopes >= maxScopeBlocksPerRequest || len(out) >= maxLogsPerOTLPRequest {
+			break
+		}
 		resAttrs := kvMap(rl.Resource.Attributes)
 		svcName := firstNonEmpty(resAttrs["service.name"], "unknown-service")
 		svcID := SlugifyID("svc", svcName)
 
 		for _, sl := range rl.ScopeLogs {
+			if totalScopes >= maxScopeBlocksPerRequest || len(out) >= maxLogsPerOTLPRequest {
+				break
+			}
+			totalScopes++
 			for _, lr := range sl.LogRecords {
+				if len(out) >= maxLogsPerOTLPRequest {
+					return out, nil
+				}
 				seq++
 				ts := parseUnixNanoTime(lr.TimeUnixNano, now)
 				sev := normalizeSeverity(lr.SeverityText, lr.SeverityNumber)
 				attrs := kvMap(lr.Attributes)
-				cleanAttrs := make(map[string]string, len(attrs))
-				for k, v := range attrs {
-					cleanAttrs[k] = ScrubPII(v)
-				}
+				cleanAttrs := sanitizeTelemetryAttrs(attrs)
 				body := ScrubPII(strings.TrimSpace(lr.Body.StringValue))
 				if body == "" {
 					body = "(empty log body)"
@@ -333,9 +329,39 @@ func normalizeSeverity(text string, num int) string {
 	}
 }
 
+var droppedTelemetryAttrs = map[string]struct{}{
+	"http.request.header.authorization": {},
+	"http.request.header.cookie":        {},
+	"http.response.header.set-cookie":   {},
+	"url.query":                         {},
+}
+
+func sanitizeTelemetryAttrs(attrs map[string]string) map[string]string {
+	clean := make(map[string]string, len(attrs))
+	for k, v := range attrs {
+		lk := strings.ToLower(k)
+		if _, drop := droppedTelemetryAttrs[lk]; drop {
+			continue
+		}
+		switch lk {
+		case "url.full", "http.url":
+			v = StripURLQuery(v)
+		case "db.statement", "db.query.text":
+			v = SanitizeSQLStatement(v)
+		}
+		clean[k] = ScrubPII(v)
+	}
+	return clean
+}
+
 func kvMap(items []otlpKeyValue) map[string]string {
-	m := make(map[string]string, len(items))
-	for _, kv := range items {
+	limit := len(items)
+	if limit > maxProtoAttrsPerItem {
+		limit = maxProtoAttrsPerItem
+	}
+	m := make(map[string]string, limit)
+	for i := 0; i < limit; i++ {
+		kv := items[i]
 		if kv.Value.StringValue != "" {
 			m[kv.Key] = kv.Value.StringValue
 		} else if kv.Value.IntValue != nil {
@@ -363,6 +389,10 @@ func parseUnixNanoTime(v any, fallback time.Time) time.Time {
 	case float64:
 		if x > 0 {
 			return time.Unix(0, int64(x)).UTC()
+		}
+	case int64:
+		if x > 0 {
+			return time.Unix(0, x).UTC()
 		}
 	}
 	return fallback

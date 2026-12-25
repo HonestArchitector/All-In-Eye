@@ -41,6 +41,8 @@ func (s *sqlStore) SaveDraftVersion(ctx context.Context, ver domain.DraftVersion
 		ver.ID = fmt.Sprintf("ver-%d-%s", ver.Version, hex.EncodeToString(buf))
 	}
 
+	ver.Snapshot.ShareToken = ""
+	ver.Snapshot.IsShared = false
 	raw, err := json.Marshal(ver.Snapshot)
 	if err != nil {
 		return domain.DraftVersion{}, err
@@ -78,6 +80,8 @@ func (s *sqlStore) ListDraftVersions(ctx context.Context, draftID string) ([]dom
 		}
 		ver.Status = domain.NormalizeBoardStatus(statusStr)
 		_ = json.Unmarshal([]byte(payload), &ver.Snapshot)
+		ver.Snapshot.ShareToken = ""
+		ver.Snapshot.IsShared = false
 		if t, err := time.Parse(time.RFC3339Nano, createdRaw); err == nil {
 			ver.CreatedAt = t
 		}
@@ -103,6 +107,8 @@ func (s *sqlStore) GetDraftVersion(ctx context.Context, draftID, versionID strin
 	}
 	ver.Status = domain.NormalizeBoardStatus(statusStr)
 	_ = json.Unmarshal([]byte(payload), &ver.Snapshot)
+	ver.Snapshot.ShareToken = ""
+	ver.Snapshot.IsShared = false
 	if t, err := time.Parse(time.RFC3339Nano, createdRaw); err == nil {
 		ver.CreatedAt = t
 	}

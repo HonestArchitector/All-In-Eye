@@ -23,7 +23,7 @@ services:
       disable: true
     command:
       - "-generate-demo-otlp"
-      - "http://aine:8080/v1/traces"
+      - "http://aine:8080/v1/traces?workspace=demo"
       - "-generate-interval"
       - "5s"
     restart: unless-stopped

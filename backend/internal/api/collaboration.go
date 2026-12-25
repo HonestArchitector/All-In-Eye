@@ -6,12 +6,15 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/auth"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/notify"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/store"
 )
+
+const maxCommentTextRunes = 4096
 
 // SetNotifier attaches a webhook dispatcher for drift and board collaboration alerts.
 func (s *Server) SetNotifier(n *notify.Dispatcher) {
@@ -163,17 +166,32 @@ func (s *Server) handleAddDraftComment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "comment text is required")
 		return
 	}
+	if utf8.RuneCountInString(text) > maxCommentTextRunes {
+		writeError(w, http.StatusBadRequest, "comment text exceeds maximum length of 4096 characters")
+		return
+	}
 	targetID := strings.TrimSpace(req.TargetID)
 	if targetID == "" {
 		targetID = "board"
 	}
 	p, _ := r.Context().Value(principalContextKey{}).(auth.Principal)
-	author := strings.TrimSpace(req.Author)
-	if author == "" {
+	var author string
+	if s.auth.Enabled() {
 		author = p.Subject
-	}
-	if author == "" {
-		author = "architect"
+		if author == "" {
+			author = p.Email
+		}
+		if author == "" {
+			author = "architect"
+		}
+	} else {
+		author = strings.TrimSpace(req.Author)
+		if author == "" {
+			author = p.Subject
+		}
+		if author == "" {
+			author = "architect"
+		}
 	}
 
 	comment := domain.BoardComment{
@@ -270,6 +288,8 @@ func (s *Server) handleRestoreDraftVersion(w http.ResponseWriter, r *http.Reques
 	}
 	restored := ver.Snapshot
 	restored.ID = id
+	restored.ShareToken = ""
+	restored.IsShared = false
 	restored.UpdatedAt = time.Now().UTC()
 	if err := s.repo.SaveDraft(r.Context(), restored); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

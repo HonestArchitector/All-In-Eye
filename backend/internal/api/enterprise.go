@@ -178,8 +178,7 @@ func (s *Server) handleShareDraft(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing draft id")
 		return
 	}
-	existing, err := s.repo.GetDraft(r.Context(), draftID)
-	if err != nil {
+	if _, err := s.repo.GetDraft(r.Context(), draftID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "draft not found")
 			return
@@ -214,9 +213,10 @@ func (s *Server) handleShareDraft(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	token := existing.ShareToken
-	if token == "" {
-		token = generateShareToken()
+	token, err := generateShareToken()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate share token")
+		return
 	}
 	updated, err := s.repo.SetDraftShare(r.Context(), draftID, token, expiresAt)
 	if err != nil {
@@ -299,10 +299,10 @@ func (s *Server) handleIngestKubernetes(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, topo)
 }
 
-func generateShareToken() string {
-	buf := make([]byte, 16)
+func generateShareToken() (string, error) {
+	buf := make([]byte, 24)
 	if _, err := rand.Read(buf); err != nil {
-		return hex.EncodeToString([]byte(time.Now().UTC().Format(time.RFC3339Nano)))
+		return "", err
 	}
-	return hex.EncodeToString(buf)
+	return hex.EncodeToString(buf), nil
 }

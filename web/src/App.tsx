@@ -118,6 +118,9 @@ export const App: React.FC = () => {
   const [boardVersions, setBoardVersions] = useState<DraftVersion[]>([]);
   const embedMode = useMemo(() => Boolean(parseDeepLink(window.location.search).embed), []);
   const deepLinkAppliedRef = useRef(false);
+  const initialDemoRedirectRef = useRef(false);
+  const activeWorkspaceIdRef = useRef(activeWorkspaceId);
+  activeWorkspaceIdRef.current = activeWorkspaceId;
 
   const [drilldownService, setDrilldownService] = useState<Service | null>(null);
   const [drilldownModuleId, setDrilldownModuleId] = useState<string | null>(null);
@@ -131,6 +134,7 @@ export const App: React.FC = () => {
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const loadGenRef = useRef(0);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -147,33 +151,57 @@ export const App: React.FC = () => {
   }, [theme]);
 
   const loadAll = useCallback(async () => {
+    const gen = ++loadGenRef.current;
     const link = parseDeepLink(window.location.search);
     if (link.share) {
       try {
         const view = await atlasApi.getSharedDraft(link.share);
+        if (gen !== loadGenRef.current) return;
         setSharedView(view);
         setTopology(view.topology);
         setBoards([]);
         setActiveBoardId(null);
+        setTelemetrySummary(null);
         return;
       } catch (err) {
+        if (gen !== loadGenRef.current) return;
         showToast(`Shared plan unavailable: ${(err as Error).message}`);
       }
     }
+    if (gen !== loadGenRef.current) return;
     setSharedView(null);
 
     try {
-      const [topo, drafts, heuristics, codeBindings, scrapers, relSnaps, wsList, me, flowList] = await Promise.all([
-        atlasApi.getTopology(),
-        atlasApi.listDrafts(),
-        atlasApi.getHeuristics().catch(() => [] as HeuristicFinding[]),
-        atlasApi.getBindings().catch(() => [] as ResourceBinding[]),
-        atlasApi.getScrapeStatus().catch(() => [] as ScrapeTargetStatus[]),
-        atlasApi.listTopologySnapshots().catch(() => [] as TopologySnapshotMeta[]),
-        atlasApi.listWorkspaces().catch(() => [] as Workspace[]),
-        atlasApi.getAuthMe().catch(() => null as AuthMe | null),
-        atlasApi.listFlows().catch(() => [] as UserFlow[]),
-      ]);
+      const [topo, drafts, heuristics, codeBindings, scrapers, relSnaps, wsList, me, flowList, teleSummary] =
+        await Promise.all([
+          atlasApi.getTopology(),
+          atlasApi.listDrafts(),
+          atlasApi.getHeuristics().catch(() => [] as HeuristicFinding[]),
+          atlasApi.getBindings().catch(() => [] as ResourceBinding[]),
+          atlasApi.getScrapeStatus().catch(() => [] as ScrapeTargetStatus[]),
+          atlasApi.listTopologySnapshots().catch(() => [] as TopologySnapshotMeta[]),
+          atlasApi.listWorkspaces().catch(() => [] as Workspace[]),
+          atlasApi.getAuthMe().catch(() => null as AuthMe | null),
+          atlasApi.listFlows().catch(() => [] as UserFlow[]),
+          atlasApi.getTelemetrySummary().catch(() => null as TelemetrySummary | null),
+        ]);
+      if (gen !== loadGenRef.current) return;
+      if (!initialDemoRedirectRef.current) {
+        initialDemoRedirectRef.current = true;
+        if (
+          !link.workspace &&
+          activeWorkspaceIdRef.current === "default" &&
+          topo.services.length === 0 &&
+          topo.containers.length === 0 &&
+          wsList.some((w) => w.id === "demo")
+        ) {
+          setApiWorkspace("demo");
+          activeWorkspaceIdRef.current = "demo";
+          setActiveWorkspaceId("demo");
+          void loadAll();
+          return;
+        }
+      }
       setTopology(topo);
       setBoards(drafts);
       setFindings(heuristics);
@@ -183,8 +211,9 @@ export const App: React.FC = () => {
       setWorkspaces(wsList);
       setAuthMe(me);
       setFlows(flowList);
-      atlasApi.getTelemetrySummary().then(setTelemetrySummary).catch(() => {});
+      setTelemetrySummary(teleSummary);
     } catch (err) {
+      if (gen !== loadGenRef.current) return;
       showToast(`Failed to load topology: ${(err as Error).message}`);
     }
   }, [showToast]);
@@ -196,6 +225,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!liveRefresh) return;
     const id = window.setInterval(() => {
+      const gen = loadGenRef.current;
       void Promise.all([
         atlasApi.getTopology(),
         atlasApi.getHeuristics().catch(() => [] as HeuristicFinding[]),
@@ -203,6 +233,7 @@ export const App: React.FC = () => {
         atlasApi.getTelemetrySummary().catch(() => null as TelemetrySummary | null),
       ])
         .then(([topo, heuristics, codeBindings, teleSummary]) => {
+          if (gen !== loadGenRef.current) return;
           setTopology(topo);
           setFindings(heuristics);
           setBindings(codeBindings);
@@ -598,6 +629,14 @@ export const App: React.FC = () => {
   }, []);
 
   const handleSeedDemo = async () => {
+    if (
+      (topology.services.length > 0 || topology.containers.length > 0) &&
+      !window.confirm(
+        "Load Demo Architecture? This will replace all existing services and edges in the current workspace."
+      )
+    ) {
+      return;
+    }
     setIsBusy(true);
     try {
       const topo = await atlasApi.seedDemo();
@@ -609,6 +648,33 @@ export const App: React.FC = () => {
       showToast("Loaded demo architecture (Service A, Service B, Redis, Kafka, PostgreSQL)");
     } catch (err) {
       showToast(`Error: ${(err as Error).message}`);
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleResetWorkspace = async () => {
+    if (
+      !window.confirm(
+        "Reset workspace? This will permanently clear all services, containers, edges, and live telemetry in the current workspace."
+      )
+    ) {
+      return;
+    }
+    setIsBusy(true);
+    try {
+      await atlasApi.resetTopology();
+      setTopology(EMPTY_TOPOLOGY);
+      setSelection(null);
+      setFocusTarget(null);
+      setActiveBoardId(null);
+      setTelemetrySummary(null);
+      setHighlightedTraceId(null);
+      setHighlightedTraceNodes([]);
+      await refreshDerived();
+      showToast("Workspace cleared");
+    } catch (err) {
+      showToast(`Reset failed: ${(err as Error).message}`);
     } finally {
       setIsBusy(false);
     }
@@ -650,11 +716,13 @@ export const App: React.FC = () => {
 
   const handleSelectWorkspace = async (workspaceId: string) => {
     setApiWorkspace(workspaceId);
+    activeWorkspaceIdRef.current = workspaceId;
     setActiveWorkspaceId(workspaceId);
     setActiveBoardId(null);
     setActiveDiff(null);
     setFocusTarget(null);
     setSelection(null);
+    setTelemetrySummary(null);
     await loadAll();
     showToast(`Switched workspace: ${workspaceId}`);
   };
@@ -665,11 +733,13 @@ export const App: React.FC = () => {
       const created = await atlasApi.createWorkspace(name);
       setWorkspaces((prev) => [...prev, created]);
       setApiWorkspace(created.id);
+      activeWorkspaceIdRef.current = created.id;
       setActiveWorkspaceId(created.id);
       setActiveBoardId(null);
       setActiveDiff(null);
       setFocusTarget(null);
       setSelection(null);
+      setTelemetrySummary(null);
       await loadAll();
       showToast(`Created workspace: ${created.name}`);
     } catch (err) {
@@ -683,9 +753,15 @@ export const App: React.FC = () => {
     if (!activeBoard) return;
     setSavingBoard(true);
     try {
-      await atlasApi.saveDraft(activeBoard);
+      const { shareToken: _st, isShared: _is, ...cleanBoard } = activeBoard;
+      await atlasApi.saveDraft(cleanBoard);
       const res = await atlasApi.shareDraft(activeBoard.id);
-      setBoards((prev) => prev.map((b) => (b.id === res.draft.id ? res.draft : b)));
+      const boardWithOneTimeToken: DraftOverlay = {
+        ...res.draft,
+        isShared: true,
+        shareToken: res.shareToken,
+      };
+      setBoards((prev) => prev.map((b) => (b.id === boardWithOneTimeToken.id ? boardWithOneTimeToken : b)));
       const fullUrl = `${window.location.origin}${res.shareUrl}`;
       void navigator.clipboard?.writeText(fullUrl).catch(() => {});
       showToast("Read-only share link created & copied");
@@ -751,7 +827,8 @@ export const App: React.FC = () => {
     if (!activeBoard) return;
     setSavingBoard(true);
     try {
-      const saved = await atlasApi.saveDraft(activeBoard);
+      const { shareToken: _st, isShared: _is, ...cleanBoard } = activeBoard;
+      const saved = await atlasApi.saveDraft(cleanBoard);
       setBoards((prev) => prev.map((b) => (b.id === saved.id ? saved : b)));
       setBoardDirty(false);
       showToast(`Saved board "${saved.name}"`);
@@ -1199,6 +1276,7 @@ export const App: React.FC = () => {
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
           onSeedDemo={handleSeedDemo}
+          onResetWorkspace={() => void handleResetWorkspace()}
           onUploadCompose={handleUploadCompose}
           onUploadKubernetes={handleUploadKubernetes}
           onExportPng={handleExportPng}
@@ -1577,12 +1655,31 @@ export const App: React.FC = () => {
                 setActiveDomain(d);
                 showToast(`Drilled into domain: ${d}`);
               }}
-              safeInsets={{
-                top: 76,
-                right: inspectorOpen && !embedMode ? 340 : 24,
-                bottom: telemetryOpen && !embedMode ? compactTelemetryHeight + 32 : 76,
-                left: explorerOpen && !embedMode ? 272 : !isReadOnly ? 68 : 24,
-              }}
+              safeInsets={(() => {
+                const EXPLORER_W = 280;
+                const EXPLORER_LEFT = 16;
+                const PALETTE_LEFT_SHIFTED = 308;
+                const PALETTE_W = 44;
+                const DOCK_H = 40;
+                const DOCK_GAP = 16;
+                const PANEL_GAP = 16;
+                return {
+                  top: embedMode ? 24 : 76,
+                  right: inspectorOpen && !embedMode ? 16 + 312 + PANEL_GAP : 24,
+                  bottom: telemetryOpenVisible
+                    ? compactTelemetryHeight + 32 + DOCK_H + DOCK_GAP
+                    : 76,
+                  left: embedMode
+                    ? 24
+                    : explorerOpen && !isReadOnly
+                      ? PALETTE_LEFT_SHIFTED + PALETTE_W + PANEL_GAP
+                      : explorerOpen
+                        ? EXPLORER_LEFT + EXPLORER_W + PANEL_GAP
+                        : !isReadOnly
+                          ? 14 + PALETTE_W + PANEL_GAP
+                          : 24,
+                };
+              })()}
               explorerOpen={explorerOpen && !embedMode}
               boardDirty={boardDirty}
               boardInfoOpen={inspectorOpen && !selection}

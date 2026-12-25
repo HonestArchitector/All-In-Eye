@@ -12,12 +12,53 @@ import (
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
 )
 
-// Options configures memory limits for the in-memory bounded RingBuffer.
+// Options configures memory limits and payload retention for the in-memory bounded RingBuffer.
 type Options struct {
-	MaxTraces      int
-	MaxLogs        int
-	MaxErrorGroups int
+	MaxWorkspaces        int
+	MaxTraces            int
+	MaxSpansPerTrace     int
+	MaxLogs              int
+	MaxErrorGroups       int
+	MaxAttributesPerItem int
+	MaxAttributeValueLen int
+	MaxLogBodyLen        int
+	MaxStacktraceLen     int
+	StoreRawLogs         bool
 }
+
+var safeTelemetryAttributes = map[string]struct{}{
+	"http.method":                {},
+	"http.request.method":        {},
+	"http.route":                 {},
+	"http.response.status_code":  {},
+	"http.status_code":           {},
+	"url.path":                   {},
+	"db.system":                  {},
+	"db.operation":               {},
+	"db.operation.name":          {},
+	"db.collection.name":         {},
+	"db.sql.table":               {},
+	"db.name":                    {},
+	"messaging.system":           {},
+	"messaging.destination":      {},
+	"messaging.destination.name": {},
+	"messaging.operation":        {},
+	"messaging.operation.name":   {},
+	"rpc.system":                 {},
+	"rpc.service":                {},
+	"rpc.method":                 {},
+	"peer.service":               {},
+	"server.address":             {},
+	"error":                      {},
+	"error.type":                 {},
+	"exception.type":             {},
+	"service.name":               {},
+	"service.namespace":          {},
+	"k8s.namespace.name":         {},
+	"log.level":                  {},
+}
+
+const redactedLogBody = "[redacted: telemetry.storeRawLogs=false]"
 
 // RingBuffer stores bounded recent traces, logs, error groups, and RED telemetry per workspace.
 type RingBuffer struct {
@@ -34,14 +75,32 @@ type wsBuffer struct {
 }
 
 func NewRingBuffer(opts Options) *RingBuffer {
+	if opts.MaxWorkspaces <= 0 {
+		opts.MaxWorkspaces = 256
+	}
 	if opts.MaxTraces <= 0 {
 		opts.MaxTraces = 2000
+	}
+	if opts.MaxSpansPerTrace <= 0 {
+		opts.MaxSpansPerTrace = 256
 	}
 	if opts.MaxLogs <= 0 {
 		opts.MaxLogs = 5000
 	}
 	if opts.MaxErrorGroups <= 0 {
 		opts.MaxErrorGroups = 1000
+	}
+	if opts.MaxAttributesPerItem <= 0 {
+		opts.MaxAttributesPerItem = 32
+	}
+	if opts.MaxAttributeValueLen <= 0 {
+		opts.MaxAttributeValueLen = 512
+	}
+	if opts.MaxLogBodyLen <= 0 {
+		opts.MaxLogBodyLen = 2048
+	}
+	if opts.MaxStacktraceLen <= 0 {
+		opts.MaxStacktraceLen = 2048
 	}
 	return &RingBuffer{
 		opts:       opts,
@@ -55,6 +114,9 @@ func (b *RingBuffer) ws(workspaceID string) *wsBuffer {
 	}
 	w, ok := b.workspaces[workspaceID]
 	if !ok {
+		if len(b.workspaces) >= b.opts.MaxWorkspaces {
+			return nil
+		}
 		w = &wsBuffer{
 			traces: make(map[string][]domain.TraceSpan),
 			errors: make(map[string]*domain.ErrorGroup),
@@ -64,57 +126,210 @@ func (b *RingBuffer) ws(workspaceID string) *wsBuffer {
 	return w
 }
 
+// Reset clears all buffered traces, logs, and error groups for a workspace.
+func (b *RingBuffer) Reset(workspaceID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.workspaces, defaultWS(workspaceID))
+}
+
+// RecordSpans stores normalized trace spans, applying cardinality caps and StoreRawLogs filtering.
 func (b *RingBuffer) RecordSpans(workspaceID string, spans []domain.TraceSpan) {
+	b.recordSpans(workspaceID, spans, !b.opts.StoreRawLogs)
+}
+
+// RecordDemoData stores synthetic demo telemetry while preserving readable demo text regardless of StoreRawLogs.
+// All cardinality and size caps are still enforced.
+func (b *RingBuffer) RecordDemoData(workspaceID string, spans []domain.TraceSpan, logs []domain.LogRecord) {
+	b.recordSpans(workspaceID, spans, false)
+	b.recordLogs(workspaceID, logs, false)
+}
+
+func (b *RingBuffer) recordSpans(workspaceID string, spans []domain.TraceSpan, redactRaw bool) {
 	if len(spans) == 0 {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.ws(workspaceID)
+	if w == nil {
+		return
+	}
 
 	for _, sp := range spans {
 		if sp.TraceID == "" {
 			continue
 		}
-		if _, exists := w.traces[sp.TraceID]; !exists {
+		sp.TraceID = truncate(sp.TraceID, b.opts.MaxAttributeValueLen)
+		sp.SpanID = truncate(sp.SpanID, b.opts.MaxAttributeValueLen)
+		sp.Operation = truncate(sp.Operation, b.opts.MaxAttributeValueLen)
+
+		existingSpans, exists := w.traces[sp.TraceID]
+		if !exists {
 			w.traceOrder = append(w.traceOrder, sp.TraceID)
 			if len(w.traceOrder) > b.opts.MaxTraces {
 				evict := w.traceOrder[0]
 				w.traceOrder = w.traceOrder[1:]
 				delete(w.traces, evict)
 			}
+		} else {
+			if sp.SpanID != "" && containsSpanID(existingSpans, sp.SpanID) {
+				continue
+			}
+			if len(existingSpans) >= b.opts.MaxSpansPerTrace {
+				continue
+			}
 		}
-		w.traces[sp.TraceID] = append(w.traces[sp.TraceID], sp)
+
+		stacktrace := ""
+		if !redactRaw && sp.Attributes != nil {
+			stacktrace = truncate(attrFold(sp.Attributes, "exception.stacktrace"), b.opts.MaxStacktraceLen)
+		}
+		sp.Attributes = b.sanitizeAttributes(sp.Attributes, redactRaw)
+		if redactRaw {
+			if sp.Status == "error" {
+				sp.ErrorMessage = truncate(firstNonEmpty(
+					attrFold(sp.Attributes, "error.type"),
+					attrFold(sp.Attributes, "exception.type"),
+					"span error",
+				), b.opts.MaxAttributeValueLen)
+			} else {
+				sp.ErrorMessage = ""
+			}
+		} else {
+			sp.ErrorMessage = truncate(sp.ErrorMessage, b.opts.MaxAttributeValueLen)
+		}
+		w.traces[sp.TraceID] = append(existingSpans, sp)
 
 		if sp.Status == "error" {
 			msg := sp.ErrorMessage
 			if msg == "" {
 				msg = sp.Operation + " failed"
 			}
-			b.recordErrorLocked(w, sp.ServiceID, sp.ServiceName, sp.Operation+": "+msg, msg, sp.TraceID, sp.Attributes["exception.stacktrace"], sp.StartTime)
+			b.recordErrorLocked(w, sp.ServiceID, sp.ServiceName, sp.Operation+": "+msg, msg, sp.TraceID, stacktrace, sp.StartTime)
 		}
 	}
 }
 
+func containsSpanID(spans []domain.TraceSpan, spanID string) bool {
+	for _, existing := range spans {
+		if existing.SpanID == spanID {
+			return true
+		}
+	}
+	return false
+}
+
+// RecordLogs stores normalized log records, applying length/attribute caps and StoreRawLogs redaction.
 func (b *RingBuffer) RecordLogs(workspaceID string, logs []domain.LogRecord) {
+	b.recordLogs(workspaceID, logs, !b.opts.StoreRawLogs)
+}
+
+func (b *RingBuffer) recordLogs(workspaceID string, logs []domain.LogRecord, redactRaw bool) {
 	if len(logs) == 0 {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	w := b.ws(workspaceID)
+	if w == nil {
+		return
+	}
 
 	for _, rec := range logs {
+		stacktrace := ""
+		if !redactRaw && rec.Attributes != nil {
+			stacktrace = truncate(attrFold(rec.Attributes, "stacktrace"), b.opts.MaxStacktraceLen)
+		}
+		rec.Attributes = b.sanitizeAttributes(rec.Attributes, redactRaw)
+		if redactRaw {
+			rec.Body = redactedLogBody
+		} else {
+			rec.Body = truncate(rec.Body, b.opts.MaxLogBodyLen)
+		}
+
 		w.logs = append(w.logs, rec)
 		sev := strings.ToUpper(rec.Severity)
 		if sev == "ERROR" || sev == "FATAL" {
-			sig := rec.Service + ": " + truncate(rec.Body, 96)
-			b.recordErrorLocked(w, rec.ServiceID, rec.Service, sig, rec.Body, rec.TraceID, rec.Attributes["stacktrace"], rec.Timestamp)
+			var sig string
+			if redactRaw {
+				errDetail := firstNonEmpty(attrFold(rec.Attributes, "error.type"), rec.Severity)
+				sig = rec.Service + ": " + errDetail
+			} else {
+				sig = rec.Service + ": " + truncate(rec.Body, 96)
+			}
+			b.recordErrorLocked(w, rec.ServiceID, rec.Service, sig, rec.Body, rec.TraceID, stacktrace, rec.Timestamp)
 		}
 	}
 	if len(w.logs) > b.opts.MaxLogs {
-		w.logs = w.logs[len(w.logs)-b.opts.MaxLogs:]
+		if cap(w.logs) > b.opts.MaxLogs*2 {
+			compacted := make([]domain.LogRecord, b.opts.MaxLogs)
+			copy(compacted, w.logs[len(w.logs)-b.opts.MaxLogs:])
+			w.logs = compacted
+		} else {
+			w.logs = w.logs[len(w.logs)-b.opts.MaxLogs:]
+		}
 	}
+}
+
+func (b *RingBuffer) sanitizeAttributes(attrs map[string]string, redactRaw bool) map[string]string {
+	if len(attrs) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(attrs))
+	for k := range attrs {
+		if redactRaw {
+			lk := strings.ToLower(k)
+			if lk == "exception.stacktrace" || lk == "stacktrace" {
+				continue
+			}
+			if _, ok := safeTelemetryAttributes[lk]; !ok {
+				continue
+			}
+		}
+		keys = append(keys, k)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	if len(keys) > b.opts.MaxAttributesPerItem {
+		sort.Strings(keys)
+		keys = keys[:b.opts.MaxAttributesPerItem]
+	}
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		maxLen := b.opts.MaxAttributeValueLen
+		lk := strings.ToLower(k)
+		if !redactRaw && (lk == "exception.stacktrace" || lk == "stacktrace") {
+			maxLen = b.opts.MaxStacktraceLen
+		}
+		out[k] = truncate(attrs[k], maxLen)
+	}
+	return out
+}
+
+func attrFold(attrs map[string]string, target string) string {
+	if len(attrs) == 0 {
+		return ""
+	}
+	if v, ok := attrs[target]; ok {
+		return v
+	}
+	for k, v := range attrs {
+		if strings.EqualFold(k, target) {
+			return v
+		}
+	}
+	return ""
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 func (b *RingBuffer) recordErrorLocked(
@@ -526,8 +741,12 @@ func percentile(values []float64, p float64) float64 {
 }
 
 func truncate(s string, max int) string {
-	if len(s) <= max {
+	if max <= 0 || len(s) <= max {
 		return s
 	}
-	return s[:max] + "..."
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "..."
 }

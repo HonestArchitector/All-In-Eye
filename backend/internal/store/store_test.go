@@ -132,14 +132,17 @@ func TestMultiTenantWorkspaceIsolationAndSharing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("set share token: %v", err)
 	}
-	if shared.ShareToken != "tok-abc123" {
-		t.Fatalf("expected shareToken tok-abc123, got %q", shared.ShareToken)
+	if !shared.IsShared || shared.ShareToken != "" {
+		t.Fatalf("expected IsShared=true and empty ShareToken, got isShared=%v shareToken=%q", shared.IsShared, shared.ShareToken)
 	}
 
 	// Lookup shared draft without workspace context (public link)
 	view, err := repo.GetSharedDraft(ctx, "tok-abc123")
 	if err != nil {
 		t.Fatalf("get shared draft: %v", err)
+	}
+	if !view.Draft.IsShared || view.Draft.ShareToken != "" {
+		t.Fatalf("expected shared draft view to hide ShareToken, got isShared=%v shareToken=%q", view.Draft.IsShared, view.Draft.ShareToken)
 	}
 	if view.WorkspaceID != "payments" || view.WorkspaceName != "Payments Squad" {
 		t.Fatalf("unexpected workspace in shared view: %+v", view)

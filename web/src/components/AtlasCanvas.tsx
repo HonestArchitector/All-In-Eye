@@ -17,15 +17,21 @@ import type {
 import {
   computeConnectorGeometry,
   formatEdgeBadge,
+  formatRawEdgeBadge,
+  resolveEdgeLabelPositions,
+  routeAllConnectors,
   shouldShowEdgeBadge,
+  type ColumnBounds,
 } from "../layout/connectors";
 import type { AtlasLayoutResult, Rect } from "../layout/style2Layout";
 import {
   centerPointInSafeArea,
   fitBoundsInSafeArea,
+  isBoundsClippedBySafeArea,
   zoomAroundPoint,
   type SafeAreaInsets,
   type ViewportTransform,
+  type WorldBounds,
 } from "../layout/viewport";
 import { ATLAS_THEME_TOKENS } from "../theme/tokens";
 import { BoardToolPalette, type BoardEditorTool } from "./BoardToolPalette";
@@ -296,14 +302,18 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     onRemoveDraftNote,
   ]);
 
-  // Auto-center & fit view whenever focus target or topology structure changes.
-  useEffect(() => {
-    setViewport({ x: 0, y: 0, zoom: 1 });
-  }, [layoutResetKey]);
-
-  const removedEdges = new Set(draft.removedEdges);
+  const removedEdges = useMemo(() => new Set(draft.removedEdges), [draft.removedEdges]);
   const query = search.trim().toLowerCase();
   const matchesSearch = (text: string) => !query || text.toLowerCase().includes(query);
+
+  const selectedId =
+    selection?.type === "service"
+      ? selection.service.id
+      : selection?.type === "resource"
+        ? selection.resource.id
+        : selection?.type === "edge"
+          ? selection.edge.id
+          : null;
 
   const tokens = ATLAS_THEME_TOKENS[theme];
   const palette = tokens.containers;
@@ -332,35 +342,321 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     return { resourceIdSet: ids, parentContainerByItem: parents };
   }, [layout.containers]);
 
-  const getObstaclesForEdge = (fromId: string, toId: string): Rect[] => {
-    const fromParent = parentContainerByItem.get(fromId);
-    const toParent = parentContainerByItem.get(toId);
-    const obstacles: Rect[] = [];
+  const getObstaclesForEdge = useMemo(
+    () => (fromId: string, toId: string): Rect[] => {
+      const fromParent = parentContainerByItem.get(fromId);
+      const toParent = parentContainerByItem.get(toId);
+      const obstacles: Rect[] = [];
 
-    for (const s of layout.services) {
-      if (s.service.id !== fromId && s.service.id !== toId) {
-        obstacles.push(s.rect);
-      }
-    }
-    for (const c of layout.containers) {
-      const cid = c.container.id;
-      if (cid !== fromId && cid !== toId && cid !== fromParent && cid !== toParent) {
-        obstacles.push(c.rect);
-      }
-      for (const item of c.items) {
-        if (item.id !== fromId && item.id !== toId) {
-          obstacles.push(item.rect);
+      for (const s of layout.services) {
+        if (s.service.id !== fromId && s.service.id !== toId) {
+          obstacles.push(s.rect);
         }
       }
-    }
-    return obstacles;
-  };
+      for (const c of layout.containers) {
+        const cid = c.container.id;
+        if (cid !== fromId && cid !== toId && cid !== fromParent && cid !== toParent) {
+          obstacles.push(c.rect);
+        }
+        for (const item of c.items) {
+          if (item.id !== fromId && item.id !== toId) {
+            obstacles.push(item.rect);
+          }
+        }
+      }
+      return obstacles;
+    },
+    [layout.services, layout.containers, parentContainerByItem]
+  );
 
   // Combine live node rects with draft node rects so draft edges can connect to both.
-  const allRects = new Map<string, Rect>(layout.nodeRects);
-  for (const dn of draft.addedNodes) {
-    allRects.set(dn.id, { x: dn.x, y: dn.y, w: 164, h: 56 });
-  }
+  const allRects = useMemo(() => {
+    const map = new Map<string, Rect>(layout.nodeRects);
+    for (const dn of draft.addedNodes) {
+      map.set(dn.id, { x: dn.x, y: dn.y, w: 164, h: 56 });
+    }
+    return map;
+  }, [layout.nodeRects, draft.addedNodes]);
+
+  const isEdgeCritical = useMemo(
+    () => (edge: Edge): boolean =>
+      getEdgeHealthStatus(edge).status === "critical" ||
+      (!readOnly && removedEdges.has(edge.id)) ||
+      diffEdgeStatus?.[edge.id] === "removed",
+    [readOnly, removedEdges, diffEdgeStatus]
+  );
+
+  const routedEdges = useMemo(() => {
+    let colBounds: ColumnBounds | undefined;
+    if (layout.services.length > 0) {
+      const minX = Math.min(...layout.services.map((s) => s.rect.x));
+      const maxX = Math.max(...layout.services.map((s) => s.rect.x));
+      if (maxX - minX > 200) {
+        const leftCol = layout.services.filter((s) => s.rect.x <= minX + 24);
+        const rightCol = layout.services.filter((s) => s.rect.x >= maxX - 24);
+        colBounds = {
+          leftColMaxX: Math.max(...leftCol.map((s) => s.rect.x + s.rect.w)),
+          rightColMinX: Math.min(...rightCol.map((s) => s.rect.x)),
+        };
+      }
+    }
+    const inputs = layout.edges.map(({ edge, fromId, toId, fromRect, toRect }) => ({
+      id: edge.id,
+      fromId,
+      toId,
+      fromRect,
+      toRect,
+      fromIsResource: resourceIdSet.has(fromId),
+      obstacles: getObstaclesForEdge(fromId, toId),
+      isCritical: isEdgeCritical(edge),
+    }));
+    return routeAllConnectors(inputs, colBounds);
+  }, [layout.edges, layout.services, resourceIdSet, getObstaclesForEdge, isEdgeCritical]);
+
+  const cardObstacles = useMemo(
+    () => [...layout.services.map((s) => s.rect), ...layout.containers.map((c) => c.rect)],
+    [layout.services, layout.containers]
+  );
+
+  // Default badge placement (independent of hover/lowDetail) powers stable safe-fit bounds.
+  const defaultBadgePositions = useMemo(() => {
+    const allSegs = layout.edges.map(({ edge }) => {
+      const geom = routedEdges.get(edge.id);
+      return {
+        id: edge.id,
+        points: geom?.points ?? [],
+        isCritical: isEdgeCritical(edge),
+      };
+    });
+    const badgeInputs = layout.edges
+      .map(({ edge }) => {
+        const geom = routedEdges.get(edge.id);
+        const badge = formatEdgeBadge(edge);
+        if (!geom || !badge || !shouldShowEdgeBadge(layout.edges.length, false, false)) {
+          return null;
+        }
+        const isCritical = isEdgeCritical(edge);
+        const badgeW = Math.max(40, Math.round(badge.length * 6.5 + 14));
+        return {
+          id: edge.id,
+          points: geom.points,
+          x: geom.labelX,
+          y: geom.labelY,
+          w: badgeW,
+          h: 19,
+          isCritical,
+          priority: isCritical ? 10 : 0,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+    const resolved = resolveEdgeLabelPositions(badgeInputs, cardObstacles, allSegs);
+    return badgeInputs.map((b) => {
+      const pos = resolved.get(b.id) ?? { x: b.x, y: b.y };
+      return { id: b.id, x: pos.x, y: pos.y, w: b.w };
+    });
+  }, [layout.edges, routedEdges, cardObstacles, isEdgeCritical]);
+
+  const edgeRenderState = useMemo(() => {
+    const preparedEdges = layout.edges.map((pe) => {
+      const { edge, fromId, toId } = pe;
+      const geom = routedEdges.get(edge.id)!;
+      const diffStatus = diffEdgeStatus?.[edge.id];
+      const isDiffAdded = diffStatus === "added";
+      const isDiffRemoved = diffStatus === "removed";
+      const isDiffUnchanged = Boolean(diffEdgeStatus) && diffStatus === "unchanged";
+      const removed = (!readOnly && removedEdges.has(edge.id)) || isDiffRemoved;
+      const selected = selectedId === edge.id;
+      const isHovered = hoveredNodeId !== null && (fromId === hoveredNodeId || toId === hoveredNodeId);
+      const highlighted = selected || isHovered;
+      const dimmed = (hoveredNodeId !== null && !isHovered && !selected) || (isDiffUnchanged && !highlighted);
+      const rawBadge = formatRawEdgeBadge(edge);
+      const badge = formatEdgeBadge(edge);
+      const showBadge =
+        !lowDetail &&
+        badge !== null &&
+        shouldShowEdgeBadge(layout.edges.length, highlighted, dimmed);
+      const badgeW = badge ? Math.max(40, Math.round(badge.length * 6.5 + 14)) : 0;
+      const edgeHealth = getEdgeHealthStatus(edge);
+      const isCritical = isEdgeCritical(edge);
+      return {
+        pe,
+        geom,
+        diffStatus,
+        isDiffAdded,
+        isDiffRemoved,
+        removed,
+        selected,
+        isHovered,
+        highlighted,
+        dimmed,
+        rawBadge,
+        badge,
+        showBadge,
+        badgeW,
+        edgeHealth,
+        isCritical,
+      };
+    });
+
+    const allSegs = preparedEdges.map((e) => ({
+      id: e.pe.edge.id,
+      points: e.geom.points,
+      isCritical: e.isCritical,
+    }));
+
+    const resolvedBadges = resolveEdgeLabelPositions(
+      preparedEdges
+        .filter((e) => e.showBadge && e.badge)
+        .map((e) => ({
+          id: e.pe.edge.id,
+          points: e.geom.points,
+          x: e.geom.labelX,
+          y: e.geom.labelY,
+          w: e.badgeW,
+          h: 19,
+          isCritical: e.isCritical,
+          priority: e.isCritical ? 10 : 0,
+        })),
+      cardObstacles,
+      allSegs
+    );
+
+    return { preparedEdges, resolvedBadges };
+  }, [layout.edges, routedEdges, cardObstacles, diffEdgeStatus, readOnly, removedEdges, selectedId, hoveredNodeId, lowDetail]);
+
+  const contentBounds = useMemo<WorldBounds | null>(() => {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const include = (x0: number, y0: number, x1: number, y1: number) => {
+      if (x0 < minX) minX = x0;
+      if (y0 < minY) minY = y0;
+      if (x1 > maxX) maxX = x1;
+      if (y1 > maxY) maxY = y1;
+    };
+    for (const r of allRects.values()) {
+      include(r.x, r.y, r.x + r.w, r.y + r.h);
+    }
+    for (const geom of routedEdges.values()) {
+      include(geom.bounds.minX, geom.bounds.minY, geom.bounds.maxX, geom.bounds.maxY);
+    }
+    for (const b of defaultBadgePositions) {
+      include(b.x - b.w / 2, b.y - 9.5, b.x + b.w / 2, b.y + 9.5);
+    }
+    if (!Number.isFinite(minX)) return null;
+    return { minX, minY, maxX, maxY };
+  }, [allRects, routedEdges, defaultBadgePositions]);
+
+  const hasUserPannedRef = useRef(false);
+  const contentBoundsRef = useRef<WorldBounds | null>(contentBounds);
+  const safeInsetsRef = useRef<SafeAreaInsets>(safeInsets);
+  const viewportRef = useRef<ViewportTransform>(viewport);
+  const canvasSizeRef = useRef({ w: layout.canvasWidth, h: layout.canvasHeight });
+
+  contentBoundsRef.current = contentBounds;
+  safeInsetsRef.current = safeInsets;
+  viewportRef.current = viewport;
+  canvasSizeRef.current = { w: layout.canvasWidth, h: layout.canvasHeight };
+
+  const applyViewportIfChanged = (next: ViewportTransform) => {
+    setViewport((prev) => {
+      if (
+        Math.abs(prev.x - next.x) < 0.5 &&
+        Math.abs(prev.y - next.y) < 0.5 &&
+        Math.abs(prev.zoom - next.zoom) < 0.001
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  };
+
+  const computeSafeFit = (): ViewportTransform => {
+    const bounds = contentBoundsRef.current;
+    if (!bounds) {
+      return { x: 0, y: 0, zoom: 1 };
+    }
+    const svgBox = svgRef.current?.getBoundingClientRect();
+    const screenW = svgBox?.width || window.innerWidth;
+    const screenH = svgBox?.height || window.innerHeight;
+    return fitBoundsInSafeArea(
+      bounds,
+      canvasSizeRef.current.w,
+      canvasSizeRef.current.h,
+      screenW,
+      screenH,
+      safeInsetsRef.current
+    );
+  };
+
+  // Auto-fit when focus target or topology structure changes.
+  useEffect(() => {
+    hasUserPannedRef.current = false;
+    const raf = window.requestAnimationFrame(() => {
+      applyViewportIfChanged(computeSafeFit());
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [layoutResetKey]);
+
+  // Re-fit when safe area or mode changes if the user hasn't manually panned/zoomed or content is clipped.
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      const bounds = contentBoundsRef.current;
+      if (!bounds) return;
+      const svgBox = svgRef.current?.getBoundingClientRect();
+      const screenW = svgBox?.width || window.innerWidth;
+      const screenH = svgBox?.height || window.innerHeight;
+      const clipped = isBoundsClippedBySafeArea(
+        bounds,
+        canvasSizeRef.current.w,
+        canvasSizeRef.current.h,
+        screenW,
+        screenH,
+        safeInsetsRef.current,
+        viewportRef.current
+      );
+      if (!hasUserPannedRef.current || clipped) {
+        applyViewportIfChanged(computeSafeFit());
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [safeInsets.top, safeInsets.right, safeInsets.bottom, safeInsets.left, readOnly, contentBounds, layout.canvasWidth, layout.canvasHeight]);
+
+  // Observe SVG viewport resizes (rAF-coalesced) so layout stays inside safe area.
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let rafId = 0;
+    const observer = new ResizeObserver(() => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const bounds = contentBoundsRef.current;
+        if (!bounds) return;
+        const svgBox = el.getBoundingClientRect();
+        const screenW = svgBox.width || window.innerWidth;
+        const screenH = svgBox.height || window.innerHeight;
+        const clipped = isBoundsClippedBySafeArea(
+          bounds,
+          canvasSizeRef.current.w,
+          canvasSizeRef.current.h,
+          screenW,
+          screenH,
+          safeInsetsRef.current,
+          viewportRef.current
+        );
+        if (!hasUserPannedRef.current || clipped) {
+          applyViewportIfChanged(computeSafeFit());
+        }
+      });
+    });
+    observer.observe(el);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [svgRef]);
 
   useEffect(() => {
     const el = svgRef.current;
@@ -379,6 +675,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
         focalX = svgPt.x;
         focalY = svgPt.y;
       }
+      hasUserPannedRef.current = true;
       setViewport((prev) => zoomAroundPoint(prev, prev.zoom * factor, focalX, focalY, 0.4, 2.2));
     };
     el.addEventListener("wheel", onWheel, { passive: false });
@@ -563,6 +860,9 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     const dy = svgDy / viewport.zoom;
 
     if (d.kind === "pan") {
+      if (d.moved) {
+        hasUserPannedRef.current = true;
+      }
       setViewport((prev) => ({ ...prev, x: d.originX + svgDx, y: d.originY + svgDy }));
     } else if (d.kind === "node" && d.id) {
       const snapped = findSnapWithGuides(d.id, d.originX + dx, d.originY + dy);
@@ -615,38 +915,13 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     onSelect({ type: "edge", edge });
   };
 
-  const computeSafeFit = () => {
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const r of allRects.values()) {
-      if (r.x < minX) minX = r.x;
-      if (r.y < minY) minY = r.y;
-      if (r.x + r.w > maxX) maxX = r.x + r.w;
-      if (r.y + r.h > maxY) maxY = r.y + r.h;
-    }
-    if (!Number.isFinite(minX)) {
-      return { x: 0, y: 0, zoom: 1 };
-    }
-    const svgBox = svgRef.current?.getBoundingClientRect();
-    const screenW = svgBox?.width || window.innerWidth;
-    const screenH = svgBox?.height || window.innerHeight;
-    return fitBoundsInSafeArea(
-      { minX, minY, maxX, maxY },
-      layout.canvasWidth,
-      layout.canvasHeight,
-      screenW,
-      screenH,
-      safeInsets
-    );
-  };
-
   const handleFitView = () => {
+    hasUserPannedRef.current = false;
     setViewport(computeSafeFit());
   };
 
   const handleResetZoom100 = () => {
+    hasUserPannedRef.current = true;
     setViewport((prev) =>
       zoomAroundPoint(prev, 1, layout.canvasWidth / 2, layout.canvasHeight / 2, 0.4, 2.2)
     );
@@ -656,6 +931,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     if (!centerNodeRequest) return;
     const r = allRects.get(centerNodeRequest.id);
     if (!r) return;
+    hasUserPannedRef.current = true;
     const svgBox = svgRef.current?.getBoundingClientRect();
     const screenW = svgBox?.width || window.innerWidth;
     const screenH = svgBox?.height || window.innerHeight;
@@ -674,6 +950,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   }, [centerNodeRequest]);
 
   const handleStepZoom = (delta: number) => {
+    hasUserPannedRef.current = true;
     setViewport((prev) =>
       zoomAroundPoint(prev, prev.zoom + delta, layout.canvasWidth / 2, layout.canvasHeight / 2, 0.4, 2.2)
     );
@@ -795,6 +1072,15 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
               floodOpacity={String(tokens.shadowOpacity)}
             />
           </filter>
+          <filter id="pill-shadow" x="-16%" y="-25%" width="132%" height="160%">
+            <feDropShadow
+              dx="0"
+              dy="1"
+              stdDeviation="1.5"
+              floodColor={tokens.shadowColor}
+              floodOpacity={theme === "light" ? "0.08" : "0.28"}
+            />
+          </filter>
 
           <marker id="arrow-end" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={edgeColor} />
@@ -848,7 +1134,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
             const cStyle = palette[container.kind] ?? palette.other;
             const dimmed = query.length > 0 && !matchesSearch(container.name) && !items.some((i) => matchesSearch(i.label));
             const hasFolded = items.some((i) => i.kind === "folded");
-            const showCount = container.resources.length >= 4 || hasFolded;
+            const isEmptyContainer = items.length === 0;
+            const showCount = !isEmptyContainer && (container.resources.length >= 4 || hasFolded);
 
             return (
               <g key={container.id} opacity={dimmed ? 0.25 : 1}>
@@ -860,27 +1147,51 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   rx={tokens.radii.container}
                   fill={cStyle.fill}
                   stroke={cStyle.stroke}
-                  strokeWidth={1.4}
+                  strokeWidth={isEmptyContainer ? 1.2 : 1.4}
+                  filter={isEmptyContainer ? "url(#card-shadow)" : undefined}
                   style={{ cursor: readOnly ? "default" : "grab" }}
                   onPointerDown={(e) => startDrag(e, "node", container.id, rect.x, rect.y)}
                 />
-                {/* Container icon + title (+ count only when dense/folded) */}
-                <SvgContainerGlyph kind={container.kind} x={rect.x + 16} y={rect.y + 15.5} color={cStyle.accent} />
+                {/* Container icon + title (+ count when dense/folded or empty) */}
+                <SvgContainerGlyph
+                  kind={container.kind}
+                  x={rect.x + 16}
+                  y={rect.y + (isEmptyContainer ? 17.5 : 15.5)}
+                  color={cStyle.accent}
+                />
                 <text
                   x={rect.x + 39}
-                  y={rect.y + 27.5}
+                  y={isEmptyContainer ? rect.y + 26 : rect.y + 27.5}
+                  dominantBaseline={isEmptyContainer ? "central" : undefined}
                   fontSize="13.5"
                   fontWeight="600"
                   fill={cStyle.title}
                   pointerEvents="none"
                 >
                   {(() => {
-                    const maxContChars = Math.max(10, Math.floor((rect.w - (showCount ? 130 : 54)) / 7.6));
+                    const maxContChars = Math.max(
+                      10,
+                      Math.floor((rect.w - (isEmptyContainer ? 110 : showCount ? 130 : 54)) / 7.6)
+                    );
                     return container.name.length > maxContChars
                       ? `${container.name.slice(0, maxContChars - 1)}…`
                       : container.name;
                   })()}
                 </text>
+                {isEmptyContainer && (
+                  <text
+                    x={rect.x + rect.w - 14}
+                    y={rect.y + 26}
+                    textAnchor="end"
+                    dominantBaseline="central"
+                    fontSize="10.5"
+                    fontWeight="500"
+                    fill={mutedColor}
+                    pointerEvents="none"
+                  >
+                    0 items
+                  </text>
+                )}
                 {showCount && (
                   <text
                     x={rect.x + rect.w - 18}
@@ -898,24 +1209,11 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
             );
           })}
 
-          {/* 2. Live Topology Edges + adaptive operation pills */}
-          {layout.edges.map(({ edge, fromId, toId, fromRect, toRect }) => {
-            const fromIsResource = resourceIdSet.has(fromId);
-            const obstacles = getObstaclesForEdge(fromId, toId);
-            const geom = computeConnectorGeometry(fromRect, toRect, fromIsResource, obstacles);
-            const diffStatus = diffEdgeStatus?.[edge.id];
-            const isDiffAdded = diffStatus === "added";
-            const isDiffRemoved = diffStatus === "removed";
-            const isDiffUnchanged = Boolean(diffEdgeStatus) && diffStatus === "unchanged";
-            const removed = (!readOnly && removedEdges.has(edge.id)) || isDiffRemoved;
-            const selected = isSelected(edge.id);
-            const isHovered = hoveredNodeId !== null && (fromId === hoveredNodeId || toId === hoveredNodeId);
+          {/* 2. Live Topology Edges (badges rendered in overlay layer after custom services) */}
+          {edgeRenderState.preparedEdges.map(({ pe, geom, isDiffAdded, removed, highlighted, dimmed, rawBadge, badge, edgeHealth }) => {
+            const { edge } = pe;
             const isFindingHighlighted = highlightedEdgeIds?.has(edge.id) ?? false;
-            const highlighted = selected || isHovered;
-            const dimmed = (hoveredNodeId !== null && !isHovered && !selected) || (isDiffUnchanged && !highlighted);
-
             const findingColor = theme === "light" ? "#d97706" : "#fbbf24";
-            const edgeHealth = getEdgeHealthStatus(edge);
             const liveFlowActive =
               readOnly &&
               showEdgeFlow &&
@@ -982,13 +1280,6 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   ? "6 5"
                   : undefined;
 
-            const badge = formatEdgeBadge(edge);
-            const showBadge =
-              !lowDetail &&
-              badge !== null &&
-              shouldShowEdgeBadge(layout.edges.length, highlighted, dimmed);
-            const badgeW = badge ? Math.max(40, badge.length * 6.5 + 14) : 0;
-
             return (
               <g
                 key={edge.id}
@@ -998,7 +1289,11 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   handleEdgeClick(edge);
                 }}
               >
-                <title>{edgeHealth.reason}</title>
+                <title>
+                  {rawBadge && badge && rawBadge !== badge
+                    ? `${rawBadge} — ${edgeHealth.reason}`
+                    : edgeHealth.reason}
+                </title>
                 <path d={geom.d} fill="none" stroke="transparent" strokeWidth={14} />
                 <path
                   d={geom.d}
@@ -1013,32 +1308,6 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   markerEnd={markerEnd}
                   markerStart={markerStart}
                 />
-                {showBadge && badge && (
-                  <g pointerEvents="none" opacity={removed ? 0.6 : 0.96}>
-                    <rect
-                      x={geom.labelX - badgeW / 2}
-                      y={geom.labelY - 10}
-                      width={badgeW}
-                      height={19}
-                      rx={9.5}
-                      fill={pillFill}
-                      stroke={highlighted ? edgeActiveColor : pillStroke}
-                      strokeWidth={1}
-                    />
-                    <text
-                      x={geom.labelX}
-                      y={geom.labelY + 3}
-                      textAnchor="middle"
-                      fontSize="10"
-                      fontWeight="600"
-                      fontFamily="var(--font-mono)"
-                      style={{ fontVariantNumeric: "tabular-nums" }}
-                      fill={highlighted ? edgeActiveColor : mutedColor}
-                    >
-                      {badge}
-                    </text>
-                  </g>
-                )}
               </g>
             );
           })}
@@ -1434,6 +1703,58 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
               </g>
             );
           })}
+
+          {/* 4.2. Edge Operation Badges Overlay (always above service cards & connector strokes) */}
+          <g className="edge-badges-layer" pointerEvents="none">
+            {edgeRenderState.preparedEdges.map(({ pe, geom, removed, highlighted, dimmed, badge, showBadge, badgeW, isCritical }) => {
+              if (!showBadge || !badge) return null;
+              const { edge } = pe;
+              const labelPos = edgeRenderState.resolvedBadges.get(edge.id) ?? { x: geom.labelX, y: geom.labelY };
+              const isCriticalPill = (isCritical && !dimmed) || removed;
+              const pillStrokeColor = highlighted
+                ? edgeActiveColor
+                : isCriticalPill
+                  ? theme === "light"
+                    ? "rgba(185,28,28,0.35)"
+                    : "rgba(252,165,165,0.38)"
+                  : pillStroke;
+              const pillTextColor = highlighted
+                ? edgeActiveColor
+                : isCriticalPill
+                  ? theme === "light"
+                    ? "#b91c1c"
+                    : "#fca5a5"
+                  : mutedColor;
+              return (
+                <g key={`badge-${edge.id}`} opacity={removed ? 0.65 : 1}>
+                  <rect
+                    x={labelPos.x - badgeW / 2}
+                    y={labelPos.y - 9.5}
+                    width={badgeW}
+                    height={19}
+                    rx={9.5}
+                    fill={pillFill}
+                    stroke={pillStrokeColor}
+                    strokeWidth={1}
+                    filter="url(#pill-shadow)"
+                  />
+                  <text
+                    x={labelPos.x}
+                    y={labelPos.y}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize="10"
+                    fontWeight="600"
+                    fontFamily="var(--font-mono)"
+                    style={{ fontVariantNumeric: "tabular-nums" }}
+                    fill={pillTextColor}
+                  >
+                    {badge}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
 
           {/* 4.5. Board Added Containers (PostgreSQL / Kafka / Redis / RabbitMQ / Domain) */}
           {renderDraftLayer &&

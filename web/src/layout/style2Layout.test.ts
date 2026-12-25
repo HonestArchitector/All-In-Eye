@@ -81,3 +81,114 @@ test("aligns Service A and Service B horizontally with shared Kafka topic", () =
   assert.ok(Math.abs(aCy - orderCy) <= 2, `Service A center (${aCy}) should align with Order 1 (${orderCy})`);
   assert.ok(Math.abs(bCy - orderCy) <= 2, `Service B center (${bCy}) should align with Order 1 (${orderCy})`);
 });
+
+test("sizes empty containers compactly (240x52) and widens resource tiles for long names", () => {
+  const topo: Topology = {
+    schemaVersion: "1.0.0",
+    services: [
+      { id: "svc:a", name: "payment-service", source: "otlp", hasSnapshot: true, lastSeen: "2026-01-01T00:00:00Z" },
+      { id: "svc:b", name: "order-service", source: "otlp", hasSnapshot: true, lastSeen: "2026-01-01T00:00:00Z" },
+    ],
+    containers: [
+      { id: "container:redis", name: "Redis", kind: "redis", resources: [] },
+      {
+        id: "container:pg",
+        name: "PostgreSQL",
+        kind: "postgres",
+        resources: [
+          {
+            id: "res:pg:outbox",
+            containerId: "container:pg",
+            name: "payment_settlement_outbox",
+            kind: "table",
+          },
+        ],
+      },
+    ],
+    edges: [],
+  };
+
+  const layout = computeStyle2Layout(topo, {}, new Set());
+  const redis = layout.nodeRects.get("container:redis")!;
+  const outbox = layout.nodeRects.get("res:pg:outbox")!;
+  const svcA = layout.nodeRects.get("svc:a")!;
+
+  assert.equal(redis.w, 240);
+  assert.equal(redis.h, 52);
+  assert.equal(svcA.w, 240);
+  assert.ok(outbox.w > 184 && outbox.w <= 256, `expected widened resource tile in (184..256], got ${outbox.w}`);
+});
+
+test("vertically centers unpinned containers relative to multi-row service columns", () => {
+  const topo: Topology = {
+    schemaVersion: "1.0.0",
+    services: Array.from({ length: 8 }, (_, i) => ({
+      id: `svc:${i}`,
+      name: `service-${i}`,
+      source: "k8s" as const,
+      hasSnapshot: false,
+      lastSeen: "2026-01-01T00:00:00Z",
+    })),
+    containers: [{ id: "container:redis", name: "Redis", kind: "redis", resources: [] }],
+    edges: [],
+  };
+
+  const layout = computeStyle2Layout(topo, {}, new Set());
+  const redis = layout.nodeRects.get("container:redis")!;
+  const leftMinY = Math.min(...layout.services.map((s) => s.rect.y));
+  const leftMaxY = Math.max(...layout.services.map((s) => s.rect.y + s.rect.h));
+  const servicesMidY = (leftMinY + leftMaxY) / 2;
+  const redisMidY = redis.y + redis.h / 2;
+
+  assert.ok(Math.abs(redisMidY - servicesMidY) <= 2, `expected redis midY (${redisMidY}) ~= services midY (${servicesMidY})`);
+  assert.equal(leftMinY, 72);
+  assert.equal(layout.canvasHeight - leftMaxY, 72);
+});
+
+test("snaps empty unpinned container onto connected service row centerline while preserving neighbor clearance", () => {
+  const topo: Topology = {
+    schemaVersion: "1.0.0",
+    services: [
+      { id: "svc:card-processor", name: "card-processor", domain: "payments", source: "k8s", hasSnapshot: false, lastSeen: "2026-01-01T00:00:00Z" },
+      { id: "svc:compliance-aml", name: "compliance-aml", domain: "risk-fraud", source: "k8s", hasSnapshot: false, lastSeen: "2026-01-01T00:00:00Z" },
+      { id: "svc:fraud-engine", name: "fraud-engine", domain: "risk-fraud", source: "k8s", hasSnapshot: false, lastSeen: "2026-01-01T00:00:00Z" },
+      { id: "svc:ingress-fintech-edge", name: "Ingress: fintech-edge", domain: "payments", source: "k8s", hasSnapshot: false, lastSeen: "2026-01-01T00:00:00Z" },
+      { id: "svc:ledger-core", name: "ledger-core", domain: "core-banking", source: "k8s", hasSnapshot: false, lastSeen: "2026-01-01T00:00:00Z" },
+      { id: "svc:regulatory-reporting", name: "regulatory-reporting", domain: "analytics", source: "k8s", hasSnapshot: false, lastSeen: "2026-01-01T00:00:00Z" },
+      { id: "svc:settlement-worker", name: "settlement-worker", domain: "core-banking", source: "k8s", hasSnapshot: false, lastSeen: "2026-01-01T00:00:00Z" },
+      { id: "svc:transfer-gateway", name: "transfer-gateway", domain: "payments", source: "k8s", hasSnapshot: false, lastSeen: "2026-01-01T00:00:00Z" },
+    ],
+    containers: [
+      { id: "container:redis", name: "Redis", kind: "redis", resources: [] },
+      {
+        id: "container:pg",
+        name: "PostgreSQL",
+        kind: "postgres",
+        resources: [
+          { id: "res:pg:ledger_entries", containerId: "container:pg", name: "ledger_entries", kind: "table" },
+        ],
+      },
+    ],
+    edges: [
+      { id: "e:fraud->redis", from: "svc:fraud-engine", to: "container:redis", kind: "cache", direction: "out", operations: ["REDIS_URL"], count: 1, source: "k8s" },
+      { id: "e:transfer->redis", from: "svc:transfer-gateway", to: "container:redis", kind: "cache", direction: "out", operations: ["REDIS_URL"], count: 1, source: "k8s" },
+      { id: "e:ledger->entry", from: "svc:ledger-core", to: "res:pg:ledger_entries", kind: "db", direction: "out", operations: ["INSERT"], count: 1, source: "otlp" },
+    ],
+  };
+
+  const layout = computeStyle2Layout(topo, {}, new Set());
+  const redisRect = layout.nodeRects.get("container:redis")!;
+  const pgRect = layout.nodeRects.get("container:pg")!;
+  const fraudRect = layout.nodeRects.get("svc:fraud-engine")!;
+
+  const redisMidY = redisRect.y + redisRect.h / 2;
+  const fraudMidY = fraudRect.y + fraudRect.h / 2;
+  assert.ok(
+    Math.abs(redisMidY - fraudMidY) <= 1,
+    `expected Redis midY (${redisMidY}) to align with fraud-engine midY (${fraudMidY})`
+  );
+  assert.ok(
+    pgRect.y - (redisRect.y + redisRect.h) >= 48,
+    `expected vertical gap >= 48 between Redis bottom (${redisRect.y + redisRect.h}) and PostgreSQL top (${pgRect.y})`
+  );
+});

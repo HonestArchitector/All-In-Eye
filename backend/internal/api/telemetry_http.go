@@ -1,6 +1,10 @@
 package api
 
 import (
+	"bytes"
+	"compress/gzip"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -10,6 +14,8 @@ import (
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/ingest"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/store"
 )
+
+const maxDecompressedBodyBytes = 32 << 20 // 32 MiB anti-zip-bomb ceiling
 
 func (s *Server) registerTelemetryRoutes() {
 	s.mux.HandleFunc("POST /v1/logs", s.withRole(auth.RoleEditor, s.handleIngestOTLPLogs))
@@ -24,7 +30,7 @@ func (s *Server) registerTelemetryRoutes() {
 }
 
 func (s *Server) handleIngestOTLPLogs(w http.ResponseWriter, r *http.Request) {
-	body, err := readPossiblyGzippedBody(r, maxBodyBytes)
+	body, err := readPossiblyGzippedBody(w, r, maxBodyBytes)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
@@ -40,7 +46,7 @@ func (s *Server) handleIngestOTLPLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleIngestOTLPMetrics(w http.ResponseWriter, r *http.Request) {
-	body, err := readPossiblyGzippedBody(r, maxBodyBytes)
+	body, err := readPossiblyGzippedBody(w, r, maxBodyBytes)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
@@ -99,7 +105,28 @@ func (s *Server) handleTelemetryMetrics(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, s.telemetry.QueryServiceMetrics(wsID, serviceID))
 }
 
-func readPossiblyGzippedBody(r *http.Request, limit int64) ([]byte, error) {
+func readPossiblyGzippedBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
 	defer func() { _ = r.Body.Close() }()
-	return io.ReadAll(io.LimitReader(r.Body, limit))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		return nil, err
+	}
+	isGzip := strings.Contains(strings.ToLower(r.Header.Get("Content-Encoding")), "gzip") ||
+		(len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b)
+	if !isGzip {
+		return raw, nil
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("gunzip payload: %w", err)
+	}
+	decompressed, readErr := io.ReadAll(io.LimitReader(gr, maxDecompressedBodyBytes+1))
+	_ = gr.Close()
+	if readErr != nil {
+		return nil, fmt.Errorf("read gunzipped payload: %w", readErr)
+	}
+	if len(decompressed) > maxDecompressedBodyBytes {
+		return nil, errors.New("decompressed payload exceeds limit")
+	}
+	return decompressed, nil
 }

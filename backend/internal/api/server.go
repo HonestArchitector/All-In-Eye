@@ -56,8 +56,31 @@ func NewServer(repo store.Repository) *Server {
 // SeedDemoTelemetry populates the live telemetry ring buffer with realistic demo traces, logs, and errors.
 func (s *Server) SeedDemoTelemetry(workspaceID string) {
 	spans, logs := ingest.DemoTelemetrySeed(time.Now().UTC())
+	s.telemetry.RecordDemoData(workspaceID, spans, logs)
+}
+
+// SetTelemetryOptions replaces the live telemetry RingBuffer with the provided configuration.
+func (s *Server) SetTelemetryOptions(opts telemetry.Options) {
+	s.telemetry = telemetry.NewRingBuffer(opts)
+}
+
+// MetricsHandler returns an unauthenticated Prometheus /metrics handler for use on an internal metrics listener.
+func (s *Server) MetricsHandler() http.Handler {
+	return http.HandlerFunc(s.handleMetrics)
+}
+
+// AllowOTLPRequest applies the OTLP rate limiter to non-HTTP ingest transports (such as OTLP/gRPC).
+func (s *Server) AllowOTLPRequest(r *http.Request) bool {
+	if s.otlpLimit != nil && !s.otlpLimit.Allow(s.clientIP(r)) {
+		s.metrics.rateLimitedTotal.Add(1)
+		return false
+	}
+	return true
+}
+
+// RecordTelemetrySpans appends normalized trace spans into the workspace's live telemetry ring buffer.
+func (s *Server) RecordTelemetrySpans(workspaceID string, spans []domain.TraceSpan) {
 	s.telemetry.RecordSpans(workspaceID, spans)
-	s.telemetry.RecordLogs(workspaceID, logs)
 }
 
 func (s *Server) SetScrapeManager(m *ingest.ScrapeManager) {
@@ -99,9 +122,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rate limiting (skip liveness/readiness probes so orchestrators never get 429).
+	isOTLPPath := r.URL.Path == "/v1/traces" || r.URL.Path == "/v1/logs" || r.URL.Path == "/v1/metrics"
 	if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && r.URL.Path != "/api/health" {
 		limiter := s.apiLimiter
-		if r.URL.Path == "/v1/traces" {
+		if isOTLPPath {
 			limiter = s.otlpLimit
 		}
 		if limiter != nil && !limiter.Allow(s.clientIP(r)) {
@@ -120,7 +144,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if cw.status >= 500 {
 		s.metrics.httpErrorsTotal.Add(1)
 	}
-	if s.logger != nil && strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/v1/traces" {
+	if s.logger != nil && (strings.HasPrefix(r.URL.Path, "/api/") || isOTLPPath) {
 		s.logger.Debug("http request",
 			"request_id", reqID,
 			"method", r.Method,
@@ -134,7 +158,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
-	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
+	s.mux.HandleFunc("GET /metrics", s.withRole(auth.RoleViewer, s.handleMetrics))
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/auth/me", s.handleAuthMe)
 	s.mux.HandleFunc("GET /api/share/{token}", s.handleGetSharedDraft)
@@ -209,7 +233,9 @@ func (s *Server) handleResetTopology(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.recordAudit(r, "topology.reset", store.WorkspaceFromContext(r.Context()), http.StatusOK)
+	wsID := store.WorkspaceFromContext(r.Context())
+	s.telemetry.Reset(wsID)
+	s.recordAudit(r, "topology.reset", wsID, http.StatusOK)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "reset"})
 }
 
@@ -241,7 +267,9 @@ func (s *Server) handleDemoSeed(w http.ResponseWriter, r *http.Request) {
 		},
 		UpdatedAt: time.Now().UTC(),
 	})
-	s.SeedDemoTelemetry(store.WorkspaceFromContext(r.Context()))
+	wsID := store.WorkspaceFromContext(r.Context())
+	s.telemetry.Reset(wsID)
+	s.SeedDemoTelemetry(wsID)
 	topo, err := s.repo.GetTopology(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -265,7 +293,6 @@ func (s *Server) handleIngestCompose(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.SeedDemoTelemetry(store.WorkspaceFromContext(r.Context()))
 	topo, err := s.repo.GetTopology(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -281,17 +308,15 @@ func (s *Server) handleIngestOTLP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	batch, isProto, err := ingest.ParseOTLPTracesAuto(r.Header.Get("Content-Type"), r.Header.Get("Content-Encoding"), body)
+	batch, spans, isProto, err := ingest.ParseOTLPTracesAutoWithSpans(r.Header.Get("Content-Type"), r.Header.Get("Content-Encoding"), body)
 	if err != nil {
 		s.metrics.otlpErrorsTotal.Add(1)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	wsID := store.WorkspaceFromContext(r.Context())
-	if !isProto {
-		if spans, spanErr := ingest.ExtractOTLPTraceSpans(body); spanErr == nil && len(spans) > 0 {
-			s.telemetry.RecordSpans(wsID, spans)
-		}
+	if len(spans) > 0 {
+		s.telemetry.RecordSpans(wsID, spans)
 	}
 	if s.aggregator != nil {
 		s.aggregator.Add(wsID, batch)
@@ -445,6 +470,8 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	draft.ID = id
+	draft.ShareToken = ""
+	draft.IsShared = false
 	if draft.Name == "" {
 		draft.Name = "Architecture Plan"
 	}
@@ -469,7 +496,6 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetHeuristics(w http.ResponseWriter, r *http.Request) {
-	s.SeedDemoTelemetry(store.WorkspaceFromContext(r.Context()))
 	topo, err := s.repo.GetTopology(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -483,7 +509,6 @@ func (s *Server) handleGetHeuristics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetBindings(w http.ResponseWriter, r *http.Request) {
-	s.SeedDemoTelemetry(store.WorkspaceFromContext(r.Context()))
 	topo, err := s.repo.GetTopology(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -507,7 +532,6 @@ func (s *Server) handleScrapeStatus(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 	statuses := s.scraper.RunAll(r.Context())
-	s.SeedDemoTelemetry(store.WorkspaceFromContext(r.Context()))
 	topo, err := s.repo.GetTopology(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -568,7 +592,6 @@ func (s *Server) handleCreateTopologySnapshot(w http.ResponseWriter, r *http.Req
 	if id == "" {
 		id = "snap-" + now.Format("20060102150405.000000000")
 	}
-	s.SeedDemoTelemetry(store.WorkspaceFromContext(r.Context()))
 	topo, err := s.repo.GetTopology(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -613,8 +636,7 @@ func (s *Server) handleTopologyDiff(w http.ResponseWriter, r *http.Request) {
 
 	resolve := func(ref string) (domain.TopologyDiffRef, domain.Topology, int, error) {
 		if ref == "live" {
-			s.SeedDemoTelemetry(store.WorkspaceFromContext(r.Context()))
-	topo, err := s.repo.GetTopology(r.Context())
+			topo, err := s.repo.GetTopology(r.Context())
 			if err != nil {
 				return domain.TopologyDiffRef{}, domain.Topology{}, http.StatusInternalServerError, err
 			}

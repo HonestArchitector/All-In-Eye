@@ -1,29 +1,161 @@
 package ingest
 
 import (
+	"net/netip"
 	"regexp"
 	"strings"
 )
 
 var (
-	uuidPattern   = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	numSegRegex   = regexp.MustCompile(`^[0-9]+$`)
-	hexSegRegex   = regexp.MustCompile(`(?i)^[0-9a-f]{16,}$`)
-	sqlTableExpr  = regexp.MustCompile(`(?i)\b(?:FROM|INTO|UPDATE|JOIN)\s+["` + "`" + `]?([a-zA-Z0-9_.\-]+)["` + "`" + `]?`)
-	emailPattern  = regexp.MustCompile(`(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}`)
-	jwtPattern    = regexp.MustCompile(`eyJ[a-zA-Z0-9_\-]{8,}\.eyJ[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}`)
-	secretPattern = regexp.MustCompile(`(?i)\b(?:sk_live_|sk_test_|pk_live_|ghp_|gho_|glpat-|xox[baprs]-|AKIA[0-9A-Z]{16}|nat_[0-9a-f]{16,})[a-zA-Z0-9_\-]*`)
-	phonePattern  = regexp.MustCompile(`(?:\+[1-9][0-9\-\s]{7,15}[0-9])`)
+	uuidPattern        = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	numSegRegex        = regexp.MustCompile(`^[0-9]+$`)
+	hexSegRegex        = regexp.MustCompile(`(?i)^[0-9a-f]{16,}$`)
+	sqlTableExpr       = regexp.MustCompile(`(?i)\b(?:FROM|INTO|UPDATE|JOIN)\s+["` + "`" + `]?([a-zA-Z0-9_.\-]+)["` + "`" + `]?`)
+	sqlStringLitRegex  = regexp.MustCompile(`'(?:''|[^'])*'`)
+	sqlCmpNumRegex     = regexp.MustCompile(`([=<>]\s*)-?\d+(?:\.\d+)?\b`)
+	sqlListRegex       = regexp.MustCompile(`(?i)\b(?:IN|VALUES)\s*\([^)]*\)`)
+	sqlNumTokenRegex   = regexp.MustCompile(`-?\d+(?:\.\d+)?\b`)
+	privateKeyPattern  = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`)
+	dsnCredPattern     = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@]+):([^/?#\s]+)@`)
+	jwtPattern         = regexp.MustCompile(`eyJ[a-zA-Z0-9_\-]{8,}\.eyJ[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}`)
+	authHeaderPattern  = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
+	secretPattern      = regexp.MustCompile(`\b(?:(?i:sk_live_|sk_test_|pk_live_|sk-proj-|sk-ant-|ghp_|gho_|gh[usr]_|glpat-|xox[baprs]-|xapp-|nat_[0-9a-f]{16,})|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{16,})[a-zA-Z0-9_.\-]*`)
+	kvSecretPattern    = regexp.MustCompile(`(?i)\b(password|passwd|pwd|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret)(["']?)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s"'&,;}{]+)`)
+	emailPattern       = regexp.MustCompile(`(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}`)
+	snilsPattern       = regexp.MustCompile(`\b\d{3}-\d{3}-\d{3}[\s-]\d{2}\b`)
+	innPattern         = regexp.MustCompile(`(?i)(^|[^a-zA-Zа-яА-ЯёЁ0-9_])(?:инн|inn)\s*[:=#]?\s*\d{10}(?:\d{2})?\b`)
+	panCandidateRegex  = regexp.MustCompile(`\b[0-9][0-9 \-]{11,22}[0-9]\b`)
+	phonePattern       = regexp.MustCompile(`(?:\+[1-9](?:[\s\-]?\(?\d{2,4}\)?)?[0-9\-\s]{5,15}[0-9]|\b[78][\s\-]?\(?9\d{2}\)?[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}\b)`)
+	ipv4Pattern        = regexp.MustCompile(`\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b`)
+	ipv6CandidateRegex = regexp.MustCompile(`[0-9a-fA-F:]{2,39}`)
 )
 
-// ScrubPII redacts emails, JWTs, known API key prefixes, and international phone numbers
-// so sensitive data from trace attributes never enters topology labels or storage.
+// ScrubPII redacts private keys, DSN passwords, JWTs, Authorization headers, API keys,
+// key-value secrets, emails, RU SNILS/INN, Luhn-validated payment PANs, phone numbers,
+// and IPv4/IPv6 addresses so sensitive data never enters topology labels or storage.
 func ScrubPII(raw string) string {
-	s := jwtPattern.ReplaceAllString(raw, "<jwt>")
+	if raw == "" {
+		return ""
+	}
+	s := privateKeyPattern.ReplaceAllString(raw, "<private_key>")
+	s = dsnCredPattern.ReplaceAllString(s, "${1}:<redacted>@")
+	s = jwtPattern.ReplaceAllString(s, "<jwt>")
+	s = authHeaderPattern.ReplaceAllString(s, "${1} <redacted>")
 	s = secretPattern.ReplaceAllString(s, "<redacted>")
+	s = kvSecretPattern.ReplaceAllString(s, "${1}${2}${3}<redacted>")
 	s = emailPattern.ReplaceAllString(s, "<email>")
+	s = snilsPattern.ReplaceAllString(s, "<snils>")
+	s = innPattern.ReplaceAllString(s, "${1}<inn>")
+	s = panCandidateRegex.ReplaceAllStringFunc(s, func(tok string) string {
+		if isLikelyPAN(tok) {
+			return "<pan>"
+		}
+		return tok
+	})
 	s = phonePattern.ReplaceAllString(s, "<phone>")
+	s = ipv4Pattern.ReplaceAllString(s, "<ip>")
+	s = ipv6CandidateRegex.ReplaceAllStringFunc(s, func(tok string) string {
+		if strings.Count(tok, ":") < 2 {
+			return tok
+		}
+		if addr, err := netip.ParseAddr(tok); err == nil && addr.Is6() {
+			return "<ip>"
+		}
+		return tok
+	})
 	return s
+}
+
+func isLikelyPAN(tok string) bool {
+	digits := make([]byte, 0, len(tok))
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		if c == ' ' || c == '-' {
+			continue
+		}
+		if c < '0' || c > '9' {
+			return false
+		}
+		digits = append(digits, c)
+	}
+	n := len(digits)
+	if n < 13 || n > 19 {
+		return false
+	}
+	ds := string(digits)
+	if !hasValidIINPrefix(ds) {
+		return false
+	}
+	return passesLuhn(ds)
+}
+
+func hasValidIINPrefix(digits string) bool {
+	if len(digits) < 4 {
+		return false
+	}
+	p2 := (digits[0]-'0')*10 + (digits[1] - '0')
+	p4 := int(p2)*100 + int(digits[2]-'0')*10 + int(digits[3]-'0')
+	switch {
+	case digits[0] == '4': // Visa
+		return true
+	case p2 >= 51 && p2 <= 55: // Mastercard
+		return true
+	case p4 >= 2221 && p4 <= 2720: // Mastercard 2-series
+		return true
+	case p2 == 34 || p2 == 37: // Amex
+		return true
+	case p4 == 6011 || p2 == 65: // Discover
+		return true
+	case p4 >= 2200 && p4 <= 2204: // Mir
+		return true
+	case p2 == 62: // UnionPay
+		return true
+	default:
+		return false
+	}
+}
+
+func passesLuhn(digits string) bool {
+	sum := 0
+	alt := false
+	for i := len(digits) - 1; i >= 0; i-- {
+		d := int(digits[i] - '0')
+		if alt {
+			d *= 2
+			if d > 9 {
+				d -= 9
+			}
+		}
+		sum += d
+		alt = !alt
+	}
+	return sum%10 == 0
+}
+
+// SanitizeSQLStatement masks string and numeric literals in SQL queries while preserving
+// statement structure, operations, and table/column identifiers.
+func SanitizeSQLStatement(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	s := sqlStringLitRegex.ReplaceAllString(raw, "'?'")
+	s = sqlCmpNumRegex.ReplaceAllString(s, "${1}?")
+	s = sqlListRegex.ReplaceAllStringFunc(s, func(group string) string {
+		openIdx := strings.IndexByte(group, '(')
+		if openIdx < 0 {
+			return group
+		}
+		return group[:openIdx] + sqlNumTokenRegex.ReplaceAllString(group[openIdx:], "?")
+	})
+	return s
+}
+
+// StripURLQuery removes query parameters from a URL string.
+func StripURLQuery(raw string) string {
+	if idx := strings.IndexByte(raw, '?'); idx >= 0 {
+		return raw[:idx]
+	}
+	return raw
 }
 
 // NormalizeRedisKey collapses high-cardinality Redis keys into logical cache prefixes
@@ -56,7 +188,10 @@ func NormalizeRedisKey(raw string) string {
 		}
 		if uuidPattern.MatchString(p) || numSegRegex.MatchString(p) || hexSegRegex.MatchString(p) ||
 			strings.Contains(p, "<email>") || strings.Contains(p, "<jwt>") ||
-			strings.Contains(p, "<redacted>") || strings.Contains(p, "<phone>") {
+			strings.Contains(p, "<redacted>") || strings.Contains(p, "<phone>") ||
+			strings.Contains(p, "<pan>") || strings.Contains(p, "<ip>") ||
+			strings.Contains(p, "<snils>") || strings.Contains(p, "<inn>") ||
+			strings.Contains(p, "<private_key>") {
 			normalized = append(normalized, "*")
 		} else {
 			normalized = append(normalized, p)
@@ -124,7 +259,7 @@ func NormalizeHTTPRoute(raw string) string {
 			parts[i] = ":email"
 		case p == "<phone>":
 			parts[i] = ":phone"
-		case p == "<jwt>" || p == "<redacted>":
+		case p == "<jwt>" || p == "<redacted>" || p == "<pan>" || p == "<ip>" || p == "<snils>" || p == "<inn>" || p == "<private_key>":
 			parts[i] = ":redacted"
 		case uuidPattern.MatchString(p) || numSegRegex.MatchString(p) || hexSegRegex.MatchString(p):
 			parts[i] = ":id"

@@ -150,6 +150,7 @@ type DraftOverlay struct {
 	Name            string                  `json:"name"`
 	Mode            string                  `json:"mode,omitempty"` // "fork" (default) | "blank"
 	Status          BoardStatus             `json:"status,omitempty"`
+	IsShared        bool                    `json:"isShared,omitempty"`
 	ShareToken      string                  `json:"shareToken,omitempty"`
 	ShareExpiresAt  *time.Time              `json:"shareExpiresAt,omitempty"`
 	RemovedEdges    []string                `json:"removedEdges"`

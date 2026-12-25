@@ -11,6 +11,17 @@ import (
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
 )
 
+const (
+	maxSpansPerOTLPRequest      = 5000
+	maxLogsPerOTLPRequest       = 5000
+	maxProtoAttrsPerItem        = 64
+	maxOperationsPerEdge        = 32
+	maxOwnerServicesPerResource = 64
+	maxResourceBlocksPerRequest = 512
+	maxScopeBlocksPerRequest    = 1024
+	maxServicesPerBatch         = 1000
+)
+
 // Minimal OTLP/HTTP JSON structures (ExportTraceServiceRequest).
 // Using explicit stdlib structs avoids heavy protobuf/gRPC dependencies for the MVP.
 type otlpExportRequest struct {
@@ -31,10 +42,14 @@ type otlpScopeSpan struct {
 }
 
 type otlpSpanStatus struct {
-	Code int `json:"code"` // 0=UNSET, 1=OK, 2=ERROR
+	Code    int    `json:"code"` // 0=UNSET, 1=OK, 2=ERROR
+	Message string `json:"message"`
 }
 
 type otlpSpan struct {
+	TraceID           string         `json:"traceId"`
+	SpanID            string         `json:"spanId"`
+	ParentSpanID      string         `json:"parentSpanId"`
 	Name              string         `json:"name"`
 	Kind              int            `json:"kind"` // 1=INTERNAL, 2=SERVER, 3=CLIENT, 4=PRODUCER, 5=CONSUMER
 	StartTimeUnixNano any            `json:"startTimeUnixNano"`
@@ -167,7 +182,7 @@ func processSpan(
 			return
 		}
 		peerID := SlugifyID("svc", peer)
-		if _, exists := services[peerID]; !exists {
+		if _, exists := services[peerID]; !exists && len(services) < maxServicesPerBatch {
 			services[peerID] = domain.Service{
 				ID:       peerID,
 				Name:     peer,
@@ -281,9 +296,42 @@ func classifyDB(sys string) (domain.ContainerKind, string) {
 
 func addResource(m map[string]domain.Resource, r domain.Resource) {
 	if existing, ok := m[r.ID]; ok {
-		existing.OwnerServices = append(existing.OwnerServices, r.OwnerServices...)
+		for _, owner := range r.OwnerServices {
+			if owner == "" || len(existing.OwnerServices) >= maxOwnerServicesPerResource {
+				continue
+			}
+			dup := false
+			for _, cur := range existing.OwnerServices {
+				if cur == owner {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				existing.OwnerServices = append(existing.OwnerServices, owner)
+			}
+		}
 		m[r.ID] = existing
 		return
+	}
+	if len(r.OwnerServices) > 0 {
+		dedup := make([]string, 0, min(len(r.OwnerServices), maxOwnerServicesPerResource))
+		for _, owner := range r.OwnerServices {
+			if owner == "" || len(dedup) >= maxOwnerServicesPerResource {
+				continue
+			}
+			dup := false
+			for _, cur := range dedup {
+				if cur == owner {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				dedup = append(dedup, owner)
+			}
+		}
+		r.OwnerServices = dedup
 	}
 	m[r.ID] = r
 }
@@ -327,8 +375,17 @@ func addEdge(m map[string]domain.Edge, from, to string, kind domain.EdgeKind, pr
 		if existing.Protocol == "" && protocol != "" {
 			existing.Protocol = protocol
 		}
-		if op != "" {
-			existing.Operations = append(existing.Operations, op)
+		if op != "" && len(existing.Operations) < maxOperationsPerEdge {
+			dup := false
+			for _, cur := range existing.Operations {
+				if cur == op {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				existing.Operations = append(existing.Operations, op)
+			}
 		}
 		m[id] = existing
 		return
@@ -359,8 +416,13 @@ func addEdge(m map[string]domain.Edge, from, to string, kind domain.EdgeKind, pr
 }
 
 func attrsToMap(attrs []otlpKeyValue) map[string]string {
-	m := make(map[string]string, len(attrs))
-	for _, kv := range attrs {
+	limit := len(attrs)
+	if limit > maxProtoAttrsPerItem {
+		limit = maxProtoAttrsPerItem
+	}
+	m := make(map[string]string, limit)
+	for i := 0; i < limit; i++ {
+		kv := attrs[i]
 		if kv.Value.StringValue != "" {
 			m[kv.Key] = kv.Value.StringValue
 		} else if kv.Value.IntValue != nil {

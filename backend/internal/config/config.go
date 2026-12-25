@@ -13,15 +13,25 @@ import (
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/notify"
 )
 
-// AtlasConfig defines optional pull-scraping sources, security, retention, OTLP, notifications, and Enterprise auth loaded from atlas.yaml.
+// AtlasConfig defines optional pull-scraping sources, security, retention, OTLP, telemetry, notifications, and Enterprise auth loaded from atlas.yaml.
 type AtlasConfig struct {
 	Auth          auth.Config         `yaml:"auth"`
 	Enterprise    EnterpriseConfig    `yaml:"enterprise"`
 	Security      SecurityConfig      `yaml:"security"`
 	Retention     RetentionConfig     `yaml:"retention"`
 	OTLP          OTLPConfig          `yaml:"otlp"`
+	Telemetry     TelemetryConfig     `yaml:"telemetry"`
 	Notifications NotificationsConfig `yaml:"notifications"`
 	Scrape        ScrapeConfig        `yaml:"scrape"`
+}
+
+// TelemetryConfig configures memory bounds and raw payload retention for live OTLP telemetry.
+type TelemetryConfig struct {
+	MaxTraces        int  `yaml:"maxTraces"`
+	MaxSpansPerTrace int  `yaml:"maxSpansPerTrace"`
+	MaxLogs          int  `yaml:"maxLogs"`
+	MaxErrorGroups   int  `yaml:"maxErrorGroups"`
+	StoreRawLogs     bool `yaml:"storeRawLogs"`
 }
 
 // EnterpriseConfig configures offline Ed25519 license verification (zero phone-home).
@@ -44,6 +54,7 @@ type SecurityConfig struct {
 	OTLPRateLimitRPS    float64  `yaml:"otlpRateLimitRps"`
 	OTLPRateLimitBurst  int      `yaml:"otlpRateLimitBurst"`
 	JWTSecretFile       string   `yaml:"jwtSecretFile"`
+	MetricsAddr         string   `yaml:"metricsAddr"`
 }
 
 // RetentionConfig configures automatic TTL cleanup of stale nodes, snapshots, and audit logs.

@@ -144,6 +144,7 @@ export interface DraftOverlay {
   name: string;
   mode?: "fork" | "blank";
   status?: BoardStatus;
+  isShared?: boolean;
   shareToken?: string;
   shareExpiresAt?: string;
   removedEdges: string[];

@@ -85,6 +85,28 @@ export const DraftToolbar: React.FC<DraftToolbarProps> = ({
                   Revoke
                 </button>
               </>
+            ) : draft.isShared ? (
+              <>
+                <span style={{ fontSize: 12, color: "var(--muted)" }}>
+                  Active read-only link (token hashed on server)
+                </span>
+                <button
+                  className="btn btn-sm btn-accent"
+                  type="button"
+                  onClick={onShareDraft}
+                  disabled={saving}
+                >
+                  Rotate Link
+                </button>
+                <button
+                  className="btn btn-sm"
+                  type="button"
+                  onClick={onRevokeShare}
+                  title="Revoke public read-only link"
+                >
+                  Revoke
+                </button>
+              </>
             ) : (
               <>
                 <span style={{ fontSize: 12, color: "var(--muted)" }}>
@@ -157,11 +179,11 @@ export const DraftToolbar: React.FC<DraftToolbarProps> = ({
         </button>
 
         <button
-          className={`btn btn-sm ${activeTool === "share" || draft.shareToken ? "btn-accent" : ""}`}
+          className={`btn btn-sm ${activeTool === "share" || draft.shareToken || draft.isShared ? "btn-accent" : ""}`}
           onClick={() => setActiveTool((t) => (t === "share" ? null : "share"))}
           title="Share this plan via read-only link"
         >
-          {draft.shareToken ? "Shared ✓" : "Share"}
+          {draft.shareToken || draft.isShared ? "Shared ✓" : "Share"}
         </button>
 
         {onOpenBoardInfo && (

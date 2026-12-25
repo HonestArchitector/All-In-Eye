@@ -90,9 +90,9 @@ export function fitBoundsInSafeArea(
   screenW: number,
   screenH: number,
   insets: SafeAreaInsets,
-  padding = 36,
+  padding = 28,
   minZoom = 0.4,
-  maxZoom = 1.25
+  maxZoom = 1.2
 ): ViewportTransform {
   const bw = Math.max(1, bounds.maxX - bounds.minX);
   const bh = Math.max(1, bounds.maxY - bounds.minY);
@@ -140,4 +140,35 @@ export function centerPointInSafeArea(
     y: Number((safeCenterY - worldY * zoom).toFixed(2)),
     zoom,
   };
+}
+
+/**
+ * Returns true if any edge of `bounds` falls outside the unobstructed safe area
+ * (accounting for `margin` in SVG viewBox units).
+ */
+export function isBoundsClippedBySafeArea(
+  bounds: WorldBounds,
+  viewBoxW: number,
+  viewBoxH: number,
+  screenW: number,
+  screenH: number,
+  insets: SafeAreaInsets,
+  viewport: ViewportTransform,
+  margin = 8
+): boolean {
+  if (screenW <= 0 || screenH <= 0 || viewBoxW <= 0 || viewBoxH <= 0) {
+    return false;
+  }
+  const safe = safeRectInViewBox(viewBoxW, viewBoxH, screenW, screenH, insets);
+  const minX = viewport.x + bounds.minX * viewport.zoom;
+  const minY = viewport.y + bounds.minY * viewport.zoom;
+  const maxX = viewport.x + bounds.maxX * viewport.zoom;
+  const maxY = viewport.y + bounds.maxY * viewport.zoom;
+
+  return (
+    minX < safe.x + margin ||
+    minY < safe.y + margin ||
+    maxX > safe.x + safe.w - margin ||
+    maxY > safe.y + safe.h - margin
+  );
 }
