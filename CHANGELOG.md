@@ -2,54 +2,111 @@
 
 All notable changes to **All In Eye (AINE)** are documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.0] - 2026-12-23
+## [1.0.0] - 2026-12-26
 
-### What is All In Eye (AINE)?
+### Welcome to All In Eye (AINE) v1.0.0
 
-**All In Eye (AINE)** is a lightweight, self-hosted, Docker-first interactive architecture & observability map for distributed systems — packaged as a single Go 1.24 binary with an embedded pure-SVG React 19 UI (**zero phone-home**, zero heavy graph libraries).
+**All In Eye (AINE)** is a lightweight, self-hosted, Docker-first interactive architecture and observability map for distributed systems — delivered as a **single Go 1.24 binary** with an embedded **pure-SVG React 19 UI** (**zero phone-home**, zero external CDN fonts, zero heavy graph libraries).
 
-Instead of letting architecture diagrams rot in Miro or drowning in unreadable APM spiderwebs, AINE automatically builds a clean, container-grouped system map showing your services alongside concrete data resources (**PostgreSQL / MySQL / MongoDB tables**, **Kafka topics**, **RabbitMQ queues**, and normalized **Redis key prefixes**), overlays live observability context (OTLP traces, logs, errors & RED metrics), and lets teams safely plan changes on isolated **`As-Is → To-Be`** and blank boards.
+Hand-drawn diagrams go stale fast, and trace waterfalls hide how services actually share tables, caches, and topics. AINE turns running services, **PostgreSQL / MySQL / MongoDB** tables, **Kafka** topics, **RabbitMQ** queues, and normalized **Redis** key prefixes into a clean, container-grouped system map — overlaying live OTLP telemetry (traces, logs, errors, and RED metrics), unified team ownership, isolated planning boards, automated PR architecture diffs, and an AI-ready stdio MCP server.
 
-### Quick Start (3 Minutes)
+### Try It in Under 60 Seconds
 
-```bash
-docker run -d --name aine -p 8080:8080 -p 4317:4317 -e AINE_DEMO=1 ghcr.io/honestarchitector/aine:1.0.0
-```
-
-Or run the full demo stack with a live OTLP trace generator:
+| 1. 1-Click Read-Only Playground | 2. Client-Side Browser Dropzone | 3. Interactive Demo Stack (Live OTLP) |
+| :--- | :--- | :--- |
+| Zero clone, zero outbound connections, ephemeral `:memory:` SQLite. Pre-loads 4 showcase architectures with warm telemetry, Release Diff, User Flows, and Iris drill-down. | Open AINE with **`?dropzone=1`** and drop `docker-compose.yml` or Kubernetes YAML locally. Parsed in a Web Worker with **0 bytes uploaded** and instant exports. | Launch AINE alongside a live OTLP trace generator (`-generate-demo-otlp`) to explore real-time ingestion, edge RED metrics, and planning boards. |
 
 ```bash
+# Option 1: 1-line read-only Playground (always pass -e AINE_DB=:memory: with the container image)
+docker run --rm -p 8080:8080 -e AINE_DB=:memory: ghcr.io/honestarchitector/aine:1.0.0 -playground
+
+# Option 2: Hardened read-only Playground Compose stack
+docker compose -f deploy/playground/docker-compose.playground.yml up -d
+
+# Option 3: Full interactive demo with live OTLP traffic generator
 docker compose -f docker-compose.demo.yml up --build
 ```
 
-### Added
+> [!IMPORTANT]
+> The container image sets `ENV AINE_DB="/data/aine.db"` by default. Always pass **`-e AINE_DB=:memory:`** when running `-playground` in Docker so the server uses an ephemeral in-memory SQLite database instead of writing to disk.
 
-- **Live Architecture Map:**
-  - Infrastructure containers (`PostgreSQL`, `MySQL`, `MongoDB`, `Redis`, `Kafka`, `RabbitMQ`) rendered as structured zones with logical sub-resources inside.
-  - Obstacle-aware orthogonal edge routing, automatic anti-spaghetti folding for private resources, **Technical Blueprint Dark** & **Crisp Daylight Light** themes.
-  - Scale features for 20–120+ services: Domain / Kubernetes Namespace folding & drill-down, Activity Time Windows (`15m / 24h / 7d / All`) with ghost service detection, automatic LOD (`zoom < 0.45`), Focus Mode, Blast Radius analysis, Service Catalog (`aine.dev/*` annotations), and toggleable objective **Findings** (shared DB tables, orphan resources, distributed cycles, high blast radius).
-- **Zero-Friction Discovery & Ingestion:**
-  - **OpenTelemetry & Grafana Beyla (eBPF):** `OTLP/HTTP` (JSON & `application/x-protobuf` + `gzip`) on `:8080/v1/traces`, `:8080/v1/logs`, `:8080/v1/metrics`, and `OTLP/gRPC` (h2c) on `:4317`, backed by an in-memory Batch Aggregator and built-in **PII Scrubber**.
-  - **Declarative Sources:** `docker-compose.yml` (`POST /api/ingest/compose`, `-compose`) and Kubernetes YAML (`POST /api/ingest/k8s`).
-  - **Read-Only Pull Scrapers:** pure-Go scrapers for `Kafka`, `RabbitMQ`, `PostgreSQL`, `Docker`, and `Kubernetes` API.
-- **Observability Hub:**
-  - Resizable telemetry drawer with live OTLP Traces (**Show on Map** path highlighting), Logs, Error Inbox, Edge RED metrics (`Avg/P95 Latency`, `RPS`, `Error Rate %`), and deep-links to external dashboards/runbooks.
-- **Isolated Planning Boards (`Board Editor 2.0`):**
-  - Read-only `Live Architecture` protected from accidental edits, with **Fork to Board** (`As-Is → To-Be`) and **Blank Board** modes, architecture templates, Undo/Redo, Auto-Layout, approval workflow (`draft → in_review → approved → archived`), node/edge comments, version history with restore, shareable read-only links with TTL, and one-click export to **`PNG (2x)`**, **`SVG`**, and **`Mermaid`**.
-- **User Flows, Release Diff & Embed:**
-  - Step-by-step **User Flows** player with Markdown/Mermaid export, **Release Diff** across topology snapshots, iframe embed (`/?embed=1`), live server-side SVG (`GET /api/embed/svg`), and Slack/MS Teams/Telegram webhooks.
-- **Iris Code Drill-Down (`facts.json`):**
-  - Service-level module/type architecture drill-down and resource-to-file bindings via `POST /api/services/{id}/snapshot` (`contracts/iris-facts.schema.json`).
-- **Developer & AI Tooling:**
-  - **PR Architecture Bot (`aine-pr`)** with GitHub Actions & GitLab CI templates for automated PR diff and blast radius comments.
-  - **MCP Server (`aine-mcp`)** exposing live topology, blast radius, findings, service architecture, and diffs to AI coding assistants.
-- **Production Hardening:**
-  - Non-root multi-arch Docker image (`linux/amd64`, `linux/arm64`, UID `10001:10001`), SQLite & PostgreSQL storage backends with versioned migrations and HA Leader Election (`pg_try_advisory_lock`), CORS allowlist, Security Headers, per-IP Rate Limiter, SHA-256 hashed API tokens, immutable Audit Log, Retention/TTL, `/healthz`, `/readyz`, `/metrics` (Prometheus), and Helm Chart (`deploy/helm/aine/`).
+### Highlights & Added Capabilities
+
+#### 1-Click Live Read-Only Playground (`-playground`)
+- **Single-flag showcase mode:** Start via `-playground`, `AINE_PLAYGROUND=1` (or `true`), or `playground: true` in `aine.yaml` to seed 4 embedded showcase workspaces (`ecommerce-outbox`, `fintech-k8s`, `monolith-migration`, `ai-streaming`) with warm in-memory telemetry, Release Diff snapshots, User Flows, and Iris code-level drill-down.
+- **Ephemeral & zero-outbound by default:** Uses SQLite `:memory:` automatically when `-db` / `AINE_DB` / `ATLAS_DB` is unset, and forcibly disables `+ Connect`, pull scrapers, webhooks, the drift digest scheduler, TTL retention jobs, startup Compose/demo seeding, `OTLP/gRPC` (`:4317`), and the dedicated Prometheus `/metrics` listener.
+- **Strict read-only `403` guard:** Evaluates both raw and `path.Clean`-normalized request paths to reject every non-`GET`/`HEAD`/`OPTIONS` request to `/api/*` and `/v1/*` plus sensitive reads (`/metrics`, `/scim`, `/api/tokens`, `/api/audit`, `/api/connect`, `/api/scrape`, `/api/users`, `/api/sessions`, `/api/invites`, `/api/auth/setup`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/invites`, and draft presence/lock routes) with **`403 Forbidden`**.
+- **Built-in abuse protection & hardened Compose:** Applies a default **`15 RPS` / `40 burst`** per-IP API rate limit when `security.rateLimitRps` is unset. Ships `deploy/playground/docker-compose.playground.yml` configured with `read_only: true`, `tmpfs: [/tmp]`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 128`, `1.0` CPU, and `512M` memory limits.
+
+#### Client-Side Browser Dropzone (`?dropzone=1` / `?mode=dropzone`)
+- **100% local, zero-upload parsing:** Open via `?dropzone=1`, `?mode=dropzone`, **`Sources ▾ → Local Browser Dropzone (0 bytes)`**, or **`Local Dropzone (Private)`** on the empty onboarding screen. Drops or pastes `.yml` / `.yaml` manifests (Docker Compose & Kubernetes YAML) into an isolated module **Web Worker** — **0 bytes sent over the network**, with all backend API calls and live polling paused.
+- **Client-side safety guards:** Enforces a **`2,000 ms`** hard timeout (`worker.terminate()`), **`2 MiB`** per-file and combined limits, `400` pre-parse `---` marker cap, `1` Compose / `200` Kubernetes documents, depth `32`, `25,000` AST nodes, `32` aliases, and `50,000` estimated expanded nodes. Rejects cyclic references, nested aliases, and YAML `<<` merge keys; filters `__proto__`, `constructor`, and `prototype`.
+- **Local Findings & sanitized exports:** Runs bounded client-side heuristic **Findings** (cycle DFS capped at `50,000` visits / `200` cycle findings) and exports sanitized **`SVG`**, **`PNG (2x)`**, and **`Mermaid`** diagrams (strips active/script/foreignObject/unsafe attributes in SVG and neutralizes directives/control characters in Mermaid).
+- **Admin kill switch:** Disable via `?dropzone=0`, `?dropzone=false` (fail-closed even with duplicate `?dropzone=1` parameters), or `window.__AINE_DROPZONE_DISABLED__ = true`.
+
+#### Calm Studio 2.0 UI & Interactive System Map
+- **Focused `40px` TopBar & `⌘K` Command Palette:** Compact single-row **`40px`** TopBar paired with an instant **`⌘K`** Command Palette to jump to any service, resource, domain, or action (`+ Connect`, Dropzone, theme, exports, and more) without cluttering the canvas.
+- **Unified Lens Switcher:** Cleanly switch between **`Map`**, **`Findings`** (with live count badge), **`Flows`**, and active **`Diff`** views from a single control group.
+- **Docked `TelemetryDrawer` & Observability Hub:** Resizable bottom drawer displaying live OTLP Traces (**Show on Map** path highlighting), Logs, Error Inbox, edge RED metrics (`Avg/P95 Latency`, `RPS`, `Error Rate %`), and sanitized external deep-links (`http:` / `https:` only with `rel="noopener noreferrer"`).
+- **Obstacle-aware orthogonal routing & edge halo:** Groups `PostgreSQL`, `MySQL`, `MongoDB`, `Redis`, `Kafka`, and `RabbitMQ` sub-resources inside container zones with obstacle-aware orthogonal connectors, edge halo separation for readability across crossings, automatic anti-spaghetti folding for private resources, Domain / Kubernetes Namespace folding, Activity Time Windows (`15m / 24h / 7d / All`) with ghost detection, and automatic LOD (`zoom < 0.45`).
+- **WCAG AA Light & Dark themes with self-hosted fonts:** **Technical Blueprint Dark** and **Crisp Daylight Light** themes tuned for readable contrast, bundling **Inter** and **JetBrains Mono** locally via `@fontsource/*` with zero external font CDNs.
+
+#### Service Ownership Foundation & Catalog Merging
+- **Unified `Service.Owner` extraction:** Automatically resolves service ownership with consistent precedence across **Kubernetes** (`Deployments`, `StatefulSets`, `Service`, `Ingress`), **Docker Compose & Docker Scraper** (YAML map and `KEY=value` list labels), **OTLP** (HTTP JSON & Protobuf resource attributes), and **Client-Side Dropzone**.
+- **`CODEOWNERS` & Backstage `catalog-info.yaml` imports:** Import via **`Sources ▾ → Import CODEOWNERS`**, **`Sources ▾ → Import Backstage catalog-info.yaml`**, `POST /api/ingest/codeowners` (last matching rule wins, `10,000`-line cap, linear-time `*`/`?` globs), or `POST /api/ingest/catalog` (single- or multi-document `kind: Component` import mapping `spec.owner`, `spec.system`, `spec.lifecycle`, and `metadata.links[]`).
+- **Manual override lock (`ownerLocked`) & field-level catalog merge:** `PATCH /api/services/{id}/owner` (`16 KiB` cap, `128`-rune limit, `role: editor`) sets and locks a manual owner (displayed as **`Manual`** in the Inspector) so automated re-ingests and `CODEOWNERS` imports never overwrite it (report skipped entries in `skippedLocked`). Saving an empty string clears and unlocks it. Incoming batches only overwrite **non-empty** `ServiceCatalog` fields (`description`, `tier`, `repoUrl`, `runbookUrl`, `dashboardUrl`, `onCall`).
+
+#### Manual `+ Connect` Infrastructure Wizard
+- **3-step Smart Paste onboarding:** Attach read-only **PostgreSQL**, **Kafka**, **RabbitMQ**, and **Redis** sources directly from **`Sources ▾ → + Connect Infrastructure`** or **`⌘K`** — **Smart Paste → Live Probe (`≤ 3s`, capped at `5s`) → Attach** (pure-stdlib read-only probes; Redis uses `PING` and `INFO keyspace`, never `KEYS *`).
+- **Shared `internal/netguard` SSRF guard:** Unified `SafeDialer` and `NewHTTPClient` shared between `+ Connect` scrapers and outbound webhooks — performs single DNS resolution with **literal-IP dialing** (DNS-rebinding defense), disables ambient HTTP proxies (`Proxy: nil`), restricts to `tcp`/`tcp4`/`tcp6`, blocks loopback/RFC1918/ULA/CGNAT by default (opt in via `connect.allowedCidrs` or `connect.allowPrivateNetworks: true`), and unconditionally blocks link-local, cloud metadata (`169.254.169.254`, `fd00:ec2::254`, `100.100.100.200`, `168.63.129.16`), multicast, reserved, and IPv6 transition ranges.
+- **AES-256-GCM `SecretBox` encryption at rest:** Encrypts target credentials in `scrape_targets` with `enc:v1:<base64(nonce || ciphertext)>` and AEAD additional authenticated data bound to `workspace_id\x00target_id\x00kind` (`connect.encryptionKey` / `AINE_CONNECT_ENCRYPTION_KEY` / `connect.encryptionKeyFile`). Fails closed when `auth.enabled: true` without an encryption key unless `connect.allowPlaintextSecrets: true` is explicitly set.
+- **Admin-only & kill switch:** `/api/connect/*` routes require `admin` role (`32 KiB` body cap, default `25` targets/workspace) and can be disabled entirely via `connect.enabled: false` (`AINE_CONNECT_ENABLED=false`).
+
+#### Local Auth & Multi-User Planning Boards
+- **Optional Local Auth (`auth.localAuth.enabled: true` / `AINE_LOCAL_AUTH=1`):** Pure Go stdlib **`PBKDF2-HMAC-SHA256`** password hashing (`600,000` iterations, PHC format, `16`-byte CSPRNG salt, constant-time compare, startup dummy hash, bounded CPU semaphore).
+- **Server-side `HttpOnly` sessions & CSRF protection:** `aine_session` cookies (`HttpOnly`, `SameSite=Lax`, SHA-256 token digests stored in `user_sessions`) with absolute `sessionTtl` (`168h`), sliding `idleTtl` (`24h`), hourly pruning, and immediate session revocation on logout, disable, role/workspace change, password reset, or delete. Enforces **`X-AINE-CSRF: 1`** plus same-origin `Origin` / `Referer` validation on auth endpoints and session-authenticated mutations, alongside dedicated per-IP (`10 req/min`) and per-email (`5` failures / `15m`) rate limits.
+- **First-admin bootstrap & single-use expiring invites:** Atomic `POST /api/auth/setup` for the first `admin` (`409 already_initialized` thereafter), strict `409 last_admin` protection, and SHA-256 hashed single-use invite links (`POST /api/users/invites`, `inviteTtl` default `72h`, max `168h`, `GET /api/auth/invites/{token}`, `POST /api/auth/invites/accept`). Reverse-proxy SSO stays strictly separated and never merges into local user accounts.
+- **Multi-user Planning Boards:**
+  - **Optimistic `revision` concurrency:** Stale saves, status changes, or restores return **`409 Conflict`** (`code: "revision_conflict"`) with **Reload** or **Fork** recovery so teammates never silently overwrite each other's changes.
+  - **15s Presence Avatars & advisory Soft Edit Lock:** Single-node in-memory `BoardPresenceHub` powers **`15s`** presence heartbeats (`POST`/`DELETE /api/drafts/{id}/presence`) and advisory edit locks (`POST`/`DELETE /api/drafts/{id}/lock`, returning **`409 board_locked`** when contended; audited forced takeover/release). Bounded to `256` workspaces, `200` boards/workspace, `64` participants/board, `45s` presence TTL, and `90s` lock TTL.
+  - **Canvas Comment Pins:** Optional finite `(x, y)` coordinates within `[-100000, 100000]` stored in non-clobbering transactional comment updates (`500` comments/draft, `4096` runes) without incrementing `revision`.
+
+#### Weekly Architecture Drift Digest & In-UI Change Feed
+- **In-UI Change Feed & Preview Modal:** Browse live topology drift and snapshot deltas in **`Explorer → Changes`**, open the **`Architecture Digest Preview`** modal via **`Preview Digest`**, and spot pending changes via the subtle drift indicator dot on **`Diff`**.
+- **Opt-in scheduled weekly digests (`notifications.digest`):** Disabled by default (`enabled: false`). Runs at most **once per workspace per ISO week (`YYYY-Www`)** across HA replicas via `drift_digest_runs` with a partial unique index `idx_drift_digest_runs_sched_win` on `(workspace_id, schedule_window) WHERE schedule_window IS NOT NULL` (with an 8-day minimum retention floor).
+- **Safe outbound delivery across 4 formats:** Sends allowlist-only, PII-scrubbed structural and finding deltas to **Slack**, **MS Teams**, **Telegram** (`MarkdownV2`, rune-safe truncation before escaping), and **Generic JSON** webhooks — with per-platform formatting/escaping, `sanitizeDispatchError` redaction (no leaked bot tokens or secret webhook URLs), `https` → `http` redirect blocking, and optional workspace allowlists.
+- **Validated deep links & manual send controls:** `domain.ValidatePublicBaseURL` strictly validates `notifications.digest.publicBaseUrl` (never derived from `Host` / `X-Forwarded-Host`). Frontend validates `?workspace=...&diffFrom=...&diffTo=...` against `^[a-zA-Z0-9._:@/-]{1,128}$` with graceful fallback toasts for missing snapshots. `POST /api/drift/digest/send` enforces `admin` role, CSRF, `16 KiB` cap, single-flight `409 Conflict`, `60s` cooldown (`429` + `Retry-After`), and `drift.digest.send` audit logging.
+
+#### Official GitHub Action (`action.yml` / `aine-pr-action`) & stdio MCP Server (`aine-mcp`)
+- **Official GitHub Action (`HonestArchitector/All-In-Eye@v1` via `action.yml` & `deploy/ci/aine-pr-action.sh`):** Posts a single self-updating PR comment (`<!-- aine-pr-bot -->`) with a **Mermaid architectural diff diagram** (capped at `36` nodes / `60` edges), **2-hop Blast Radius table**, **affected teams** (`CODEOWNERS` & Backstage `catalog-info.yaml` enrichment), newly introduced **Findings**, and optional **Iris `facts.json`** code-level bindings.
+- **Offline & Live Baseline Modes + CI Quality Gate:** Diffs 100% offline against the git base ref (`fetch-depth: 0`) or against a live AINE server (`aine-url` / `aine-token` / `workspace`). Exposes **16 optional inputs**, **9 step outputs** (`GITHUB_OUTPUT`), and **`fail-on-findings`** (`none` | `high` | `any`, exiting with code **`2`** after posting the PR comment). Includes zero `${{ }}` shell interpolation, HTTPS + `SHA256SUMS.txt` download verification, tarball entry validation, GitHub Enterprise Server (`github.api_url`) support, and a ready-to-include GitLab CI template (`deploy/ci/gitlab-aine-pr.yml`).
+- **Stdio MCP Server (`aine-mcp`):** Speaks JSON-RPC over stdio (reading from `-url` / `AINE_URL` or directly from `-db` / `AINE_DB`) to expose live architecture context to AI coding assistants via 5 tools: `get_topology_summary`, `get_blast_radius`, `get_findings`, `get_service_architecture`, and `compare_releases`.
+
+#### Core Discovery, Observability, Planning & Embed
+- **Multi-source discovery:** `OTLP/HTTP` (JSON & `application/x-protobuf` + `gzip`) on `:8080/v1/traces`, `/v1/logs`, `/v1/metrics` and `OTLP/gRPC` (h2c) on `:4317` (including **Grafana Beyla eBPF**); `docker-compose.yml` & Kubernetes YAML ingest; pure-Go read-only pull scrapers for **Kafka**, **RabbitMQ**, **PostgreSQL**, **Docker**, and **Kubernetes API**; and **Iris `facts.json`** code-level service drill-down (`contracts/iris-facts.schema.json`).
+- **Planning Boards, Flows & Embed:** Protected read-only Live Architecture with **Fork to Board** (`As-Is → To-Be`) and **Blank Board** modes, Undo/Redo, Auto-Layout, approval workflow (`draft → in_review → approved → archived`), version history with restore, hashed & scoped read-only share links with TTL (24-byte random tokens stored strictly as `sha256:` digests), step-by-step **User Flows** player with Markdown/Mermaid export, Release Diff snapshots, iframe embed (`/?embed=1`), and live server-side SVG (`GET /api/embed/svg`).
+
+### Security & Release Hardening
+
+- **PostgreSQL pull scraper TLS & `SCRAM-SHA-256`:** Pure-stdlib Wire Protocol v3 client supporting `disable`, `prefer` (default), `require`, `verify-ca`, and **`verify-full`** (recommended, TLS 1.2+) with CA/hostname verification and mandatory **`SCRAM-SHA-256`** server-signature verification (`4096`–`1,000,000` PBKDF2 iteration bounds).
+- **YAML bomb DoS guard (`backend/internal/ingest/yaml_guard.go`):** Inspects raw `yaml.Node` ASTs without expanding aliases across Compose, Kubernetes YAML, and Backstage catalog imports (`2 MiB` body cap, `1` Compose / `200` K8s & catalog docs, max depth `32`, `25,000` AST nodes, `32` aliases, `50,000` expanded nodes).
+- **OTLP cardinality limits & rate limiting:** Per-IP token buckets across **both** HTTP (`/v1/traces`, `/v1/logs`, `/v1/metrics` → `429`) and gRPC `:4317` (`RESOURCE_EXHAUSTED` before reading body), `32 MiB` decompressed gzip ceiling (header and magic-byte detection), and strict `RingBuffer`, `BatchAggregator`, and parser bounds (`5,000` spans/logs per request, `1,000` services/batch, `64` owners/resource, `32` ops/edge).
+- **Expanded PII scrubber & privacy-first default:** Default **`telemetry.storeRawLogs: false`** strips log bodies and stacktraces and filters span/log attributes to a strict 29-key architectural allowlist. Drops `authorization`, `cookie`, `set-cookie`, and `url.query` headers unconditionally; masks SQL literals; and runs best-effort `ScrubPII` across PEM private keys, DSN credentials, JWTs, API keys/tokens (`sk_live_`, `sk-proj-`, `sk-ant-`, `ghp_`, `glpat-`, `xox*`, `AKIA`, `nat_`, etc.), key-value secrets, emails, Luhn-checked PANs, phones, SNILS/INN, and IPv4/IPv6 addresses — including on OTLP messaging/DB/peer/RPC topology labels.
+- **Fail-closed `trustedProxyCidrs` & auth hardening:** Refuses to start if `auth.trustedProxyHeaders: true` with empty `trustedProxyCidrs`. Walks `X-Forwarded-For` right-to-left skipping trusted proxies (also honored for `clientIP()` when `auth.enabled: false`). Enforces `alg: "HS256"` and mandatory `exp` (plus optional `nbf`, `iss`, `aud`) on JWTs, SHA-256 hashed DB API tokens (`nat_...`), and `36` audited action strings in the append-only `audit_events` log.
+- **Protected metrics & least-privilege runtime:** `GET /metrics` requires **`viewer` role** when `auth.enabled: true`, or runs isolated on a dedicated internal listener (`-metrics-addr` / `AINE_METRICS_ADDR` / `security.metricsAddr`). Ships non-root container user `10001:10001`, `npm ci` lockfile builds, hardened Kubernetes manifests (`deploy/k8s/aine-deployment.yaml`), and a Helm chart (`deploy/helm/aine/`) with default `NetworkPolicy`, optional `image.digest` pinning, and `automountServiceAccountToken: false`.
+- **CI supply-chain, license & OSS hygiene gates:** Automated `.github/workflows/ci.yml` verifies permissive dependency licenses (`licenses` job: `license-checker-rseidelsohn` & `go-licenses/v2`) and OSS boundary/secret hygiene (`hygiene` job), paired with weekly `.github/dependabot.yml` updates for `docker`, `github-actions`, `gomod`, and `npm`.
 
 ### Release Artifacts
 
-- Prebuilt cross-platform archives (`aine`, `aine-pr`, `aine-mcp`) for **Linux** (`amd64`, `arm64`), **macOS** (`amd64`, `arm64`), and **Windows** (`amd64`) + `SHA256SUMS.txt`.
-- Multi-arch Docker image: `ghcr.io/honestarchitector/aine:1.0.0` (`latest`).
+- **6 cross-platform static archives** (`CGO_ENABLED=0`, `-trimpath`, `-ldflags="-s -w"`), each bundling `aine`, `aine-pr`, `aine-mcp`, `LICENSE`, `NOTICE`, `README.md`, and `aine.example.yaml`, accompanied by **`SHA256SUMS.txt`**:
+  - **Linux:** `amd64`, `arm64` (`.tar.gz`)
+  - **macOS:** `amd64`, `arm64` (`.tar.gz`)
+  - **Windows:** `amd64`, **`arm64`** (`.zip`)
+- **Multi-arch Docker image (`ghcr.io/honestarchitector/aine:1.0.0`, `:1.0`, `:latest`):** `linux/amd64` and `linux/arm64` built with **SBOM** (`sbom: true`) and **provenance attestations** (`provenance: mode=max`).
+
+### Documentation & Examples
+
+- Comprehensive guides shipped alongside the release: [`README.md`](./README.md), [`docs/CONNECTING_SERVICES.md`](./docs/CONNECTING_SERVICES.md), [`docs/GITHUB_ACTION.md`](./docs/GITHUB_ACTION.md), [`docs/SECURITY.md`](./docs/SECURITY.md), [`docs/USER_AND_DEPLOY_GUIDE.md`](./docs/USER_AND_DEPLOY_GUIDE.md), [`docs/KUBERNETES_BEYLA.md`](./docs/KUBERNETES_BEYLA.md), [`docs/IRIS_SDK_CONTRACT.md`](./docs/IRIS_SDK_CONTRACT.md), [`docs/INFOSEC_BRIEF.md`](./docs/INFOSEC_BRIEF.md), [`docs/LICENSING_FAQ.md`](./docs/LICENSING_FAQ.md), and 4 showcase workspaces in [`examples/`](./examples/README.md).
