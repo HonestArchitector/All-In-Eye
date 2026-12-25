@@ -8,7 +8,7 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: Build the single static Go binary with embedded web UI
-FROM golang:1.24-alpine AS go-builder
+FROM golang:1.27-alpine AS go-builder
 WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
