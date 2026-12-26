@@ -332,6 +332,14 @@ Enable the isolated, read-only public showcase mode via the `-playground` CLI fl
 - **Default per-IP rate limiting:** When `security.rateLimitRps` is unset (`<= 0`), playground mode applies a default API token bucket of **`15 RPS` / `40 burst`**. When running behind a reverse proxy or ingress controller, configure `auth.trustedProxyCidrs` so `clientIP()` resolves visitors right-to-left from `X-Forwarded-For` instead of placing all visitors in one shared bucket (honored even when `auth.enabled: false`).
 - **Hardened Compose deployment:** [`deploy/playground/docker-compose.playground.yml`](../deploy/playground/docker-compose.playground.yml) runs the container with `read_only: true`, `tmpfs: [/tmp]`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 128`, CPU limit `"1.0"`, memory limit `512M`, `AINE_PLAYGROUND=1`, and `AINE_DB=:memory:`.
 
+#### Static Export Mode (`-export-static-playground`) & GitHub Pages / CDN Hosting
+
+For public showcases that require zero server infrastructure, AINE supports exporting the exact same read-only playground into a **100% static HTML/JS/JSON/SVG bundle** suitable for GitHub Pages or any static CDN:
+
+- **Build-time static export:** Running `aine -export-static-playground <dir>` seeds an ephemeral in-memory store with `SetPlaygroundMode(true)` and writes deterministic, pre-redacted showcase payloads (`index.json`, `workspaces/<id>.json`, and light/dark `embed/<id>-*.svg` assets) — never opening a persistent database or network listener.
+- **Zero runtime backend:** Pairing that bundle with the static frontend build (`cd web && npm run build:pages`, which sets `__AINE_STATIC_PLAYGROUND__ = true` and routes API reads through `web/src/api/staticPlayground.ts`) serves the entire UI and **Browser Dropzone** (`?dropzone=1`) purely from static files — with zero runtime backend, zero database, zero writable endpoints (mutating or unsupported calls fail client-side with `403` `read_only_playground`), and zero outbound network connections.
+- **Automated deployment:** [`.github/workflows/pages.yml`](../.github/workflows/pages.yml) builds `web/dist-pages`, exports `playground-data/` via `-export-static-playground`, adds `.nojekyll`, and publishes the artifact to GitHub Pages.
+
 ### CI & Release Supply-Chain Controls
 
 Automated GitHub Actions workflows and Dependabot enforce baseline supply-chain hygiene on every pull request and tagged release:

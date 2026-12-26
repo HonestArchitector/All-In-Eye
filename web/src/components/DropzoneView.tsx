@@ -24,7 +24,7 @@ import {
 import { InspectorPanel, type Selection } from "./InspectorPanel";
 
 const SELF_HOSTED_DOCKER_CMD =
-  "docker run -p 8080:8080 ghcr.io/honestarchitector/all-in-eye:latest";
+  "docker run -p 8080:8080 ghcr.io/honestarchitector/aine:latest";
 const GITHUB_URL = safeExternalUrl("https://github.com/HonestArchitector/All-In-Eye");
 
 const READONLY_DRAFT: DraftOverlay = {

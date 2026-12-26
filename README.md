@@ -4,17 +4,17 @@
 
 All In Eye (AINE) turns your running services, **Kafka/RabbitMQ** topics & queues, **Redis** caches, and **PostgreSQL/MySQL/MongoDB** tables into a clean, interactive system map — built with a **single Go 1.24 binary** and a **pure SVG React 19 UI** (**zero phone-home**, zero heavy graph libraries, zero vendor lock-in).
 
-Hand-drawn diagrams go stale fast, and trace waterfalls hide how services actually share tables, caches, and topics. **Try AINE in under 60 seconds** — no `git clone`, no `--build`, and no cluster required:
+Hand-drawn diagrams go stale fast, and trace waterfalls hide how services actually share tables, caches, and topics. **Try AINE in under 60 seconds** — zero install, no `git clone`, and no cluster required:
 
-| 1. 1-Line Docker Playground | 2. Browser Dropzone (`0` Bytes Uploaded) | 3. Connect Your Own Stack |
+| 1. 1-Click Live Browser Playground | 2. Browser Dropzone (`0` Bytes Uploaded) | 3. 1-Line Docker Self-Host |
 | :--- | :--- | :--- |
-| Read-only, ephemeral `:memory:` DB, **zero outbound network**. Pre-loads 4 showcase architectures (**E-Commerce Outbox**, **FinTech K8s**, **Monolith Migration**, **AI / RAG**) with fresh telemetry, Release Diff, User Flows & Iris drill-down. | Open AINE with **`?dropzone=1`** and drop `docker-compose.yml` or Kubernetes YAML directly in your browser. Parsed 100% locally in an isolated Web Worker — **0 bytes uploaded** — with instant `SVG`, `PNG (2×)`, and `Mermaid` exports. | Run the self-hosted binary (`GHCR` or GitHub Releases with `SHA256SUMS.txt`), stream **`OTLP/HTTP`** & **`OTLP/gRPC`**, attach brokers via the **`+ Connect`** Smart Paste Wizard, or wire **`HonestArchitector/All-In-Eye@v1`** (`aine-pr`) into Pull Requests. |
+| **[Open Live Playground →](https://honestarchitector.github.io/All-In-Eye/)** <br/> 100% static read-only bundle hosted on GitHub Pages (**zero backend, zero database, zero outbound network**). Explore all 4 showcase architectures (**E-Commerce Outbox**, **FinTech K8s**, **Monolith Migration**, **AI / RAG**) with telemetry, Release Diff, User Flows & Iris drill-down right in your browser. | **[Open Browser Dropzone →](https://honestarchitector.github.io/All-In-Eye/?dropzone=1)** <br/> Drop `docker-compose.yml` or Kubernetes YAML directly in your browser (or append **`?dropzone=1`** to any self-hosted instance). Parsed 100% locally in an isolated Web Worker — **0 bytes uploaded** — with instant `SVG`, `PNG (2×)`, and `Mermaid` exports. | Run the self-hosted container with an ephemeral `:memory:` DB, stream **`OTLP/HTTP`** & **`OTLP/gRPC`**, attach brokers via the **`+ Connect`** Smart Paste Wizard, or wire **`HonestArchitector/All-In-Eye@v1`** (`aine-pr`) into Pull Requests. |
 
 ```bash
 docker run --rm -p 8080:8080 -e AINE_DB=:memory: ghcr.io/honestarchitector/aine:latest -playground
 ```
 
-Open **`http://localhost:8080`** — you land directly in the **E-Commerce Outbox** showcase with switcher tabs for all 4 architectures. *(Read-only mode disables all write/admin APIs and outbound connections; see [Security Guide](./docs/SECURITY.md#read-only-live-playground-mode--playground).)*
+Open **`http://localhost:8080`** to run the same read-only 4-architecture showcase locally (or skip Docker completely with the **[1-Click Live Browser Playground](https://honestarchitector.github.io/All-In-Eye/)**). *(Read-only mode disables all write/admin APIs and outbound connections; see [Security Guide](./docs/SECURITY.md#read-only-live-playground-mode--playground).)*
 
 ![All In Eye (AINE) interactive architecture & observability demo](./docs/assets/demo.gif)
 
@@ -185,9 +185,12 @@ curl -sf -X PATCH "http://localhost:8080/api/services/svc:payments/owner" \
 
 ## Quick Start
 
-### Option A: 1-Line Docker Run (Playground — No Clone Required)
+### Option A: 1-Click Live Browser Playground or 1-Line Docker Run
 
-Launch all 4 embedded showcase architectures (**E-Commerce Outbox**, **FinTech K8s**, **Monolith Migration**, and **AI / RAG**) with warm telemetry, Release Diff snapshots, User Flows, and Iris code-level drill-down in a single command:
+Explore all 4 showcase architectures (**E-Commerce Outbox**, **FinTech K8s**, **Monolith Migration**, and **AI / RAG**) with warm telemetry, Release Diff snapshots, User Flows, and Iris code-level drill-down — no clone or setup required:
+
+- **In your browser (zero backend, zero DB):** Open the **[1-Click Live Browser Playground](https://honestarchitector.github.io/All-In-Eye/)** — a 100% static read-only bundle hosted on GitHub Pages (CDN-ready, zero outbound connections).
+- **In Docker (self-hosted, ephemeral `:memory:` DB):**
 
 ```bash
 docker run --rm -p 8080:8080 -e AINE_DB=:memory: ghcr.io/honestarchitector/aine:latest -playground
@@ -235,7 +238,7 @@ Ready to point your own apps, Docker Compose stack, Kubernetes cluster, or broke
 
 ### Option E: Local Browser Dropzone (0 Bytes Uploaded)
 
-Want to visualize a `docker-compose.yml` or Kubernetes YAML manifest without ingesting anything into the server? Open AINE with **`?dropzone=1`** (or **`?mode=dropzone`**), select **`Sources ▾ → Local Browser Dropzone (0 bytes)`**, or click **`Local Dropzone (Private)`** on the empty onboarding screen.
+Want to visualize a `docker-compose.yml` or Kubernetes YAML manifest without ingesting anything into a server? Open the hosted **[Browser Dropzone](https://honestarchitector.github.io/All-In-Eye/?dropzone=1)** directly, append **`?dropzone=1`** (or **`?mode=dropzone`**) to your self-hosted AINE instance, select **`Sources ▾ → Local Browser Dropzone (0 bytes)`**, or click **`Local Dropzone (Private)`** on the empty onboarding screen.
 
 - **100% client-side:** Drop or paste `.yml` / `.yaml` manifests (up to `2 MiB`) to parse them locally inside an isolated Web Worker — **0 bytes sent to any server** and zero backend API calls while in Dropzone mode.
 - **Instant map & exports:** Explore the interactive architecture map, inspect local heuristic **Findings**, and export sanitized **`SVG`**, **`PNG (2×)`**, or **`Mermaid`** diagrams.

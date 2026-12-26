@@ -38,6 +38,10 @@ import type {
   UserInvite,
   Workspace,
 } from "../domain/types.ts";
+import {
+  handleStaticPlaygroundRequest,
+  isStaticPlaygroundMode,
+} from "./staticPlayground.ts";
 
 let activeWorkspaceId = "default";
 
@@ -88,6 +92,14 @@ export function getApiWorkspace(): string {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (isStaticPlaygroundMode()) {
+    return handleStaticPlaygroundRequest<T>(
+      path,
+      init,
+      activeWorkspaceId,
+      (msg, status, code) => new ApiError(msg, status, code)
+    );
+  }
   const headers = new Headers(init?.headers);
   const method = (init?.method ?? "GET").toUpperCase();
   if (MUTATING_METHODS.has(method)) {

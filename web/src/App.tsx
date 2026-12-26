@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, atlasApi, setApiWorkspace } from "./api/client";
+import { isStaticPlaygroundMode } from "./api/staticPlayground";
 import { AtlasCanvas } from "./components/AtlasCanvas";
 import { AuthGateModal } from "./components/AuthGateModal";
 import { CommandPalette } from "./components/CommandPalette";
@@ -1015,9 +1016,14 @@ export const App: React.FC = () => {
   }, [bgColor, showToast]);
 
   const handleCopyEmbedSnippet = async () => {
-    const base = window.location.origin;
-    const iframeSrc = `${base}/?embed=1${activeWorkspaceId !== "default" ? `&workspace=${encodeURIComponent(activeWorkspaceId)}` : ""}`;
-    const snippet = `<iframe src="${iframeSrc}" width="100%" height="560" frameborder="0"></iframe>\n<!-- Or Live SVG: ${base}/api/embed/svg?theme=${theme} -->`;
+    const baseDir =
+      window.location.origin +
+      window.location.pathname.replace(/index\.html$/, "").replace(/\/?$/, "/");
+    const iframeSrc = `${baseDir}?embed=1${activeWorkspaceId !== "default" ? `&workspace=${encodeURIComponent(activeWorkspaceId)}` : ""}`;
+    const svgUrl = isStaticPlaygroundMode()
+      ? `${baseDir}playground-data/embed/${encodeURIComponent(activeWorkspaceId)}-${theme}.svg`
+      : `${window.location.origin}/api/embed/svg?theme=${theme}`;
+    const snippet = `<iframe src="${iframeSrc}" width="100%" height="560" frameborder="0"></iframe>\n<!-- Or Live SVG: ${svgUrl} -->`;
     try {
       await navigator.clipboard.writeText(snippet);
       showToast("Copied embed iframe + live SVG snippet");

@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "node --experimental-strip-types --test src/domain/folding.test.ts src/domain/mermaid.test.ts src/domain/focus.test.ts src/domain/serviceStatus.test.ts src/domain/edgeHealth.test.ts src/domain/blastRadius.test.ts src/domain/heuristics.test.ts src/domain/clientHeuristics.test.ts src/domain/commandPalette.test.ts src/domain/connectParser.test.ts src/domain/collaboration.test.ts src/domain/diff.test.ts src/domain/deeplink.test.ts src/domain/domains.test.ts src/domain/flows.test.ts src/domain/boardHistory.test.ts src/domain/boardTemplates.test.ts src/domain/playground.test.ts src/domain/url.test.ts src/dropzone/parseClientYaml.test.ts src/export/svgSanitize.test.ts src/layout/drilldownLayout.test.ts src/layout/style2Layout.test.ts src/layout/connectors.test.ts src/layout/viewport.test.ts src/theme/tokens.test.ts"
+    "build:pages": "tsc --noEmit && vite build --mode pages",
+    "test": "node --experimental-strip-types --test src/api/staticPlayground.test.ts src/domain/folding.test.ts src/domain/mermaid.test.ts src/domain/focus.test.ts src/domain/serviceStatus.test.ts src/domain/edgeHealth.test.ts src/domain/blastRadius.test.ts src/domain/heuristics.test.ts src/domain/clientHeuristics.test.ts src/domain/commandPalette.test.ts src/domain/connectParser.test.ts src/domain/collaboration.test.ts src/domain/diff.test.ts src/domain/deeplink.test.ts src/domain/domains.test.ts src/domain/flows.test.ts src/domain/boardHistory.test.ts src/domain/boardTemplates.test.ts src/domain/playground.test.ts src/domain/url.test.ts src/dropzone/parseClientYaml.test.ts src/export/svgSanitize.test.ts src/layout/drilldownLayout.test.ts src/layout/style2Layout.test.ts src/layout/connectors.test.ts src/layout/viewport.test.ts src/theme/tokens.test.ts"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.2",

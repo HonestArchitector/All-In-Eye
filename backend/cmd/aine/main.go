@@ -37,6 +37,7 @@ func main() {
 	seedDemo := flag.Bool("demo", demoEnv == "1" || demoEnv == "true", "Seed demo topology on startup if database is empty")
 	playgroundEnv := strings.TrimSpace(firstEnv("", "AINE_PLAYGROUND"))
 	playgroundFlag := flag.Bool("playground", playgroundEnv == "1" || strings.EqualFold(playgroundEnv, "true"), "Run in strict read-only public playground mode with 4 embedded showcase workspaces and zero outbound connections")
+	exportStaticPlayground := flag.String("export-static-playground", "", "Export deterministic static read-only playground JSON & SVG bundle to the given directory and exit")
 	genOTLPTarget := flag.String("generate-demo-otlp", firstEnv("", "AINE_GENERATE_DEMO_OTLP", "ATLAS_GENERATE_DEMO_OTLP"), "Run as a demo OTLP/HTTP trace generator targeting the given /v1/traces URL")
 	genInterval := flag.Duration("generate-interval", 5*time.Second, "Interval between demo OTLP batches when -generate-demo-otlp is set")
 	flag.Parse()
@@ -50,6 +51,18 @@ func main() {
 	dbEnvSet := strings.TrimSpace(firstEnv("", "AINE_DB", "ATLAS_DB")) != ""
 
 	logger := initLogger()
+
+	if *exportStaticPlayground != "" {
+		if err := api.ExportStaticPlayground(context.Background(), *exportStaticPlayground); err != nil {
+			logger.Error("failed to export static playground bundle", "dir", *exportStaticPlayground, "error", err)
+			os.Exit(1)
+		}
+		logger.Info("exported static playground bundle",
+			"dir", *exportStaticPlayground,
+			"workspaces", len(ingest.PlaygroundWorkspaces),
+		)
+		return
+	}
 
 	if *genOTLPTarget != "" {
 		runDemoOTLPGenerator(logger, *genOTLPTarget, *genInterval)
