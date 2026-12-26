@@ -5,6 +5,26 @@ All notable changes to **All In Eye (AINE)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-26
+
+### Security Hardening
+- **Helm & Kubernetes defaults:** Enabled `auth.enabled: true` and `auth.localAuth: true` by default in `deploy/helm/aine/values.yaml`, moved `aine.yaml` from a plaintext `ConfigMap` to a Kubernetes `Secret` (with `config.existingSecret` support and `checksum/config` rollout annotation), added a dedicated `metrics.port: 9090` (`AINE_METRICS_ADDR: ":9090"`, `prometheus.io/port: "9090"`) so Prometheus scrapes `/metrics` without `401`, and changed `NetworkPolicy` to fail-closed `ingress: []` by default (with explicit `ingressAllowAll`, `ingressPodSelectors`, `metrics.scrapeNamespaces`, and broker/DB egress preset docs).
+- **Beyla DaemonSet hardening:** Replaced `privileged: true` in `deploy/k8s/beyla-daemonset.yaml` with minimal eBPF capabilities, added `resources`, a dedicated `ServiceAccount` (`automountServiceAccountToken: false`), guidance for pinning `@sha256` digests and `hostPID: true`, and optional `OTEL_EXPORTER_OTLP_HEADERS` via `secretKeyRef` + TLS endpoint guidance.
+- **Unauthenticated & plaintext guardrails:** Logged loud `WARN` messages when binding non-loopback HTTP/gRPC listeners without auth or TLS; made `OTLPGRPCHandler` fail closed (`UNAUTHENTICATED`) when `authFn == nil` and added `NewOTLPGRPCServerWithTLS` (`TLS 1.2+`); blocked PostgreSQL `CleartextPassword` (`authType == 3`) over non-TLS unless `sslMode: disable` is explicitly set and added loud warnings on `prefer` downgrade / unverified TLS.
+- **`netguard`, scrapers & MCP SSRF defense:** Split `AllowLoopback` and `AllowCGNAT` from `AllowPrivateNetworks` in `netguard.Policy` while keeping cloud metadata/link-local ranges unconditionally blocked; wired `netguard` into config-loaded Docker/Kafka/PostgreSQL scrapers and `mcp.HTTPSource` (with `16 MiB` response cap and `-token`/`AINE_TOKEN`, `-workspace`/`AINE_WORKSPACE` support).
+- **Crypto & token hygiene:** Replaced bare `sha256.Sum256` passphrase derivation in `SecretBox` with PBKDF2-HMAC-SHA256 (`100,000` iterations, domain salt, preserving `enc:v1:` and direct 32-byte keys); removed the `time.Now()` fallback from `generateRandomHex` (fails closed on CSPRNG error); enforced `JWTSecret >= 32` bytes (`Config.Validate()` + fail-closed HS256 disable).
+- **SVG & PII safety:** Tightened `/api/embed/svg` CSP to `default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:` with a `4096px` max canvas width; validated `fill`, `stroke`, `filter`, `clip-path`, `mask`, and `marker-*` `url(...)` references in `web/src/export/svgSanitize.ts`; expanded best-effort `ScrubPII` for `token=`, `authorization:`, `cookie:`/`set-cookie:`, and URL userinfo; redacted URL credentials in `ScrapeManager` `LastError` and `RabbitMQScraper` errors while preserving `*netguard.BlockedError`.
+
+### Reliability, Parity & CI
+- **Cycle DFS & scraper concurrency:** Ported `50,000` visits / `200` findings / `usedEdges` limits from `clientHeuristics.ts` into `backend/internal/domain/heuristics.go`; reused `http.Client`/`http.Transport` with a `16 MiB` body cap in `DockerScraper`; added `runMu.TryLock()` overlap guard and moved `ApplyBatch` inside the per-scraper timeout context in `ScrapeManager.RunAll`.
+- **Webhooks:** Added bounded async queue (`64`) / worker pool (`8`), concurrent per-target fan-out (`8s` timeout per target, deterministic config-order first error), and optional `X-AINE-Signature-256` HMAC-SHA256 signing (`WebhookConfig.Secret`).
+- **Go/TS parity & tests:** Excluded the 9 management UIs in `compose.go` to match `parseClientYaml.ts`, replaced naive substring env-host matching with delimiter-bounded `envValueMatchesHost`, added `List`/`*List` unwrapping to `ParseKubernetesYAML`, added `blast_radius_test.go` parity coverage, and added `scrape_runner_test.go`.
+- **Developer experience & CI:** Replaced the hardcoded 27 test filenames in `web/package.json` with automatic discovery via `web/scripts/run-tests.mjs`; added `govulncheck@v1.1.4`, `npm audit --omit=dev --audit-level=high`, and `examples/` ↔ `backend/internal/ingest/showcase/` byte-parity checks to `.github/workflows/ci.yml`.
+
+### Documentation & Positioning
+- Refocused the top of `README.md` on living architecture maps and team ownership across 50+ services (`As-Is → To-Be` Planning Boards, structural risk checks, and leadership reporting without manual redrawing), explicitly noting that AINE works **100% standalone without Iris and without AI** and documenting legacy `Atlas` vs. optional `Iris` naming.
+- Updated `docs/INFOSEC_BRIEF.md` audit action count (`15` → `36`) and wave hardening posture, synced `docs/SECURITY.md` (both backend and client cycle-DFS limits plus `v1.0.1` controls), and translated `docs/ROADMAP.md` to English.
+
 ## [1.0.0] - 2026-12-26
 
 ### Welcome to All In Eye (AINE) v1.0.0

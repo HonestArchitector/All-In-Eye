@@ -148,8 +148,32 @@ func ParseCompose(data []byte) (domain.IngestBatch, error) {
 	return batch, nil
 }
 
+var managementUIPatterns = []string{
+	"kafka-ui",
+	"kafdrop",
+	"akhq",
+	"redis-commander",
+	"redisinsight",
+	"pgadmin",
+	"adminer",
+	"mongo-express",
+	"rabbitmq-management",
+}
+
+func isManagementUI(needle string) bool {
+	for _, p := range managementUIPatterns {
+		if strings.Contains(needle, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func detectContainerKind(name, image string) (domain.ContainerKind, bool) {
 	needle := strings.ToLower(image + " " + name)
+	if isManagementUI(needle) {
+		return "", false
+	}
 	switch {
 	case strings.Contains(needle, "postgres") || strings.Contains(needle, "postgis") || strings.Contains(needle, "timescaledb"):
 		return domain.ContainerPostgres, true
@@ -265,16 +289,11 @@ func collectTargets(def composeService, allNames []string, selfName string) []st
 	// 2. environment values mentioning another compose service hostname (e.g. "postgres://postgres:5432")
 	envValues := extractEnvValues(def.Environment)
 	for _, val := range envValues {
-		lowerVal := strings.ToLower(val)
 		for _, candidate := range allNames {
 			if candidate == selfName {
 				continue
 			}
-			cLower := strings.ToLower(candidate)
-			if strings.Contains(lowerVal, "://"+cLower) ||
-				strings.Contains(lowerVal, "@"+cLower+":") ||
-				strings.Contains(lowerVal, cLower+":") ||
-				lowerVal == cLower {
+			if envValueMatchesHost(val, candidate) {
 				found[candidate] = struct{}{}
 			}
 		}
@@ -286,6 +305,78 @@ func collectTargets(def composeService, allNames []string, selfName string) []st
 	}
 	sort.Strings(out)
 	return out
+}
+
+func envValueMatchesHost(rawValue, candidate string) bool {
+	val := strings.ToLower(strings.TrimSpace(rawValue))
+	cand := strings.ToLower(strings.TrimSpace(candidate))
+	if val == "" || len(cand) < 2 {
+		return false
+	}
+	if val == cand {
+		return true
+	}
+
+	for offset := 0; offset <= len(val)-len(cand); {
+		idx := strings.Index(val[offset:], cand)
+		if idx < 0 {
+			break
+		}
+		start := offset + idx
+		end := start + len(cand)
+		offset = start + 1
+
+		// 1. URL authority: (://|@)<host>(:<digits>)?([/?#,;\s)]|$)
+		hasURLPrefix := (start >= 3 && val[start-3:start] == "://") || (start >= 1 && val[start-1] == '@')
+		if hasURLPrefix {
+			after := end
+			if after < len(val) && val[after] == ':' {
+				digitsStart := after + 1
+				digitsEnd := digitsStart
+				for digitsEnd < len(val) && val[digitsEnd] >= '0' && val[digitsEnd] <= '9' {
+					digitsEnd++
+				}
+				if digitsEnd > digitsStart {
+					after = digitsEnd
+				}
+			}
+			if after == len(val) || isEnvHostEndDelim(val[after]) {
+				return true
+			}
+		}
+
+		// 2. Explicit host:port bounded by delimiters: (^|[\s,;=@/("'])<host>:<digits>([/?#,;\s)"']|$)
+		hasHostStart := start == 0 || isEnvHostStartDelim(val[start-1])
+		if hasHostStart && end < len(val) && val[end] == ':' {
+			digitsStart := end + 1
+			digitsEnd := digitsStart
+			for digitsEnd < len(val) && val[digitsEnd] >= '0' && val[digitsEnd] <= '9' {
+				digitsEnd++
+			}
+			if digitsEnd > digitsStart && (digitsEnd == len(val) || isEnvHostEndDelim(val[digitsEnd])) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isEnvHostStartDelim(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', ',', ';', '=', '@', '/', '(', '"', '\'':
+		return true
+	default:
+		return false
+	}
+}
+
+func isEnvHostEndDelim(b byte) bool {
+	switch b {
+	case '/', '?', '#', ',', ';', ' ', '\t', '\r', '\n', ')', '"', '\'':
+		return true
+	default:
+		return false
+	}
 }
 
 func extractEnvValues(env any) []string {

@@ -53,9 +53,11 @@ var (
 
 // Policy defines outbound network access rules enforced by SafeDialer and NewHTTPClient.
 // Always-blocked ranges (link-local, cloud metadata, multicast, unspecified, transition prefixes)
-// are rejected unconditionally even when AllowPrivateNetworks is true or listed in AllowedCIDRs.
+// are rejected unconditionally even when AllowPrivateNetworks/AllowLoopback/AllowCGNAT are true or listed in AllowedCIDRs.
 type Policy struct {
 	AllowPrivateNetworks bool
+	AllowLoopback        bool
+	AllowCGNAT           bool
 	AllowedCIDRs         []netip.Prefix
 }
 
@@ -113,21 +115,43 @@ func (p Policy) CheckIP(ip netip.Addr) error {
 			Reason: "special, link-local, metadata, or transition address is unconditionally blocked",
 		}
 	}
-	if ip.IsLoopback() || ip.IsPrivate() || cgnatPrefix.Contains(ip) {
-		if p.AllowPrivateNetworks {
+	if ip.IsLoopback() {
+		if p.AllowLoopback || p.allowsCIDR(ip) {
 			return nil
-		}
-		for _, prefix := range p.AllowedCIDRs {
-			if prefix.Contains(ip) {
-				return nil
-			}
 		}
 		return &BlockedError{
 			Target: ip.String(),
-			Reason: "private, loopback, or CGNAT address is blocked by policy",
+			Reason: "loopback address is blocked by policy",
+		}
+	}
+	if cgnatPrefix.Contains(ip) {
+		if p.AllowCGNAT || p.allowsCIDR(ip) {
+			return nil
+		}
+		return &BlockedError{
+			Target: ip.String(),
+			Reason: "CGNAT address is blocked by policy",
+		}
+	}
+	if ip.IsPrivate() {
+		if p.AllowPrivateNetworks || p.allowsCIDR(ip) {
+			return nil
+		}
+		return &BlockedError{
+			Target: ip.String(),
+			Reason: "private address is blocked by policy",
 		}
 	}
 	return nil
+}
+
+func (p Policy) allowsCIDR(ip netip.Addr) bool {
+	for _, prefix := range p.AllowedCIDRs {
+		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateTargetURL checks that rawURL contains no control characters, uses an allowed scheme,

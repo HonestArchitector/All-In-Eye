@@ -3,6 +3,7 @@ package netguard
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,8 +15,11 @@ import (
 )
 
 const (
-	encPrefix   = "enc:v1:"
-	plainPrefix = "plain:"
+	encPrefix          = "enc:v1:"
+	plainPrefix        = "plain:"
+	pbkdf2Salt         = "aine-secretbox-v1"
+	pbkdf2Iterations   = 100_000
+	pbkdf2DerivedBytes = 32
 )
 
 // SecretBox encrypts and decrypts stored target credentials using AES-256-GCM.
@@ -25,7 +29,7 @@ type SecretBox struct {
 	allowPlaintext bool
 }
 
-// NewSecretBox builds a SecretBox from a hex/base64 32-byte key or passphrase (hashed via SHA-256).
+// NewSecretBox builds a SecretBox from a hex/base64 32-byte key or passphrase (derived via PBKDF2-HMAC-SHA256).
 // If key is empty, allowPlaintext must be true or an error is returned.
 func NewSecretBox(key string, allowPlaintext bool) (*SecretBox, error) {
 	trimmed := strings.TrimSpace(key)
@@ -36,7 +40,10 @@ func NewSecretBox(key string, allowPlaintext bool) (*SecretBox, error) {
 		return &SecretBox{allowPlaintext: true}, nil
 	}
 
-	derived := deriveKey32(trimmed)
+	derived, err := deriveKey32(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("derive secretbox key: %w", err)
+	}
 	block, err := aes.NewCipher(derived)
 	if err != nil {
 		return nil, fmt.Errorf("init AES cipher: %w", err)
@@ -51,11 +58,11 @@ func NewSecretBox(key string, allowPlaintext bool) (*SecretBox, error) {
 	}, nil
 }
 
-// deriveKey32 accepts a 32-byte hex or base64 key directly; otherwise hashes the passphrase with SHA-256.
-func deriveKey32(raw string) []byte {
+// deriveKey32 accepts a 32-byte hex or base64 key directly; otherwise derives a 32-byte key via PBKDF2-HMAC-SHA256.
+func deriveKey32(raw string) ([]byte, error) {
 	if len(raw) == 64 {
 		if b, err := hex.DecodeString(raw); err == nil && len(b) == 32 {
-			return b
+			return b, nil
 		}
 	}
 	for _, enc := range []*base64.Encoding{
@@ -65,11 +72,10 @@ func deriveKey32(raw string) []byte {
 		base64.RawURLEncoding,
 	} {
 		if b, err := enc.DecodeString(raw); err == nil && len(b) == 32 {
-			return b
+			return b, nil
 		}
 	}
-	sum := sha256.Sum256([]byte(raw))
-	return sum[:]
+	return pbkdf2.Key(sha256.New, raw, []byte(pbkdf2Salt), pbkdf2Iterations, pbkdf2DerivedBytes)
 }
 
 // Seal encrypts plaintext with empty AAD. Empty plaintext always seals to "".

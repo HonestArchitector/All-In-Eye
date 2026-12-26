@@ -309,7 +309,11 @@ func (s *Server) handleSendDriftDigest(w http.ResponseWriter, r *http.Request) {
 	s.stampManualDigestSent(wsID, now)
 
 	if req.SaveBaseline && digest.HasChanges && toID == "live" {
-		autoSnap := newAutoDigestSnapshot(now, targetTopo)
+		autoSnap, err := newAutoDigestSnapshot(now, targetTopo)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to generate snapshot id")
+			return
+		}
 		if err := s.repo.SaveTopologySnapshot(ctx, autoSnap); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -328,7 +332,12 @@ func (s *Server) handleSendDriftDigest(w http.ResponseWriter, r *http.Request) {
 		_, _ = s.repo.PruneAutoDigestSnapshots(ctx, domain.AutoDigestSnapshotPrefix, s.digestOpts.MaxAutoSnapshots)
 	}
 
-	runID := "run-manual-" + now.Format("20060102150405") + "-" + generateRandomHex(4)
+	runHex, err := generateRandomHex(4)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate digest run id")
+		return
+	}
+	runID := "run-manual-" + now.Format("20060102150405") + "-" + runHex
 	_, _ = s.repo.ClaimDigestRun(ctx, domain.DriftDigestRun{
 		ID:             runID,
 		WorkspaceID:    wsID,
@@ -437,7 +446,11 @@ func (s *Server) runScheduledDigestForWorkspace(parentCtx context.Context, ws do
 	}
 
 	winCopy := window
-	runID := "run-sched-" + window + "-" + now.Format("20060102150405") + "-" + generateRandomHex(3)
+	schedHex, err := generateRandomHex(3)
+	if err != nil {
+		return
+	}
+	runID := "run-sched-" + window + "-" + now.Format("20060102150405") + "-" + schedHex
 	claimed, err := s.repo.ClaimDigestRun(wsCtx, domain.DriftDigestRun{
 		ID:             runID,
 		WorkspaceID:    ws.ID,
@@ -451,7 +464,11 @@ func (s *Server) runScheduledDigestForWorkspace(parentCtx context.Context, ws do
 
 	// Quiet first-run bootstrap: create baseline snapshot without sending a webhook.
 	if len(snaps) == 0 {
-		autoSnap := newAutoDigestSnapshot(now, liveTopo)
+		autoSnap, err := newAutoDigestSnapshot(now, liveTopo)
+		if err != nil {
+			_ = s.repo.CompleteDigestRun(wsCtx, runID, "failed", "", "", false, "", redactDigestError(err))
+			return
+		}
 		if err := s.repo.SaveTopologySnapshot(wsCtx, autoSnap); err != nil {
 			_ = s.repo.CompleteDigestRun(wsCtx, runID, "failed", "", "", false, "", redactDigestError(err))
 			return
@@ -482,7 +499,11 @@ func (s *Server) runScheduledDigestForWorkspace(parentCtx context.Context, ws do
 	}
 
 	if digest.HasChanges {
-		autoSnap := newAutoDigestSnapshot(now, liveTopo)
+		autoSnap, err := newAutoDigestSnapshot(now, liveTopo)
+		if err != nil {
+			_ = s.repo.CompleteDigestRun(wsCtx, runID, "failed", fromRef.ID, "", true, digest.Summary, redactDigestError(err))
+			return
+		}
 		if err := s.repo.SaveTopologySnapshot(wsCtx, autoSnap); err != nil {
 			_ = s.repo.CompleteDigestRun(wsCtx, runID, "failed", fromRef.ID, "", true, digest.Summary, redactDigestError(err))
 			return
@@ -566,14 +587,18 @@ func pickBaselineSnapshot(snaps []domain.TopologySnapshot) domain.TopologySnapsh
 	return snaps[0]
 }
 
-func newAutoDigestSnapshot(now time.Time, topo domain.Topology) domain.TopologySnapshot {
+func newAutoDigestSnapshot(now time.Time, topo domain.Topology) (domain.TopologySnapshot, error) {
 	utc := now.UTC()
-	id := domain.AutoDigestSnapshotPrefix + utc.Format("20060102-150405") + "-" + generateRandomHex(3)
+	suffix, err := generateRandomHex(3)
+	if err != nil {
+		return domain.TopologySnapshot{}, fmt.Errorf("generate snapshot id: %w", err)
+	}
+	id := domain.AutoDigestSnapshotPrefix + utc.Format("20060102-150405") + "-" + suffix
 	label := fmt.Sprintf("Weekly baseline (%s)", utc.Format("2006-01-02"))
 	return domain.TopologySnapshot{
 		TopologySnapshotMeta: domain.BuildSnapshotMeta(id, label, utc, topo),
 		Topology:             topo,
-	}
+	}, nil
 }
 
 func digestOutboundActor(p auth.Principal) string {

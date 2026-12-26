@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -72,24 +73,41 @@ func NewOTLPGRPCServer(addr string, handler http.Handler) *http.Server {
 	}
 }
 
+// NewOTLPGRPCServerWithTLS creates an *http.Server serving OTLP/gRPC over TLS 1.2+ with HTTP/2 enabled.
+func NewOTLPGRPCServerWithTLS(addr string, handler http.Handler, certFile, keyFile string) (*http.Server, error) {
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load OTLP gRPC TLS keypair: %w", err)
+	}
+	return &http.Server{
+		Addr:    addr,
+		Handler: handler,
+		TLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{cert},
+			NextProtos:   []string{"h2", "http/1.1"},
+		},
+		ReadHeaderTimeout: 10 * time.Second,
+	}, nil
+}
+
 func (h *OTLPGRPCHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.URL.Path != otlpGRPCTraceExportPath {
 		writeGRPCResponse(w, 12, "method not implemented") // UNIMPLEMENTED
 		return
 	}
 
-	wsID := domain.DefaultWorkspaceID
-	if h.authFn != nil {
-		var grpcCode int
-		var err error
-		wsID, grpcCode, err = h.authFn(r)
-		if err != nil {
-			if grpcCode == 0 {
-				grpcCode = 16 // UNAUTHENTICATED
-			}
-			writeGRPCResponse(w, grpcCode, err.Error())
-			return
+	if h.authFn == nil {
+		writeGRPCResponse(w, 16, "authentication handler not configured") // UNAUTHENTICATED
+		return
+	}
+	wsID, grpcCode, err := h.authFn(r)
+	if err != nil {
+		if grpcCode == 0 {
+			grpcCode = 16 // UNAUTHENTICATED
 		}
+		writeGRPCResponse(w, grpcCode, err.Error())
+		return
 	}
 
 	if h.allowFn != nil && !h.allowFn(r) {

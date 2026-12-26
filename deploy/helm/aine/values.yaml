@@ -18,6 +18,16 @@ service:
   httpPort: 8080
   otlpGrpcPort: 4317
 
+metrics:
+  # Dedicated internal Prometheus /metrics listener (wires AINE_METRICS_ADDR).
+  # Keeps /metrics reachable without auth on a separate port when auth.enabled is true.
+  enabled: true
+  port: 9090
+  # Optional namespaces allowed to scrape metrics.port via NetworkPolicy
+  # (matched via kubernetes.io/metadata.name). When empty, metrics.port inherits
+  # networkPolicy.ingressNamespaces (and ingressPodSelectors).
+  scrapeNamespaces: []
+
 ingress:
   enabled: false
   className: ""
@@ -31,6 +41,24 @@ ingress:
 env:
   logFormat: "json"
   logLevel: "info"
+
+auth:
+  # Authentication is enabled by default for production safety.
+  # To explicitly opt out for isolated local development only:
+  #   --set auth.enabled=false --set auth.localAuth=false
+  enabled: true
+  # Built-in local login/session auth (wires AINE_LOCAL_AUTH env var).
+  # Note: AINE_LOCAL_AUTH=true also enforces auth.enabled=true on startup.
+  # Set localAuth: false when configuring OIDC, JWT, static tokens, or trusted
+  # proxy SSO in config.existingSecret (or inline aineConfig).
+  localAuth: true
+
+config:
+  # Optional pre-existing Kubernetes Secret containing `aine.yaml` (recommended for
+  # GitOps / ExternalSecrets / SealedSecrets). When set, the chart mounts that Secret
+  # instead of creating one from `aineConfig` below.
+  existingSecret: ""
+  existingSecretKey: "aine.yaml"
 
 database:
   # Secret containing `postgres-dsn` key for multi-replica HA deployments.
@@ -48,8 +76,27 @@ podDisruptionBudget:
 
 networkPolicy:
   enabled: true
+  # Fail-closed by default: when ingressNamespaces and ingressPodSelectors are empty
+  # and ingressAllowAll is false, all ingress traffic is denied.
+  # Set ingressAllowAll: true only when intentionally allowing access from all sources.
+  ingressAllowAll: false
+  # Namespaces allowed to reach HTTP and OTLP ports (matched via kubernetes.io/metadata.name).
   ingressNamespaces: []
+  # Optional podSelector label maps allowed to reach HTTP/OTLP ports in the same namespace.
+  # Example:
+  # ingressPodSelectors:
+  #   - matchLabels:
+  #       app: beyla-ebpf
+  ingressPodSelectors: []
   egressAllowDNS: true
+  # Explicit CIDRs allowed for outbound connections (PostgreSQL, Kafka/brokers,
+  # RabbitMQ, OIDC IdP, or webhook targets). Empty = only DNS egress when egressAllowDNS is true.
+  # Presets (replace with your cluster/VPC CIDRs):
+  # egressAllowCIDRs:
+  #   - "10.0.10.0/24"   # PostgreSQL (TCP/5432)
+  #   - "10.0.20.0/24"   # Kafka brokers (TCP/9092, TLS TCP/9093)
+  #   - "10.0.30.0/24"   # RabbitMQ management/AMQP (TCP/5672, TCP/15672)
+  #   - "10.0.40.0/24"   # OIDC IdP / outbound webhooks (TCP/443)
   egressAllowCIDRs: []
 
 resources:
@@ -60,7 +107,10 @@ resources:
     cpu: 500m
     memory: 512Mi
 
-# Inline aine.yaml mounted into /etc/aine/aine.yaml
+# Inline aine.yaml stored in a Kubernetes Secret (unless config.existingSecret is set)
+# and mounted into /etc/aine/aine.yaml.
+# Note: when no top-level `auth:` block is present here, the chart appends one from
+# `.Values.auth.enabled` and `.Values.auth.localAuth` automatically.
 aineConfig: |
   security:
     corsAllowedOrigins: []

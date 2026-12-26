@@ -21,6 +21,18 @@ export const DANGEROUS_SVG_TAGS = new Set([
 ]);
 
 const FRAGMENT_ONLY_HREF_TAGS = new Set(["use", "image"]);
+const URL_REF_ATTRS = new Set([
+  "fill",
+  "stroke",
+  "filter",
+  "clip-path",
+  "mask",
+  "marker-start",
+  "marker-mid",
+  "marker-end",
+]);
+const UNSAFE_URL_ATTR_RE = /\\|\/\*|(?:javascript|vbscript|data)\s*:/i;
+const URL_FUNC_OPEN_RE = /url\s*\(/gi;
 
 function normalizedTagName(el: Element): string {
   const local = el.localName || el.nodeName || "";
@@ -63,8 +75,41 @@ function isFragmentOnlyHref(raw: string): boolean {
 }
 
 /**
+ * Validates SVG paint-server/reference attributes (fill, stroke, filter, clip-path, mask,
+ * marker-*). Allows plain color/keyword values and internal url(#id) fragments, while
+ * rejecting external/data/script url(...) targets, obfuscation, and script schemes.
+ */
+export function isSafeSvgUrlAttr(raw: string): boolean {
+  const cleaned = raw.replace(CONTROL_CHAR_RE, "");
+  if (UNSAFE_URL_ATTR_RE.test(cleaned)) {
+    return false;
+  }
+
+  URL_FUNC_OPEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = URL_FUNC_OPEN_RE.exec(cleaned)) !== null) {
+    const start = match.index + match[0].length;
+    const end = cleaned.indexOf(")", start);
+    if (end === -1) {
+      return false;
+    }
+    const inner = cleaned.slice(start, end).trim();
+    const unquoted =
+      (inner.startsWith("'") && inner.endsWith("'")) ||
+      (inner.startsWith('"') && inner.endsWith('"'))
+        ? inner.slice(1, -1).trim()
+        : inner;
+    if (!unquoted.startsWith("#") || unquoted.length < 2) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Mutates an SVG DOM element tree in place to remove dangerous elements, inline event
- * handlers, unsafe href attributes (any namespace prefix), and unsafe style rules before export.
+ * handlers, unsafe href attributes (any namespace prefix), unsafe url(...) reference
+ * attributes, and unsafe style rules before export.
  */
 export function sanitizeSvgElement(root: Element): void {
   const stack: Element[] = [root];
@@ -97,6 +142,10 @@ export function sanitizeSvgElement(root: Element): void {
         if (!safe) {
           current.removeAttribute(attr.name);
         }
+        continue;
+      }
+      if (URL_REF_ATTRS.has(localName) && !isSafeSvgUrlAttr(attr.value)) {
+        current.removeAttribute(attr.name);
         continue;
       }
       if (localName === "style" && UNSAFE_STYLE_RE.test(attr.value)) {

@@ -175,6 +175,18 @@ func ParseKubernetesYAML(data []byte) (domain.IngestBatch, error) {
 		if err != nil {
 			return domain.IngestBatch{}, fmt.Errorf("parse kubernetes yaml: %w", err)
 		}
+		if len(obj.Kind) >= 4 && strings.EqualFold(obj.Kind[len(obj.Kind)-4:], "list") {
+			itemKind := obj.Kind[:len(obj.Kind)-4]
+			for _, item := range obj.Items {
+				if item.Kind == "" {
+					item.Kind = itemKind
+				}
+				if item.Kind != "" && item.Metadata.Name != "" {
+					objects = append(objects, item)
+				}
+			}
+			continue
+		}
 		if obj.Kind != "" && obj.Metadata.Name != "" {
 			objects = append(objects, obj)
 		}
@@ -190,6 +202,7 @@ type k8sObject struct {
 	Metadata k8sMetadata `json:"metadata" yaml:"metadata"`
 	Spec     k8sSpec     `json:"spec" yaml:"spec"`
 	Status   k8sStatus   `json:"status" yaml:"status"`
+	Items    []k8sObject `json:"items,omitempty" yaml:"items,omitempty"`
 }
 
 type k8sMetadata struct {

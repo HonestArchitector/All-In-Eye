@@ -3,16 +3,21 @@ package notify
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf16"
@@ -21,13 +26,20 @@ import (
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/netguard"
 )
 
-const maxTelegramUTF16Len = 4000
+const (
+	maxTelegramUTF16Len     = 4000
+	maxConcurrentDispatches = 8
+	dispatchQueueSize       = 64
+	webhookTargetTimeout    = 8 * time.Second
+	signatureHeader         = "X-AINE-Signature-256"
+)
 
 var reScrubURL = regexp.MustCompile(`(?i)https?://[^\s"'()[\]{},;<>]+`)
 
 // Options configures webhook delivery safety checks.
 type Options struct {
 	AllowPrivateNetworks bool
+	AllowLoopback        bool
 }
 
 // WebhookConfig defines a single notification target in atlas.yaml.
@@ -35,6 +47,7 @@ type WebhookConfig struct {
 	Name       string   `yaml:"name"`
 	Format     string   `yaml:"format"`     // "generic" | "slack" | "teams" | "telegram"
 	URL        string   `yaml:"url"`
+	Secret     string   `yaml:"secret"`     // optional HMAC-SHA256 signing secret (X-AINE-Signature-256)
 	ChatID     string   `yaml:"chatId"`     // required for Telegram bot API sendMessage
 	Events     []string `yaml:"events"`     // empty = all events ("topology.drift", "draft.status_changed", "draft.commented")
 	Workspaces []string `yaml:"workspaces"` // empty = all workspaces; coarse workspace-level allowlist
@@ -53,8 +66,10 @@ type Event struct {
 
 // Dispatcher sends formatted webhook notifications to Slack, MS Teams, Telegram, or generic endpoints.
 type Dispatcher struct {
-	webhooks []WebhookConfig
-	client   *http.Client
+	webhooks    []WebhookConfig
+	client      *http.Client
+	dispatchCh  chan Event
+	workersOnce sync.Once
 }
 
 // NewDispatcher creates a Dispatcher with SSRF protection enabled (private/loopback networks blocked).
@@ -65,7 +80,10 @@ func NewDispatcher(webhooks []WebhookConfig) *Dispatcher {
 // NewDispatcherWithOptions creates a Dispatcher configured with explicit network policy options.
 func NewDispatcherWithOptions(webhooks []WebhookConfig, opts Options) *Dispatcher {
 	client := netguard.NewHTTPClient(
-		netguard.Policy{AllowPrivateNetworks: opts.AllowPrivateNetworks},
+		netguard.Policy{
+			AllowPrivateNetworks: opts.AllowPrivateNetworks,
+			AllowLoopback:        opts.AllowLoopback,
+		},
 		netguard.HTTPClientOptions{
 			Timeout:             8 * time.Second,
 			TLSHandshakeTimeout: 5 * time.Second,
@@ -77,6 +95,21 @@ func NewDispatcherWithOptions(webhooks []WebhookConfig, opts Options) *Dispatche
 		webhooks: webhooks,
 		client:   client,
 	}
+}
+
+func (d *Dispatcher) initWorkers() {
+	d.workersOnce.Do(func() {
+		d.dispatchCh = make(chan Event, dispatchQueueSize)
+		for i := 0; i < maxConcurrentDispatches; i++ {
+			go func() {
+				for ev := range d.dispatchCh {
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					_ = d.Dispatch(ctx, ev)
+					cancel()
+				}
+			}()
+		}
+	})
 }
 
 func validateWebhookURL(u *url.URL) error {
@@ -117,20 +150,27 @@ func (d *Dispatcher) MatchingCount(evType, workspaceID string) int {
 	return count
 }
 
-// DispatchAsync sends ev to all matching webhooks in a background goroutine.
+// DispatchAsync enqueues ev for background webhook delivery using a bounded worker pool.
+// If the queue is saturated, the event is dropped and a warning is logged.
 func (d *Dispatcher) DispatchAsync(ev Event) {
 	if d == nil || len(d.webhooks) == 0 {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = d.Dispatch(ctx, ev)
-	}()
+	d.initWorkers()
+	select {
+	case d.dispatchCh <- ev:
+	default:
+		slog.Warn("WARN: webhook dispatch queue saturated; dropping async notification",
+			"event_type", ev.Type,
+			"workspace_id", ev.WorkspaceID,
+			"queue_size", dispatchQueueSize,
+		)
+	}
 }
 
-// Dispatch synchronously delivers ev to all matching webhooks and returns the first error encountered.
-// Returned errors never expose raw webhook URLs, paths, queries, userinfo, or bot tokens.
+// Dispatch synchronously delivers ev to all matching webhooks concurrently (with an 8s per-target timeout)
+// and returns the first error encountered in configuration order.
+// Returned errors never expose raw webhook URLs, paths, queries, userinfo, signing secrets, or bot tokens.
 func (d *Dispatcher) Dispatch(ctx context.Context, ev Event) error {
 	if d == nil || len(d.webhooks) == 0 {
 		return nil
@@ -138,55 +178,92 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev Event) error {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
-	var firstErr error
+	type target struct {
+		idx int
+		wh  WebhookConfig
+	}
+	var targets []target
 	for idx, wh := range d.webhooks {
-		rawURL := strings.TrimSpace(wh.URL)
-		if rawURL == "" || !matchesEvent(wh.Events, ev.Type) || !matchesWorkspace(wh.Workspaces, ev.WorkspaceID) {
+		if strings.TrimSpace(wh.URL) == "" || !matchesEvent(wh.Events, ev.Type) || !matchesWorkspace(wh.Workspaces, ev.WorkspaceID) {
 			continue
 		}
-		label := webhookLabel(wh, idx)
-		parsedURL, err := url.Parse(rawURL)
+		targets = append(targets, target{idx: idx, wh: wh})
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+
+	errs := make([]error, len(targets))
+	var wg sync.WaitGroup
+	wg.Add(len(targets))
+	for i, t := range targets {
+		i, t := i, t
+		go func() {
+			defer wg.Done()
+			reqCtx, cancel := context.WithTimeout(ctx, webhookTargetTimeout)
+			defer cancel()
+			errs[i] = d.dispatchOne(reqCtx, t.idx, t.wh, ev)
+		}()
+	}
+	wg.Wait()
+
+	for _, err := range errs {
 		if err != nil {
-			if firstErr == nil {
-				firstErr = sanitizeDispatchError(label, rawURL, err)
-			}
-			continue
-		}
-		if err := validateWebhookURL(parsedURL); err != nil {
-			if firstErr == nil {
-				firstErr = sanitizeDispatchError(label, rawURL, err)
-			}
-			continue
-		}
-		payload, err := BuildPayload(wh, ev)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = sanitizeDispatchError(label, rawURL, err)
-			}
-			continue
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, parsedURL.String(), bytes.NewReader(payload))
-		if err != nil {
-			if firstErr == nil {
-				firstErr = sanitizeDispatchError(label, rawURL, err)
-			}
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := d.client.Do(req)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = sanitizeDispatchError(label, rawURL, err)
-			}
-			continue
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
-		_ = resp.Body.Close()
-		if resp.StatusCode >= 300 && firstErr == nil {
-			firstErr = fmt.Errorf("webhook %s: returned HTTP %d", label, resp.StatusCode)
+			return err
 		}
 	}
-	return firstErr
+	return nil
+}
+
+func (d *Dispatcher) dispatchOne(ctx context.Context, idx int, wh WebhookConfig, ev Event) error {
+	rawURL := strings.TrimSpace(wh.URL)
+	label := webhookLabel(wh, idx)
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil {
+		return redactSecret(sanitizeDispatchError(label, rawURL, err), wh.Secret)
+	}
+	if err := validateWebhookURL(parsedURL); err != nil {
+		return redactSecret(sanitizeDispatchError(label, rawURL, err), wh.Secret)
+	}
+	payload, err := BuildPayload(wh, ev)
+	if err != nil {
+		return redactSecret(sanitizeDispatchError(label, rawURL, err), wh.Secret)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, parsedURL.String(), bytes.NewReader(payload))
+	if err != nil {
+		return redactSecret(sanitizeDispatchError(label, rawURL, err), wh.Secret)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if wh.Secret != "" {
+		req.Header.Set(signatureHeader, signPayload(wh.Secret, payload))
+	}
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return redactSecret(sanitizeDispatchError(label, rawURL, err), wh.Secret)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("webhook %s: returned HTTP %d", label, resp.StatusCode)
+	}
+	return nil
+}
+
+func signPayload(secret string, payload []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(payload)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+func redactSecret(err error, secret string) error {
+	if err == nil || secret == "" {
+		return err
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, secret) {
+		return err
+	}
+	return errors.New(strings.ReplaceAll(msg, secret, "[redacted]"))
 }
 
 func webhookLabel(wh WebhookConfig, idx int) string {

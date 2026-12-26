@@ -339,6 +339,11 @@ func detectOrphanResources(
 	return out
 }
 
+const (
+	maxCycleDFSVisits = 50_000
+	maxCycleFindings  = 200
+)
+
 type cycleHop struct {
 	to       string
 	viaResID string
@@ -418,7 +423,7 @@ func detectDistributedCycles(
 		}
 	}
 
-	// Deterministic DFS for elementary cycles (capped at length 6 for performance).
+	// Deterministic DFS for elementary cycles (capped at length 6, maxCycleDFSVisits, and maxCycleFindings).
 	svcIDs := make([]string, 0, len(serviceMap))
 	for id := range serviceMap {
 		svcIDs = append(svcIDs, id)
@@ -427,14 +432,35 @@ func detectDistributedCycles(
 
 	seenCycleKeys := make(map[string]bool)
 	var out []HeuristicFinding
+	visits := 0
 
 	for _, start := range svcIDs {
-		var dfs func(curr string, path []string, hops []cycleHop, visited map[string]bool)
-		dfs = func(curr string, path []string, hops []cycleHop, visited map[string]bool) {
-			if len(path) > 6 {
+		if visits >= maxCycleDFSVisits || len(out) >= maxCycleFindings {
+			break
+		}
+		visited := map[string]bool{start: true}
+		usedEdges := make(map[string]bool)
+		var dfs func(curr string, path []string, hops []cycleHop)
+		dfs = func(curr string, path []string, hops []cycleHop) {
+			if len(path) > 6 || visits >= maxCycleDFSVisits || len(out) >= maxCycleFindings {
 				return
 			}
 			for _, h := range adj[curr] {
+				if visits >= maxCycleDFSVisits || len(out) >= maxCycleFindings {
+					return
+				}
+				visits++
+				// Prevent traversing the same underlying edge twice (e.g., bidirectional edge e1 -> e1).
+				reusedEdge := false
+				for _, eid := range h.edgeIDs {
+					if usedEdges[eid] {
+						reusedEdge = true
+						break
+					}
+				}
+				if reusedEdge {
+					continue
+				}
 				if h.to == start && len(path) >= 2 {
 					cycleNodes := append([]string{}, path...)
 					cycleHops := append([]cycleHop{}, hops...)
@@ -453,11 +479,17 @@ func detectDistributedCycles(
 					continue
 				}
 				visited[h.to] = true
-				dfs(h.to, append(path, h.to), append(hops, h), visited)
+				for _, eid := range h.edgeIDs {
+					usedEdges[eid] = true
+				}
+				dfs(h.to, append(path, h.to), append(hops, h))
+				for _, eid := range h.edgeIDs {
+					delete(usedEdges, eid)
+				}
 				delete(visited, h.to)
 			}
 		}
-		dfs(start, []string{start}, nil, map[string]bool{start: true})
+		dfs(start, []string{start}, nil)
 	}
 	return out
 }

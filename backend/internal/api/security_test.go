@@ -428,3 +428,41 @@ func TestAuditActionsDraftDeleteVsSnapshotDelete(t *testing.T) {
 		t.Fatalf("expected both draft.delete (d1) and snapshot.delete (s1) in audit events, got %+v", resp.Events)
 	}
 }
+
+func TestEmbedSVGCSPAndMaxWidthCap(t *testing.T) {
+	repo, err := store.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	srv := NewServer(repo)
+	req := httptest.NewRequest(http.MethodGet, "/api/embed/svg", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /api/embed/svg, got %d", rec.Code)
+	}
+	wantCSP := "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:"
+	if got := rec.Header().Get("Content-Security-Policy"); got != wantCSP {
+		t.Fatalf("unexpected /api/embed/svg CSP: got %q, want %q", got, wantCSP)
+	}
+
+	// Verify 40 services wrap into grid rows and cap SVG width at 4096.
+	var svcs []domain.Service
+	for i := 0; i < 40; i++ {
+		svcs = append(svcs, domain.Service{
+			ID:     "svc:s-" + string(rune('a'+(i%26))) + "-" + string(rune('0'+(i/26))),
+			Name:   "Service",
+			Source: domain.SourceOTLP,
+		})
+	}
+	svg := renderCompactEmbedSVG(domain.Topology{Services: svcs}, "Large Topo", true)
+	if !strings.Contains(svg, `width="4040"`) && !strings.Contains(svg, `width="4096"`) {
+		// 80 + 18*220 = 4040 <= 4096
+		t.Fatalf("expected capped SVG width <= 4096, got header: %s", svg[:min(len(svg), 120)])
+	}
+	if strings.Contains(svg, `width="8880"`) {
+		t.Fatalf("SVG width was not capped")
+	}
+}

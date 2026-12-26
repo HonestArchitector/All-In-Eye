@@ -162,3 +162,63 @@ func TestAnalyzeHeuristics_StaticSharedInfrastructure(t *testing.T) {
 		t.Fatalf("unexpected nodes/edges: nodes=%v edges=%v", shared.NodeIDs, shared.EdgeIDs)
 	}
 }
+
+func TestAnalyzeHeuristics_BidirectionalEdgeNotCycle(t *testing.T) {
+	topo := Topology{
+		SchemaVersion: SchemaVersion,
+		Services: []Service{
+			{ID: "svc:a", Name: "Service A", Source: SourceOTLP},
+			{ID: "svc:b", Name: "Service B", Source: SourceOTLP},
+		},
+		Edges: []Edge{
+			{ID: "e1", From: "svc:a", To: "svc:b", Kind: EdgeHTTP, Direction: DirectionBoth, Source: SourceOTLP},
+		},
+	}
+
+	findings := AnalyzeHeuristics(topo)
+	for _, f := range findings {
+		if f.Kind == HeuristicDistributedCycle {
+			t.Fatalf("single bidirectional edge must not trigger distributed_cycle, got %+v", f)
+		}
+	}
+}
+
+func TestAnalyzeHeuristics_DenseGraphCycleCaps(t *testing.T) {
+	const n = 12
+	svcs := make([]Service, n)
+	for i := 0; i < n; i++ {
+		id := "svc:s-" + string(rune('a'+i))
+		svcs[i] = Service{ID: id, Name: id, Source: SourceOTLP}
+	}
+	var edges []Edge
+	for i := 0; i < n; i++ {
+		for j := i + 1; j < n; j++ {
+			edges = append(edges, Edge{
+				ID:        "e:" + svcs[i].ID + ":" + svcs[j].ID,
+				From:      svcs[i].ID,
+				To:        svcs[j].ID,
+				Kind:      EdgeHTTP,
+				Direction: DirectionBoth,
+				Source:    SourceOTLP,
+			})
+		}
+	}
+
+	findings := AnalyzeHeuristics(Topology{
+		SchemaVersion: SchemaVersion,
+		Services:      svcs,
+		Edges:         edges,
+	})
+	cycleCount := 0
+	for _, f := range findings {
+		if f.Kind == HeuristicDistributedCycle {
+			cycleCount++
+		}
+	}
+	if cycleCount == 0 {
+		t.Fatalf("expected dense graph to report cycles up to cap")
+	}
+	if cycleCount > maxCycleFindings {
+		t.Fatalf("expected cycles capped at %d, got %d", maxCycleFindings, cycleCount)
+	}
+}

@@ -16,11 +16,13 @@ var (
 	sqlListRegex       = regexp.MustCompile(`(?i)\b(?:IN|VALUES)\s*\([^)]*\)`)
 	sqlNumTokenRegex   = regexp.MustCompile(`-?\d+(?:\.\d+)?\b`)
 	privateKeyPattern  = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`)
-	dsnCredPattern     = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@]+):([^/?#\s]+)@`)
+	dsnCredPattern     = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@]*):([^/?#\s]+)@`)
 	jwtPattern         = regexp.MustCompile(`eyJ[a-zA-Z0-9_\-]{8,}\.eyJ[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}`)
 	authHeaderPattern  = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
+	authFieldPattern   = regexp.MustCompile(`(?i)\b(authorization\s*:\s*)([^\r\n]+)`)
+	cookieFieldPattern = regexp.MustCompile(`(?i)\b((?:set-)?cookie\s*:\s*)([^\r\n]+)`)
 	secretPattern      = regexp.MustCompile(`\b(?:(?i:sk_live_|sk_test_|pk_live_|sk-proj-|sk-ant-|ghp_|gho_|gh[usr]_|glpat-|xox[baprs]-|xapp-|nat_[0-9a-f]{16,})|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|SG\.[A-Za-z0-9_-]{16,})[a-zA-Z0-9_.\-]*`)
-	kvSecretPattern    = regexp.MustCompile(`(?i)\b(password|passwd|pwd|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret)(["']?)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s"'&,;}{]+)`)
+	kvSecretPattern    = regexp.MustCompile(`(?i)\b(password|passwd|pwd|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret|token)(["']?)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s"'&,;}{]+)`)
 	emailPattern       = regexp.MustCompile(`(?i)[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}`)
 	snilsPattern       = regexp.MustCompile(`\b\d{3}-\d{3}-\d{3}[\s-]\d{2}\b`)
 	innPattern         = regexp.MustCompile(`(?i)(^|[^a-zA-Zа-яА-ЯёЁ0-9_])(?:инн|inn)\s*[:=#]?\s*\d{10}(?:\d{2})?\b`)
@@ -41,6 +43,17 @@ func ScrubPII(raw string) string {
 	s = dsnCredPattern.ReplaceAllString(s, "${1}:<redacted>@")
 	s = jwtPattern.ReplaceAllString(s, "<jwt>")
 	s = authHeaderPattern.ReplaceAllString(s, "${1} <redacted>")
+	s = authFieldPattern.ReplaceAllStringFunc(s, func(match string) string {
+		if strings.Contains(match, "<redacted>") || strings.Contains(match, "<jwt>") {
+			return match
+		}
+		parts := authFieldPattern.FindStringSubmatch(match)
+		if len(parts) < 3 {
+			return match
+		}
+		return parts[1] + "<redacted>"
+	})
+	s = cookieFieldPattern.ReplaceAllString(s, "${1}<redacted>")
 	s = secretPattern.ReplaceAllString(s, "<redacted>")
 	s = kvSecretPattern.ReplaceAllString(s, "${1}${2}${3}<redacted>")
 	s = emailPattern.ReplaceAllString(s, "<email>")

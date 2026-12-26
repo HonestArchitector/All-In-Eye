@@ -2,24 +2,34 @@ package notify
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf16"
 )
 
 func TestWebhookDispatcherFormats(t *testing.T) {
-	var received []map[string]any
+	var (
+		mu       sync.Mutex
+		received []map[string]any
+	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
 		received = append(received, body)
+		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -29,7 +39,7 @@ func TestWebhookDispatcherFormats(t *testing.T) {
 		{Name: "teams-arch", Format: "teams", URL: srv.URL, Events: []string{"topology.drift"}},
 		{Name: "tg-bot", Format: "telegram", URL: srv.URL, ChatID: "-100123", Events: []string{"topology.drift"}},
 		{Name: "ignored-hook", Format: "generic", URL: srv.URL, Events: []string{"draft.commented"}},
-	}, Options{AllowPrivateNetworks: true})
+	}, Options{AllowPrivateNetworks: true, AllowLoopback: true})
 
 	err := d.Dispatch(context.Background(), Event{
 		Type:        "topology.drift",
@@ -44,14 +54,23 @@ func TestWebhookDispatcherFormats(t *testing.T) {
 	if len(received) != 3 {
 		t.Fatalf("expected 3 matching webhooks delivered, got %d", len(received))
 	}
-	if txt, _ := received[0]["text"].(string); !strings.Contains(txt, "Topology Drift Detected") {
-		t.Fatalf("unexpected slack payload: %+v", received[0])
+	var gotSlack, gotTeams, gotTelegram bool
+	for _, body := range received {
+		if txt, _ := body["text"].(string); strings.Contains(txt, "Topology Drift Detected") {
+			if _, isTG := body["chat_id"]; isTG {
+				if chatID, _ := body["chat_id"].(string); chatID == "-100123" {
+					gotTelegram = true
+				}
+			} else {
+				gotSlack = true
+			}
+		}
+		if cardType, _ := body["@type"].(string); cardType == "MessageCard" {
+			gotTeams = true
+		}
 	}
-	if cardType, _ := received[1]["@type"].(string); cardType != "MessageCard" {
-		t.Fatalf("unexpected teams payload: %+v", received[1])
-	}
-	if chatID, _ := received[2]["chat_id"].(string); chatID != "-100123" {
-		t.Fatalf("unexpected telegram payload: %+v", received[2])
+	if !gotSlack || !gotTeams || !gotTelegram {
+		t.Fatalf("missing expected webhook format payload (slack=%v teams=%v telegram=%v): %+v", gotSlack, gotTeams, gotTelegram, received)
 	}
 }
 
@@ -90,7 +109,7 @@ func TestWebhookSSRFAllowPrivateStillBlocksLinkLocalMetadata(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			d := NewDispatcherWithOptions(
 				[]WebhookConfig{{Name: "meta", Format: "generic", URL: target}},
-				Options{AllowPrivateNetworks: true},
+				Options{AllowPrivateNetworks: true, AllowLoopback: true},
 			)
 			err := d.Dispatch(context.Background(), Event{Type: "topology.drift", Title: "Test"})
 			if err == nil || !strings.Contains(err.Error(), "blocked") {
@@ -113,7 +132,7 @@ func TestWebhookSSRFBlocksMaliciousRedirects(t *testing.T) {
 
 			d := NewDispatcherWithOptions(
 				[]WebhookConfig{{Name: "redir", Format: "generic", URL: redirSrv.URL}},
-				Options{AllowPrivateNetworks: true},
+				Options{AllowPrivateNetworks: true, AllowLoopback: true},
 			)
 			err := d.Dispatch(context.Background(), Event{Type: "topology.drift", Title: "Test"})
 			if err == nil {
@@ -192,9 +211,15 @@ func TestTelegramMarkdownV2Escaping(t *testing.T) {
 }
 
 func TestWebhookWorkspaceScopingAndMatchingCount(t *testing.T) {
-	var hits []string
+	var (
+		mu   sync.Mutex
+		hits map[string]bool
+	)
+	hits = make(map[string]bool)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits = append(hits, r.URL.Path)
+		mu.Lock()
+		hits[r.URL.Path] = true
+		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -209,7 +234,7 @@ func TestWebhookWorkspaceScopingAndMatchingCount(t *testing.T) {
 		{Name: "prod-only", Format: "generic", URL: srv.URL + "/prod", Events: []string{"topology.drift"}, Workspaces: []string{" Prod ", "staging"}},
 		{Name: "board-only", Format: "generic", URL: srv.URL + "/board", Events: []string{"draft.commented"}},
 		{Name: "empty-url", Format: "generic", URL: "   ", Events: []string{"topology.drift"}},
-	}, Options{AllowPrivateNetworks: true})
+	}, Options{AllowPrivateNetworks: true, AllowLoopback: true})
 
 	if got := d.MatchingCount("topology.drift", "prod"); got != 2 {
 		t.Fatalf("expected MatchingCount(topology.drift, prod)=2, got %d", got)
@@ -221,15 +246,15 @@ func TestWebhookWorkspaceScopingAndMatchingCount(t *testing.T) {
 	if err := d.Dispatch(context.Background(), Event{Type: "topology.drift", WorkspaceID: "PROD", Title: "Weekly Digest"}); err != nil {
 		t.Fatalf("Dispatch prod failed: %v", err)
 	}
-	if len(hits) != 2 || hits[0] != "/global" || hits[1] != "/prod" {
+	if len(hits) != 2 || !hits["/global"] || !hits["/prod"] {
 		t.Fatalf("unexpected webhook hits for prod: %v", hits)
 	}
 
-	hits = nil
+	hits = make(map[string]bool)
 	if err := d.Dispatch(context.Background(), Event{Type: "topology.drift", WorkspaceID: "sandbox", Title: "Weekly Digest"}); err != nil {
 		t.Fatalf("Dispatch sandbox failed: %v", err)
 	}
-	if len(hits) != 1 || hits[0] != "/global" {
+	if len(hits) != 1 || !hits["/global"] {
 		t.Fatalf("unexpected webhook hits for sandbox: %v", hits)
 	}
 }
@@ -244,7 +269,7 @@ func TestWebhookErrorRedactsSecretsAndBotTokens(t *testing.T) {
 
 	d := NewDispatcherWithOptions([]WebhookConfig{
 		{Name: "ops-telegram", Format: "telegram", URL: secretURL, ChatID: "-100"},
-	}, Options{AllowPrivateNetworks: true})
+	}, Options{AllowPrivateNetworks: true, AllowLoopback: true})
 
 	err := d.Dispatch(ctx, Event{Type: "topology.drift", WorkspaceID: "prod", Title: "Digest"})
 	if err == nil {
@@ -263,7 +288,7 @@ func TestWebhookErrorRedactsSecretsAndBotTokens(t *testing.T) {
 	// Unnamed webhook uses #<index>
 	d2 := NewDispatcherWithOptions([]WebhookConfig{
 		{Format: "generic", URL: "://bad-url/" + secretToken},
-	}, Options{AllowPrivateNetworks: true})
+	}, Options{AllowPrivateNetworks: true, AllowLoopback: true})
 	err2 := d2.Dispatch(context.Background(), Event{Type: "topology.drift", Title: "Digest"})
 	if err2 == nil {
 		t.Fatalf("expected parse error")
@@ -279,7 +304,7 @@ func TestWebhookErrorRedactsSecretsAndBotTokens(t *testing.T) {
 	defer failSrv.Close()
 	d3 := NewDispatcherWithOptions([]WebhookConfig{
 		{Name: "ops-slack", Format: "slack", URL: failSrv.URL + "/hooks/" + secretToken},
-	}, Options{AllowPrivateNetworks: true})
+	}, Options{AllowPrivateNetworks: true, AllowLoopback: true})
 	err3 := d3.Dispatch(context.Background(), Event{Type: "topology.drift", Title: "Digest"})
 	if err3 == nil || !strings.Contains(err3.Error(), `webhook "ops-slack": returned HTTP 429`) || strings.Contains(err3.Error(), secretToken) {
 		t.Fatalf("unexpected HTTP 429 error: %v", err3)
@@ -426,5 +451,181 @@ func TestSlackTeamsAndTelegramHardening(t *testing.T) {
 		if backslashes%2 == 1 {
 			t.Fatalf("telegram line appears to have dangling escape backslash: %q", line)
 		}
+	}
+}
+
+func TestDispatchAsyncBoundedQueue(t *testing.T) {
+	started := make(chan struct{}, 20)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	d := NewDispatcherWithOptions([]WebhookConfig{
+		{Name: "slow", Format: "generic", URL: srv.URL},
+	}, Options{AllowPrivateNetworks: true, AllowLoopback: true})
+
+	// Enqueue more than maxConcurrentDispatches + dispatchQueueSize; must return immediately without blocking.
+	for i := 0; i < 100; i++ {
+		d.DispatchAsync(Event{Type: "topology.drift", WorkspaceID: "default", Title: "burst"})
+	}
+	close(release)
+	<-started
+}
+
+func TestWebhookHMACSignature(t *testing.T) {
+	const secret = "whsec_test_hmac_secret_value"
+	type captured struct {
+		sig  string
+		body []byte
+	}
+	var (
+		mu   sync.Mutex
+		reqs = make(map[string]captured)
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		reqs[r.URL.Path] = captured{sig: r.Header.Get("X-AINE-Signature-256"), body: body}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	d := NewDispatcherWithOptions([]WebhookConfig{
+		{Name: "signed", Format: "generic", URL: srv.URL + "/signed", Secret: secret},
+		{Name: "unsigned", Format: "generic", URL: srv.URL + "/unsigned"},
+	}, Options{AllowPrivateNetworks: true, AllowLoopback: true})
+
+	ev := Event{
+		Type:        "topology.drift",
+		WorkspaceID: "prod",
+		Title:       "Drift Detected",
+		Summary:     "edge added",
+		Timestamp:   time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC),
+	}
+	if err := d.Dispatch(context.Background(), ev); err != nil {
+		t.Fatalf("Dispatch failed: %v", err)
+	}
+
+	signed := reqs["/signed"]
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(signed.body)
+	wantSig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	if signed.sig != wantSig {
+		t.Fatalf("X-AINE-Signature-256 = %q, want %q", signed.sig, wantSig)
+	}
+
+	unsigned := reqs["/unsigned"]
+	if unsigned.sig != "" {
+		t.Fatalf("expected no signature header for unsigned webhook, got %q", unsigned.sig)
+	}
+
+	// Secret must never appear in dispatch errors.
+	errDisp := NewDispatcherWithOptions([]WebhookConfig{
+		{Name: "leaker", Format: "generic", URL: "http://127.0.0.1:1/hook/" + secret, Secret: secret},
+	}, Options{AllowPrivateNetworks: true, AllowLoopback: true})
+	errCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	err := errDisp.Dispatch(errCtx, ev)
+	if err == nil {
+		t.Fatal("expected dispatch error for unreachable endpoint")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("dispatch error leaked signing secret: %v", err)
+	}
+}
+
+func TestWebhookDispatchConcurrentFanOut(t *testing.T) {
+	slowStarted := make(chan struct{})
+	fastDone := make(chan struct{})
+	releaseSlow := make(chan struct{})
+
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(slowStarted)
+		select {
+		case <-releaseSlow:
+		case <-r.Context().Done():
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slowSrv.Close()
+
+	fastSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		close(fastDone)
+	}))
+	defer fastSrv.Close()
+
+	d := NewDispatcherWithOptions([]WebhookConfig{
+		{Name: "slow-first", Format: "generic", URL: slowSrv.URL},
+		{Name: "fast-second", Format: "generic", URL: fastSrv.URL},
+	}, Options{AllowPrivateNetworks: true, AllowLoopback: true})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- d.Dispatch(context.Background(), Event{
+			Type:        "topology.drift",
+			WorkspaceID: "prod",
+			Title:       "Fanout",
+		})
+	}()
+
+	// Fast target must complete while slow target (configured first) is still blocked.
+	select {
+	case <-slowStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow webhook never started")
+	}
+	select {
+	case <-fastDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("fast webhook was head-of-line blocked by slow webhook")
+	}
+	close(releaseSlow)
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Dispatch failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Dispatch did not return after slow webhook released")
+	}
+}
+
+func TestWebhookDispatchDeterministicFirstError(t *testing.T) {
+	firstSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(60 * time.Millisecond)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer firstSrv.Close()
+
+	secondSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer secondSrv.Close()
+
+	d := NewDispatcherWithOptions([]WebhookConfig{
+		{Name: "first-500", Format: "generic", URL: firstSrv.URL},
+		{Name: "second-400", Format: "generic", URL: secondSrv.URL},
+	}, Options{AllowPrivateNetworks: true, AllowLoopback: true})
+
+	err := d.Dispatch(context.Background(), Event{
+		Type:        "topology.drift",
+		WorkspaceID: "prod",
+		Title:       "Ordering Check",
+	})
+	if err == nil {
+		t.Fatal("expected error from failing webhooks")
+	}
+	if !strings.Contains(err.Error(), `webhook "first-500": returned HTTP 500`) {
+		t.Fatalf("expected deterministic first config error, got: %v", err)
 	}
 }

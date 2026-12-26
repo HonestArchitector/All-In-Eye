@@ -2,11 +2,18 @@ package ingest
 
 import (
 	"context"
+	"regexp"
 	"sync"
 	"time"
 
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
 )
+
+var scrapeURLUserinfoRe = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
+
+func sanitizeScrapeText(s string) string {
+	return scrapeURLUserinfoRe.ReplaceAllString(s, "${1}<redacted>@")
+}
 
 // Scraper discovers infrastructure containers, resources, and services via read-only pull inspection.
 type Scraper interface {
@@ -36,6 +43,7 @@ type ScrapeManager struct {
 	scrapers []Scraper
 	applier  BatchApplier
 
+	runMu    sync.Mutex
 	mu       sync.RWMutex
 	statuses []ScrapeTargetStatus
 }
@@ -67,39 +75,47 @@ func (m *ScrapeManager) Status() []ScrapeTargetStatus {
 }
 
 // RunAll executes every configured scraper sequentially and persists discovered batches.
+// Concurrent invocations skip cleanly instead of overlapping.
 func (m *ScrapeManager) RunAll(ctx context.Context) []ScrapeTargetStatus {
 	if m == nil || len(m.scrapers) == 0 {
 		return []ScrapeTargetStatus{}
 	}
-	for i, s := range m.scrapers {
-		now := time.Now().UTC()
-		scrapeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		batch, err := s.Scrape(scrapeCtx)
-		cancel()
+	if !m.runMu.TryLock() {
+		return m.Status()
+	}
+	defer m.runMu.Unlock()
 
-		m.mu.Lock()
-		st := &m.statuses[i]
-		st.LastRun = now
-		if err != nil {
-			st.LastError = err.Error()
-		} else {
-			if m.applier != nil {
-				if applyErr := m.applier.ApplyBatch(ctx, batch); applyErr != nil {
-					st.LastError = applyErr.Error()
-				} else {
-					st.LastError = ""
-					st.LastSuccess = now
-					st.DiscoveredResources = len(batch.Resources)
-					st.DiscoveredServices = len(batch.Services)
-				}
-			} else {
-				st.LastError = ""
-				st.LastSuccess = now
-				st.DiscoveredResources = len(batch.Resources)
-				st.DiscoveredServices = len(batch.Services)
-			}
-		}
-		m.mu.Unlock()
+	for i, s := range m.scrapers {
+		m.runOne(ctx, i, s)
 	}
 	return m.Status()
+}
+
+func (m *ScrapeManager) runOne(ctx context.Context, idx int, s Scraper) {
+	now := time.Now().UTC()
+	scrapeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	batch, err := s.Scrape(scrapeCtx)
+	var applyErr error
+	if err == nil && m.applier != nil {
+		applyErr = m.applier.ApplyBatch(scrapeCtx, batch)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := &m.statuses[idx]
+	st.LastRun = now
+	if err != nil {
+		st.LastError = sanitizeScrapeText(err.Error())
+		return
+	}
+	if applyErr != nil {
+		st.LastError = sanitizeScrapeText(applyErr.Error())
+		return
+	}
+	st.LastError = ""
+	st.LastSuccess = now
+	st.DiscoveredResources = len(batch.Resources)
+	st.DiscoveredServices = len(batch.Services)
 }

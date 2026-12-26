@@ -5,14 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
+	"github.com/HonestArchitector/All-In-Eye/backend/internal/netguard"
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/store"
 )
+
+const maxMCPResponseBytes = 16 << 20 // 16 MiB
 
 // DataSource abstracts how the MCP server reads All In Eye data (direct SQLite or remote HTTP API).
 type DataSource interface {
@@ -92,14 +96,23 @@ func (s *RepoSource) GetTopologyDiff(ctx context.Context, fromID, toID string) (
 
 // HTTPSource reads from a running All In Eye HTTP server.
 type HTTPSource struct {
-	BaseURL string
-	Client  *http.Client
+	BaseURL   string
+	Token     string
+	Workspace string
+	Client    *http.Client
 }
 
 func NewHTTPSource(baseURL string) *HTTPSource {
 	return &HTTPSource{
 		BaseURL: strings.TrimRight(baseURL, "/"),
-		Client:  &http.Client{Timeout: 10 * time.Second},
+		Client: netguard.NewHTTPClient(
+			netguard.Policy{AllowPrivateNetworks: true, AllowLoopback: true},
+			netguard.HTTPClientOptions{
+				Timeout:        10 * time.Second,
+				MaxRedirects:   0,
+				AllowedSchemes: []string{"http", "https"},
+			},
+		),
 	}
 }
 
@@ -107,6 +120,12 @@ func (h *HTTPSource) getJSON(ctx context.Context, path string, dst any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.BaseURL+path, nil)
 	if err != nil {
 		return err
+	}
+	if tok := strings.TrimSpace(h.Token); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if ws := strings.TrimSpace(h.Workspace); ws != "" {
+		req.Header.Set("X-Atlas-Workspace", ws)
 	}
 	resp, err := h.Client.Do(req)
 	if err != nil {
@@ -119,7 +138,14 @@ func (h *HTTPSource) getJSON(ctx context.Context, path string, dst any) error {
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("atlas API %s returned HTTP %d", path, resp.StatusCode)
 	}
-	return json.NewDecoder(resp.Body).Decode(dst)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxMCPResponseBytes+1))
+	if err != nil {
+		return fmt.Errorf("read atlas API %s response: %w", path, err)
+	}
+	if len(raw) > maxMCPResponseBytes {
+		return fmt.Errorf("atlas API %s response exceeded %d byte limit", path, maxMCPResponseBytes)
+	}
+	return json.Unmarshal(raw, dst)
 }
 
 func (h *HTTPSource) GetTopology(ctx context.Context) (domain.Topology, error) {

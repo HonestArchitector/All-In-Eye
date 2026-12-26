@@ -1,128 +1,106 @@
-# All In Eye — Дорожная карта и архитектурные решения
+# All In Eye — Roadmap & Architectural Decisions
 
-## Продуктовое видение
-**All In Eye** — самостоятельный Docker-first инструмент для интерактивной карты распределённых систем (**Code-to-Runtime Architecture Map**):
-- **Ресурсно-контейнерная карта:** цветные контейнеры инфраструктуры (`Redis`, `Kafka`, `RabbitMQ`, `PostgreSQL`, `MySQL`, `MongoDB`) с логическими подресурсами внутри (префиксы кэша, топики, очереди, таблицы) и направленными потоками данных (`Service A → Order 1 → Service B`).
-- **Без дашборда Score:** фокус на интерактивном планировании архитектуры (**Draft Mode: `As-Is → To-Be`**), **экспорте в 1 клик** (`PNG 2x`, `SVG`, `Mermaid`) для RFC/ADR/Confluence, и **сквозном drill-down** во внутреннюю архитектуру сервиса из Iris `facts.json`.
-- **Философия Iris:** факты, топология и объяснимые эвристики — без вердиктов и жёстких порогов приёмки.
-
-## Ключевые архитектурные решения
-1. **Прогрессивное обогащение (ноль пустого экрана):**
-   - Мгновенный старт: `Load Demo` (`AINE_DEMO=1`) или импорт `docker-compose.yml` (`POST /api/ingest/compose`, `-compose`).
-   - Живые ресурсы: OpenTelemetry OTLP/HTTP JSON (`POST /v1/traces`) с нормализацией высокой кардинальности (`a-service-cache:12345` → `a-service-cache:*`, `/orders/42` → `/orders/:id`).
-   - Внутренности сервисов: `POST /api/services/{id}/snapshot` (принимает `facts.json` из `iris-ci`).
-2. **Анти-спагетти на больших системах:** при > 12 ресурсах в контейнере разделяемые ресурсы (2+ сервиса) остаются видимыми, а приватные сворачиваются в раскрываемые чипы (`Service A (+14)`).
-3. **Стек для долгосрочной поддержки людьми:**
-   - **Backend:** Go 1.24+, чистые слои (`domain` → `store` → `ingest` → `api`), SQLite (`modernc.org/sqlite`, интерфейс `store.Repository` готов под PostgreSQL), единый бинарник с `embed.FS` для фронтенда.
-   - **Frontend:** TypeScript + React 19 + Vite + чистый SVG без тяжёлых UI-фреймворков. Чистые функции в `src/domain/` и `src/layout/` покрыты юнит-тестами (`node --test`).
-   - **Общий контракт:** `contracts/topology.schema.json` (`1.0.0`).
+This roadmap tracks the released capabilities of **All In Eye (`All-In-Eye-OSS`)**, active security and reliability hardening for `v1.0.1`, the community-driven backlog beyond `v1.0`, and the factual boundary between **OSS Core (`AGPL v3.0`)** and the optional **Self-Hosted Enterprise** edition.
 
 ---
 
-## Этапы разработки
+## Product Vision
 
-### Этап 1 — MVP «Интерактивная живая карта в Docker» (Базовая версия готова)
-- [x] Каркас репозитория: `backend/`, `web/`, `contracts/topology.schema.json`, `ARCHITECTURE.md`, `Dockerfile`, `docker-compose.demo.yml`.
-- [x] Go Backend:
-  - [x] `internal/domain/topology.go` (чистый stdlib)
-  - [x] `internal/store/sqlite.go` (WAL, автомиграции, сервисы, контейнеры, ресурсы, рёбра, снапшоты, layout, черновики)
-  - [x] `internal/ingest/normalize.go` (Redis key prefix, SQL table, HTTP route)
-  - [x] `internal/ingest/compose.go` (парсер `docker-compose.yml`: образы инфры vs сервисы, `depends_on` + env URLs)
-  - [x] `internal/ingest/otlp.go` (OTLP/HTTP JSON `/v1/traces`: Kafka/RabbitMQ, PostgreSQL/MySQL/Mongo, Redis, HTTP peer)
-  - [x] `internal/ingest/demo.go` (канонический стенд `Service A`, `Service B`, `Redis`, `Kafka`, `PostgreSQL` + `facts.json`)
-  - [x] `internal/api/server.go` + `embed.FS` + юнит-тесты (`go test ./...`)
-- [x] Web UI:
-  - [x] Ресурсно-контейнерная карта (`AtlasCanvas.tsx`, `style2Layout.ts`): цветные контейнеры, подресурсы, направленные стрелки, pan/zoom, drag-and-drop с сохранением координат, поиск, Light/Dark тема
-  - [x] Анти-спагетти сворачивание (`folding.ts`) + юнит-тесты
-  - [x] Режим «План изменений» (`DraftToolbar.tsx`): удаление рёбер, добавление узлов/связей, заметки, сохранение в SQLite
-  - [x] Экспорт в 1 клик: `PNG 2x`, `SVG`, `Mermaid` (с учётом Draft Mode)
-  - [x] Инспектор (`InspectorPanel.tsx`) + базовый drill-down в слои модулей сервиса (`ServiceDrilldown.tsx`)
-- [x] **Доработка Этапа 1:**
-  - [x] Фокус на подсистеме (кнопка «Focus on Subsystem» / «Focus on Resource» в инспекторе, баннер активного фокуса + `Esc`, чистая функция `filterTopologyByFocus` с юнит-тестами).
-  - [x] Полноценный SVG-рендер архитектуры модулей и типов в `ServiceDrilldown.tsx` (`drilldownLayout.ts` с юнит-тестами, переключение `Modules` / `Modules + Types`, подсветка входящих/исходящих зависимостей, pan/zoom, экспорт `PNG 2x` / `SVG`).
-  - [x] Живой демо-стенд в `docker-compose.demo.yml` (встроенный OTLP-генератор `-generate-demo-otlp` в `cmd/aine` + переключатель `Live` автообновления в TopBar).
-  - [x] Визуальная проверка в браузере и полировка (убрана сетка, умная сортировка ресурсов по сторонам сервисов, прямые/ортогональные стрелки, чистые боковые коридоры в `Modules + Types`, фикс пассивного `wheel` listener).
+**All In Eye** is a self-hosted, Docker-first tool for interactive **Code-to-Runtime Architecture Maps**:
 
-### Этап 2 — Межсервисные эвристики + Pull-инспекция инфры + привязка к файлам (Готово)
-- [x] Конфиг `aine.yaml` (`aine.example.yaml`, `backend/internal/config/`, `-config` / `AINE_CONFIG`) и pull-скрейперы: **Kafka Admin** (pure Go wire protocol v1), **RabbitMQ Management API**, **PostgreSQL `information_schema`** (pure Go wire protocol v3), **Docker socket (read-only)** + `GET /api/scrape/status` и `POST /api/scrape/run`.
-- [x] Включаемый слой эвристик (`GET /api/heuristics`, кнопка `Findings` в TopBar, факты и `confidence`, без вердиктов):
-  - *Shared Database Table* (2+ сервиса пишут в одну таблицу)
-  - *Orphan Topic / Dead Queue* (нет продюсеров или консьюмеров)
-  - *Distributed Cycle* (цикл через брокеры/HTTP)
-  - *Cross-Service Blast Radius*
-- [x] Привязка топиков/таблиц/кэша к конкретным модулям и файлам внутри `facts.json` (`GET /api/bindings`, `resourceBindings` + fallback inference, переход из ресурса в `ServiceDrilldown` с подсветкой модуля).
-
-### Этап 3 — System-wide MCP, Diff по релизам и платформонезависимая библиотека Iris (Готово)
-- [x] GitHub Actions CI (`.github/workflows/ci.yml`: `web` тесты и сборка, `backend` `go vet` / `go test -race` / сборка `aine` и `aine-mcp`, проверка `docker build`).
-- [x] Сравнение топологии между релизами (`domain/diff.go`, SQLite-таблица `topology_snapshots`, `GET/POST/DELETE /api/snapshots`, `GET /api/diff`, визуальный режим Diff в Web UI с подсветкой добавленных/удалённых узлов и связей).
-- [x] **AINE MCP Server** (`backend/internal/mcp/` + `backend/cmd/aine-mcp`, чистый Go stdlib JSON-RPC stdio, режимы `-db` и `-url`, 5 инструментов: `get_topology_summary`, `get_blast_radius`, `get_findings`, `get_service_architecture`, `compare_releases`).
-- [x] Интеграция с платформонезависимой библиотекой / SDK Iris (`contracts/iris-facts.schema.json`, `docs/IRIS_SDK_CONTRACT.md`, поддержка deep-link URL `?service=...&view=architecture&module=...&focus=...`).
-
-### Этап 4 — Enterprise / Cloud (Готово)
-- [x] PostgreSQL-реализация `store.Repository` (`backend/internal/store/postgres.go`, `sql_store.go`, автоматический выбор SQLite vs `postgres://` через `store.Open(dsn)` в `aine` и `aine-mcp`).
-- [x] Multi-tenant workspaces (`workspaces`, `X-Atlas-Workspace`, переключатель в UI), RBAC/SSO (`backend/internal/auth/`: роли `viewer`/`editor`/`admin`, API-токены, HS256 JWT, trusted reverse-proxy SSO headers для oauth2-proxy/Keycloak/Pomerium), шаринг сохранённых планов (`DraftOverlay`) по публичной read-only ссылке (`POST/DELETE /api/drafts/{id}/share`, `GET /api/share/{token}`, `/?share=<token>`).
-- [x] Интеграция с Kubernetes (pull-скрейпер `KubernetesScraper` + push-импорт `POST /api/ingest/k8s` + `deploy/k8s/aine-deployment.yaml`) и OpenTelemetry eBPF Instrumentation / Grafana Beyla (`ingest/otlp.go`: `source: "beyla"`, резолвинг `k8s.deployment.name`, нормализация `.svc.cluster.local`, gRPC, расчёт latency из таймстемпов, `deploy/k8s/beyla-daemonset.yaml`, `docs/KUBERNETES_BEYLA.md`).
+- **Resource-Container Topology:** Infrastructure containers (`Redis`, `Kafka`, `RabbitMQ`, `PostgreSQL`, `MySQL`, `MongoDB`) render as grouped regions with logical sub-resources inside (key prefixes, topics, queues, tables) and directed service-to-resource data flows.
+- **No Arbitrary Score Dashboards:** Focuses on interactive architecture planning (**Draft Mode: `As-Is → To-Be`**), one-click export (`PNG 2x`, `SVG`, `Mermaid`) for RFCs/ADRs/docs, and module-level drill-down from optional static-analysis snapshots (`facts.json`).
+- **Evidence-First Heuristics:** Surfaces observable facts, topology relationships, and explainable heuristics with confidence values — never black-box verdicts or rigid pass/fail scores.
 
 ---
 
-## Модель Open-Core и границы редакций
+## Core Architectural Decisions
 
-- **Self-Hosted (on-prem):** данные не покидают контур компании (0 phone-home, Docker/Helm).
-- **Лицензирование:** **GNU AGPL v3.0** для OSS-ядра (`All-In-Eye`) + коммерческая лицензия для **Self-Hosted Enterprise**.
-- **Связь с экосистемой Iris:** All In Eye — самостоятельный продукт (100% ценности без статического анализатора), а **Iris CLI** и **Iris SDK** дополняют его code-level drill-down в модули/типы и привязкой ресурсов к файлам.
-- **Целевой масштаб:** 20–120 сервисов (домены/K8s namespaces, временные окна, автоматический LOD на чистом SVG).
+1. **Progressive Enrichment (Zero Empty Screen):**
+   - **Instant start:** Load demo data (`AINE_DEMO=1`), open the read-only playground (`-playground`), use the zero-upload **Browser Dropzone** (`?dropzone=1`), or import `docker-compose.yml` / Kubernetes YAML.
+   - **Live runtime topology:** Ingest OpenTelemetry (`OTLP/HTTP` JSON/Protobuf and `OTLP/gRPC`) and Grafana Beyla eBPF spans with automatic cardinality normalization (`a-service-cache:12345` → `a-service-cache:*`, `/orders/42` → `/orders/:id`).
+   - **Optional code-level internals:** Push `facts.json` snapshots (`POST /api/services/{id}/snapshot`) for module/type drill-down and file-level resource bindings.
+2. **Anti-Spaghetti Folding at Scale:** When a container holds more than `12` sub-resources, shared resources (used by 2+ services) stay visible while private resources collapse into expandable per-service chips (`Service A (+14)`). Domains/namespaces and zoom-based LOD keep `20–120` service maps readable.
+3. **Long-Term Maintainability:**
+   - **Backend:** Go `1.24+`, clean layering (`domain` → `store` → `ingest` → `api`), SQLite (`modernc.org/sqlite`) and PostgreSQL behind `store.Repository`, single static binary (`CGO_ENABLED=0`) embedding the frontend via `embed.FS`.
+   - **Frontend:** TypeScript + React 19 + Vite + pure SVG without heavy graph frameworks; pure domain/layout functions tested with `node --test`.
+   - **Shared Schema:** `contracts/topology.schema.json` (`1.0.0`) and `contracts/iris-facts.schema.json`.
 
-| Область | OSS Core (`AGPL v3`) | Self-Hosted Enterprise |
+---
+
+## Release Timeline
+
+```mermaid
+flowchart LR
+    V100["v1.0.0 (Released)<br/>Core Map · Scrapers · Diff · MCP<br/>PG HA · K8s/Beyla · PR Bot · Flows<br/>Local Auth · + Connect · Dropzone"] --> V101["v1.0.1 (In Progress)<br/>Security & Reliability Hardening<br/>Helm Secrets · gRPC TLS/Fail-Closed<br/>netguard Split · PBKDF2 SecretBox"]
+    V101 --> Next["Post-v1.0 Backlog<br/>Read-Only Git Scanner Worker<br/>500+ Service Scale & Virtualization<br/>Continuous Drift Monitoring"]
+```
+
+---
+
+## `v1.0.0` — Released
+
+All core milestones through `v1.0.0` are shipped and verified in `All-In-Eye-OSS`:
+
+| Area | Shipped Capabilities |
+| :--- | :--- |
+| **Interactive Live Map** | Resource-container SVG canvas (`AtlasCanvas`), pan/zoom, drag-and-drop coordinate persistence, search, Light/Dark themes, anti-spaghetti resource folding, subsystem focus mode (`Focus on Subsystem` / `Focus on Resource`), **Draft Mode** (`As-Is → To-Be` editing & notes), and 1-click export (`PNG 2x`, `SVG`, `Mermaid`). |
+| **Code-Level Drill-Down** | `ServiceDrilldown` SVG renderer (`Modules` / `Modules + Types`), incoming/outgoing dependency highlighting, `facts.json` snapshot ingestion (`contracts/iris-facts.schema.json`), and deep-links (`?service=...&view=architecture&module=...&focus=...`). |
+| **Pull Scrapers & Heuristics** | `aine.yaml` configuration and read-only pull scrapers for **Kafka**, **RabbitMQ**, **PostgreSQL** (`information_schema`, TLS 1.2+ & verified `SCRAM-SHA-256`), **Docker**, and **Kubernetes**, plus explainable heuristics (`Shared Database Table`, `Orphan Topic / Dead Queue`, `Distributed Cycle`, `Cross-Service Blast Radius`) and file-level resource bindings. |
+| **Release Diff & MCP** | Release snapshot storage (`topology_snapshots`), visual topology diff (`GET /api/diff`), and stdio **AINE MCP Server** (`aine-mcp`, `-db` and `-url` modes) with 5 tools: `get_topology_summary`, `get_blast_radius`, `get_findings`, `get_service_architecture`, and `compare_releases`. |
+| **OTLP Scale & Hardening** | `OTLP/HTTP` (JSON, Protobuf, gzip) and `OTLP/gRPC` (`:4317`), bounded `BatchAggregator`, `telemetry.storeRawLogs: false` default, best-effort `ScrubPII`, YAML bomb AST guard (`2 MiB`), strict CSP/CORS/HSTS, per-IP API & OTLP rate limiting, `/healthz`, `/readyz`, `/metrics`, structured `log/slog` with DSN redaction, versioned migrations, and TTL retention. |
+| **Multi-Workspace, Auth & HA** | PostgreSQL `store.Repository`, `pg_try_advisory_lock` leader election, workspaces (`X-Atlas-Workspace`), RBAC (`viewer` / `editor` / `admin`), hashed `nat_...` API tokens, HS256 JWT, trusted reverse-proxy SSO, optional **Local Auth** (`PBKDF2-HMAC-SHA256`, `HttpOnly` sessions, CSRF, invites), hashed read-only share links, and append-only `audit_events`. |
+| **Scale, PR Bot & Catalog** | **`aine-pr`** CLI & GitHub Action / GitLab CI templates for architecture PR diffs, domain & Kubernetes namespace grouping/collapsing (`domain:<name>`), basic zoom LOD, `ETag` + gzip, time windows (`15m` / `24h` / `7d` / `All`), edge RED metrics, `CODEOWNERS` / Backstage `catalog-info.yaml` / `aine.dev/*` catalog metadata. |
+| **Collaboration, Flows & Embed** | **User Flows** (`FlowPlayerBar` + Markdown/Mermaid export), board comments & pins, approval statuses (`Draft → In Review → Approved → Archived`), version history & restore, optimistic concurrency (`revision`), single-node presence/advisory locks, iframe embed (`/?embed=1`), live SVG (`GET /api/embed/svg`), webhooks (Slack, MS Teams, Telegram, Generic), and opt-in **Weekly Drift Digest** & Change Feed. |
+| **Kubernetes & eBPF** | Raw K8s manifests, Helm chart (`deploy/helm/aine/`), non-root hardened container (`10001:10001`), and **Grafana Beyla** eBPF auto-discovery guide (`deploy/k8s/beyla-daemonset.yaml`, [`KUBERNETES_BEYLA.md`](./KUBERNETES_BEYLA.md)). |
+| **Private Intake & Showcases** | Zero-upload **Browser Dropzone** (Web Worker parsing with `2s` timeout), read-only `-playground` mode, static export (`-export-static-playground` for GitHub Pages / CDN), and admin-only **`+ Connect`** manual infrastructure targets encrypted at rest via `SecretBox` (`AES-256-GCM`). |
+
+---
+
+## `v1.0.1` — In Progress (Security & Reliability Hardening)
+
+`v1.0.1` focuses purely on tightening defaults, transport security, SSRF isolation, and operational reliability across OSS deployments without breaking existing workflows:
+
+- **Helm Secure-by-Default Posture:** Defaults to `auth.enabled: true`, stores `aine.yaml` in a Kubernetes `Secret` (with an `existingSecret` option), and emits loud startup warnings on non-loopback unauthenticated binds.
+- **OTLP/gRPC Fail-Closed & TLS 1.2+:** `otlp_grpc` fails closed when `authFn == nil` and supports optional TLS (`MinVersion: tls.VersionTLS12`) alongside `h2c` for local and service-mesh setups.
+- **PostgreSQL Scraper Downgrade Protection:** Rejects `CleartextPassword` (`authType == 3`) over non-TLS connections unless `sslMode: disable` is explicitly configured, and warns on `prefer` plaintext downgrades and unverified TLS modes.
+- **Stricter `netguard` Coverage & Policy Split:** Splits `AllowLoopback` and `AllowCGNAT` from `AllowPrivateNetworks` while keeping cloud metadata and link-local ranges unconditionally blocked; routes config-loaded scrapers (Docker/Kafka/Postgres/RabbitMQ) and `mcp.HTTPSource` (`16 MiB` cap) through `netguard` with `io.LimitReader` response caps.
+- **Crypto & Secret Hardening:** `SecretBox` derives passphrase keys via `PBKDF2-HMAC-SHA256` (`100,000` iterations, domain salt) while keeping 32-byte hex/base64 keys direct; `generateRandomHex` fails closed without timestamp fallback; `JWTSecret` enforces `>= 32` bytes.
+- **SVG & Embed Isolation:** `/api/embed/svg` serves `default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:` with bounded canvas width, and `svgSanitize.ts` validates `fill`, `stroke`, `filter`, `clip-path`, `mask`, and `marker-*` `url(...)` references.
+- **Bounded Graph Analysis, Queues & Scraping:** Enforces `50,000` visits / `200` findings / `usedEdges` edge deduplication in **both** backend (`heuristics.go`) and client (`clientHeuristics.ts`) cycle DFS; adds a bounded concurrency queue to `webhook.DispatchAsync`; and hardens `ScrapeManager` with overlap prevention, per-scraper timeout across `ApplyBatch`, and URL userinfo redaction in `LastError`.
+- **PII Scrubber Clarity:** Keeps `ScrubPII` explicitly documented as best-effort defense-in-depth (not a certified DLP engine), covering `token=`, `authorization:`, `cookie:` / `set-cookie:`, and URL userinfo redaction.
+
+---
+
+## Post-`v1.0` Backlog (Community-Driven)
+
+These items are candidate enhancements prioritized based on user feedback rather than fixed dates:
+
+- [ ] **Read-only Git scanner worker:** Optional background cloning via read-only tokens to generate static-analysis snapshots without modifying existing CI pipelines.
+- [ ] **Large-fleet scale (`120 → 500+` services):** Automatic domain clustering and viewport render virtualization on the pure SVG canvas.
+- [ ] **Continuous scheduled drift alerts:** Periodic comparison between live runtime topology and a pinned baseline snapshot with automated webhook notifications.
+
+---
+
+## Open-Core Boundary
+
+All In Eye uses a dual-licensing model: **GNU AGPL v3.0** for `All-In-Eye-OSS` and an optional **Commercial Self-Hosted Enterprise** edition (offline Ed25519 license verification, zero phone-home). See [`LICENSING_FAQ.md`](./LICENSING_FAQ.md) for licensing scenarios.
+
+| Capability Area | OSS Core (`AGPL v3.0`) | Self-Hosted Enterprise |
 | :--- | :--- | :--- |
-| **Сбор данных** | Compose, K8s (1 кластер), OTLP (JSON/Protobuf/gRPC), Beyla, Kafka/RabbitMQ/PG/Docker | Multi-Cluster Federation, Cloud Managed Scrapers (AWS/GCP/Azure), Drift-алерты |
-| **Визуализация и команды** | Ресурсно-контейнерная карта, Домены/Namespaces, Временные окна, Draft Mode (`As-Is → To-Be`), Export, Release Diff, Iris Drill-Down, Service Catalog, User Flows, Collaboration, Embed | Расширенные корпоративные политики и SLA |
-| **CI и ИИ** | Локальный MCP-сервер (`aine-mcp`), REST API, CLI PR Diff (`aine-pr`), Slack/Teams/Telegram webhooks | Remote HTTP/SSE MCP с RBAC |
-| **Безопасность и HA** | Открытый режим, API-токены, proxy-SSO, PII Scrubber, Audit Log, `/metrics`, SQLite/PG, HA Leader Election | Нативный OIDC / SCIM 2.0, PostgreSQL RLS, офлайн-лицензия Ed25519, Air-gapped bundle + SLA |
+| **Discovery & Ingest** | Docker Compose, Kubernetes (single cluster), OTLP (JSON/Protobuf/gRPC), Grafana Beyla, Kafka/RabbitMQ/PostgreSQL/Docker/Redis scrapers, Browser Dropzone | Multi-cluster & multi-environment federation, cloud managed scrapers (AWS / GCP / Azure) |
+| **Visualization & Collaboration** | Resource-container map, domains/namespaces, time windows, Draft Mode (`As-Is → To-Be`), exports, Release Diff, `facts.json` drill-down, Service Catalog, User Flows, board comments/versions/presence, embed, drift digest & webhooks | Enterprise governance policies & SLA support |
+| **CI & AI Integration** | Local stdio MCP server (`aine-mcp`), REST API, PR diff CLI (`aine-pr`) | Remote HTTP/SSE MCP server with RBAC |
+| **Security & Operations** | Open mode, Local Auth, hashed API tokens, HS256 JWT, trusted proxy SSO, `netguard` SSRF defense, `ScrubPII`, `audit_events`, `/metrics`, SQLite/PostgreSQL, HA leader election, Helm chart | Native OIDC/OAuth2 (`RS256`/`ES256` JWKS), SCIM 2.0 provisioning, PostgreSQL Row-Level Security (`SET LOCAL app.workspace_id`), SSO-only/MFA policies, SIEM audit export, air-gapped bundle |
 
 ---
 
-### Этап 5 — Production Hardening: Безопасность, OTLP-масштаб, HA и релиз `v1.0.0` (Готово)
-- [x] **Высокопроизводительный OTLP Ingest:**
-  - [x] Поддержка `OTLP/HTTP Protobuf` (`application/x-protobuf` + `gzip`) и `OTLP/gRPC` (`:4317`, HTTP/2 h2c без тяжёлых внешних зависимостей).
-  - [x] In-memory **Batch Aggregator** (схлопывание спанов за окно 3 с + гарантированный flush при graceful shutdown).
-- [x] **Безопасность и конфиденциальность:**
-  - [x] Настраиваемый CORS allowlist (`corsAllowedOrigins`), Security Headers (`CSP`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `HSTS`) и per-IP Rate Limiter.
-  - [x] `trustedProxyCIDRs` для `TrustedProxyHeaders`, хэшированные (SHA-256) API-токены в БД (`api_tokens`, `/api/tokens`) с `expires_at` и отзывом, TTL и отзыв для Share-ссылок (`share_expires_at`).
-  - [x] Расширенный **PII Scrubber** в `ingest/normalize.go` (email, телефоны, JWT, API-ключи) и подстановка секретов `${ENV_VAR}` / `*_file` в `aine.yaml`.
-  - [x] Неизменяемый **Audit Log** (`audit_events` в БД + `GET /api/audit`) для административных и write-операций.
-  - [x] Non-root `Dockerfile` (`10001:10001`, `HEALTHCHECK`), `securityContext`, `resources`, probes и `PodDisruptionBudget` в K8s-манифестах.
-- [x] **Отказоустойчивость и эксплуатация:**
-  - [x] Раздельные пробы `/healthz` и `/readyz` (с проверкой `db.PingContext` и `dbSchemaVersion`), `/metrics` (Prometheus) и структурированное логирование (`log/slog`) с `X-Request-ID` и редактированием DSN.
-  - [x] **HA Leader Election** для pull-скрейперов и фоновой очистки через `pg_try_advisory_lock`.
-  - [x] Версионированные миграции БД (`schema_migrations`) и **Retention / TTL** (автоочистка устаревших сервисов, рёбер, снапшотов и аудит-событий).
-  - [x] Файл `LICENSE` (`GNU AGPL v3.0`) и документация `docs/SECURITY.md` (Threat Model, Privacy & HA guide).
+## Related Documentation
 
-### Этап 6 — PR Architecture Bot, Домены (20–120 сервисов) и Временные окна (Готово)
-- [x] **PR Architecture Bot** (`cmd/aine-pr` + `.github/workflows/aine-pr-bot.yml` + `deploy/ci/gitlab-aine-pr.yml`):
-  - [x] Работает без Iris SDK (diff `docker-compose.yml` / K8s YAML против runtime-графа All In Eye или baseline-файлов) и углубляет отчёт до модулей, файлов и shared-таблиц при наличии `facts.json`.
-  - [x] Автоматический upsert Markdown-комментария в GitHub PR / GitLab MR: новые/удалённые связи, новые `Findings`, 2-hop blast radius и ссылка на визуальный diff в All In Eye.
-- [x] **Домены и K8s Namespaces (масштаб 20–120 сервисов):**
-  - [x] Группировка/фильтрация по `domain` / `k8s.namespace` / `owner` со сворачиванием домена в единый агрегированный блок (`domain:<name>`) и провалом внутрь двойным кликом или через `View ▾`.
-  - [x] Базовый LOD при отдалении (`zoom < 0.45`), `ETag` (`304 Not Modified`) + `gzip` сжатие на `GET /api/topology`.
-- [x] **Временные окна и RED-метрики:**
-  - [x] Переключатель окна активности (`Live 15m / 24h / 7d / All`) в UI и `?window=` на API + подсветка «призраков» (stale services без трафика).
-  - [x] RED-метрики на рёбрах из OTLP (`errorCount`, `errorRate %`, `p95LatencyMs`, `rps`) с хранением в SQLite/PostgreSQL (миграция v3) и отображением в Инспекторе.
-- [x] **Лёгкий Service Catalog:** метаданные сервиса (`description`, `tier`, `repoUrl`, `runbookUrl`, `dashboardUrl`, `onCall`) из K8s annotations (`aine.dev/*`) в Инспекторе с кликабельными ссылками.
-
-### Этап 7 — Совместная работа, User Flows и Embed (Готово)
-- [x] **User Flows (пошаговые сценарии):** хранение в БД (`user_flows`, миграция v4), REST API (`GET/PUT/DELETE /api/flows`), интерактивный плеер (`FlowPlayerBar`: `1 → 2 → 3 → 4` с подсветкой шагов на карте) и экспорт в Markdown + Mermaid (`exportFlowToMarkdown`).
-- [x] **Collaboration on Boards:** треды комментариев на узлах/рёбрах (`POST /api/drafts/{id}/comments`, `PATCH .../comments/{commentId}`), статусы согласования (`Draft → In Review → Approved → Archived` через `POST /api/drafts/{id}/status`), история версий доски и откат (`draft_versions`, `GET /api/drafts/{id}/versions`, `POST .../restore`).
-- [x] **Embed & Уведомления:** безопасный iframe-режим (`/?embed=1`, `embedAllowedOrigins` CSP `frame-ancestors`), серверный live SVG (`GET /api/embed/svg?theme=light|dark&domain=...`) и вебхуки уведомлений (`backend/internal/notify/webhook.go`: Slack, MS Teams, Telegram, Generic + `POST /api/notifications/test`).
-
-### Этап 8 — Self-Hosted Enterprise (Доступно в Enterprise-редакции)
-- [x] Нативный **OIDC / OAuth2 (JWKS RS256/ES256 с поддержкой air-gapped)** и **SCIM 2.0** для Okta, Entra ID, Keycloak, Google Workspace.
-- [x] **PostgreSQL Row-Level Security (RLS)** для изоляции workspaces на уровне БД.
-- [x] Офлайн-проверка подписанной лицензии (**Ed25519**, zero phone-home).
-- [x] **Multi-Cluster & Multi-Env Federation** (объединённый граф и матрица дрейфа между окружениями).
-- [x] **Cloud Managed Infrastructure Scrapers** (AWS RDS/SQS/SNS/MSK, GCP Cloud SQL/Pub/Sub, Azure Service Bus/CosmosDB).
-- [x] **Remote MCP (HTTP JSON-RPC 2.0 + SSE с RBAC и workspace-изоляцией)**, официальный **Helm Chart** (`deploy/helm/aine/`) и **Air-gapped релизный бандл**.
-
-### Бэклог после `v1.0.0` (по запросу команд)
-- [ ] **Read-only Git-сканер воркер** на стороне All In Eye (клонирование репозиториев по read-only токену + автозапуск `iris-cli` без изменения клиентских CI-пайплайнов).
-- [ ] **Масштаб 120 → 500+ сервисов:** авто-кластеризация доменов и виртуализация рендера.
-- [ ] **Автоматический дрейф-мониторинг:** периодическое сравнение живой топологии с эталонным снапшотом и алерты в Slack/Telegram.
+- **[Security, Privacy & HA Guide](./SECURITY.md)** — Full control matrix, `aine.yaml` hardening, and HA configuration.
+- **[InfoSec & Procurement Brief](./INFOSEC_BRIEF.md)** — Executive summary for security and compliance reviews.
+- **[User & Deployment Guide](./USER_AND_DEPLOY_GUIDE.md)** — Docker, Helm, CLI flags, and troubleshooting.
+- **[Kubernetes & Grafana Beyla eBPF Guide](./KUBERNETES_BEYLA.md)** — Deploying AINE and optional Beyla auto-discovery.
+- **[Connecting Services & Telemetry](./CONNECTING_SERVICES.md)** — Integrating OTLP, manifests, and pull scrapers.
+- **[Licensing FAQ](./LICENSING_FAQ.md)** — AGPL v3.0 overview and verified dependency licenses.
+- **[Architecture Overview](../ARCHITECTURE.md)** — System layers and OSS/Enterprise build isolation.

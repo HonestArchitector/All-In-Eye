@@ -57,7 +57,7 @@ func TestDriftEndpointsRBACCSRFWorkspaceAndNoSecretLeak(t *testing.T) {
 			Events:     []string{"topology.drift"},
 			Workspaces: []string{"default"},
 		},
-	}, notify.Options{AllowPrivateNetworks: true}))
+	}, notify.Options{AllowPrivateNetworks: true, AllowLoopback: true}))
 	srv.SetDigestOptions(DigestOptions{
 		Enabled:          true,
 		DayOfWeek:        time.Monday,
@@ -238,7 +238,7 @@ func TestDriftSendReturns400WhenNoWebhookMatchesWorkspace(t *testing.T) {
 
 	srv.SetNotifier(notify.NewDispatcherWithOptions([]notify.WebhookConfig{
 		{Name: "other-ws-hook", Format: "slack", URL: "https://hooks.example.com/1", Workspaces: []string{"other"}},
-	}, notify.Options{AllowPrivateNetworks: true}))
+	}, notify.Options{AllowPrivateNetworks: true, AllowLoopback: true}))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/drift/digest/send", bytes.NewBufferString(`{}`))
 	rec := httptest.NewRecorder()
@@ -261,7 +261,7 @@ func TestScheduledDigestBootstrapIdempotencyAndPruning(t *testing.T) {
 
 	srv.SetNotifier(notify.NewDispatcherWithOptions([]notify.WebhookConfig{
 		{Name: "digest-hook", Format: "slack", URL: hookSrv.URL, Events: []string{"topology.drift"}},
-	}, notify.Options{AllowPrivateNetworks: true}))
+	}, notify.Options{AllowPrivateNetworks: true, AllowLoopback: true}))
 	srv.SetDigestOptions(DigestOptions{
 		Enabled:          true,
 		DayOfWeek:        time.Monday,
@@ -365,7 +365,7 @@ func TestDriftSameSecondAutoDigestFeedOrderAndEmailActorMasking(t *testing.T) {
 
 	srv.SetNotifier(notify.NewDispatcherWithOptions([]notify.WebhookConfig{
 		{Name: "generic-hook", Format: "generic", URL: hookSrv.URL, Events: []string{"topology.drift"}},
-	}, notify.Options{AllowPrivateNetworks: true}))
+	}, notify.Options{AllowPrivateNetworks: true, AllowLoopback: true}))
 	srv.SetAuthenticator(auth.NewAuthenticator(auth.Config{
 		Enabled: true,
 	}))

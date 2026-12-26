@@ -205,7 +205,7 @@ func TestConnectProbeAttachSyncDeleteRedisEndToEnd(t *testing.T) {
 	}
 	srv.SetConnectOptions(ConnectOptions{
 		Enabled:                true,
-		Policy:                 netguard.Policy{AllowPrivateNetworks: true},
+		Policy:                 netguard.Policy{AllowPrivateNetworks: true, AllowLoopback: true},
 		ProbeTimeout:           2 * time.Second,
 		MaxTargetsPerWorkspace: 25,
 		SecretBox:              box,

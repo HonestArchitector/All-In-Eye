@@ -34,6 +34,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
       - name: Run unit tests
         run: npm test
 
@@ -72,6 +75,9 @@ jobs:
 
       - name: Run go vet
         run: go vet ./...
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
 
       - name: Run unit and integration tests
         run: go test -race -v ./...
@@ -150,6 +156,35 @@ jobs:
           # 3. Fail on hardcoded real-looking nat_ tokens outside *_test.go files.
           if grep -rInE --exclude='*_test.go' --exclude-dir='.git' --exclude-dir='node_modules' --exclude-dir='dist' -- 'nat_[0-9a-f]{24,}' .; then
             echo "ERROR: Found hardcoded nat_ token." >&2
+            exit 1
+          fi
+
+      - name: Check showcase and examples byte-parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          showcase_dir="backend/internal/ingest/showcase"
+          examples_dir="examples"
+          checked=0
+          mismatches=0
+          while IFS= read -r -d '' showcase_file; do
+            rel="${showcase_file#${showcase_dir}/}"
+            example_file="${examples_dir}/${rel}"
+            if [[ -f "$example_file" ]]; then
+              checked=$((checked + 1))
+              if ! cmp -s "$showcase_file" "$example_file"; then
+                echo "ERROR: Byte mismatch between ${showcase_file} and ${example_file}" >&2
+                mismatches=$((mismatches + 1))
+              fi
+            fi
+          done < <(find "$showcase_dir" -type f -print0 | sort -z)
+          echo "Checked ${checked} shared file(s) between ${showcase_dir} and ${examples_dir}."
+          if [[ "$checked" -eq 0 ]]; then
+            echo "ERROR: No shared files found between ${showcase_dir} and ${examples_dir}." >&2
+            exit 1
+          fi
+          if [[ "$mismatches" -gt 0 ]]; then
+            echo "ERROR: Found ${mismatches} byte-parity mismatch(es)." >&2
             exit 1
           fi
 

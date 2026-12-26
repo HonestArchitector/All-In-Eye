@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -123,5 +125,30 @@ func TestMCPStdioInitializeAndTools(t *testing.T) {
 	}
 	if diffResp.Result.IsError || !strings.Contains(diffResp.Result.Content[0].Text, `"addedEdges": 0`) {
 		t.Fatalf("expected 0 diff between rel-1 and live, got: %+v", diffResp.Result)
+	}
+}
+
+func TestHTTPSourceAuthAndWorkspaceHeaders(t *testing.T) {
+	var gotAuth, gotWS string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotWS = r.Header.Get("X-Atlas-Workspace")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"schemaVersion":"1","services":[],"containers":[],"edges":[]}`))
+	}))
+	defer srv.Close()
+
+	src := NewHTTPSource(srv.URL)
+	src.Token = "mcp-secret-token"
+	src.Workspace = "payments"
+
+	if _, err := src.GetTopology(context.Background()); err != nil {
+		t.Fatalf("GetTopology failed: %v", err)
+	}
+	if gotAuth != "Bearer mcp-secret-token" {
+		t.Fatalf("expected Bearer auth header, got %q", gotAuth)
+	}
+	if gotWS != "payments" {
+		t.Fatalf("expected X-Atlas-Workspace=payments, got %q", gotWS)
 	}
 }

@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -55,7 +56,7 @@ func (s *RabbitMQScraper) Scrape(ctx context.Context) (domain.IngestBatch, error
 	client := s.Client
 	if client == nil {
 		client = netguard.NewHTTPClient(
-			netguard.Policy{AllowPrivateNetworks: true},
+			netguard.Policy{AllowPrivateNetworks: true, AllowLoopback: true},
 			netguard.HTTPClientOptions{
 				Timeout:        8 * time.Second,
 				MaxRedirects:   0,
@@ -133,30 +134,35 @@ func (s *RabbitMQScraper) Scrape(ctx context.Context) (domain.IngestBatch, error
 }
 
 func (s *RabbitMQScraper) getJSON(ctx context.Context, client *http.Client, endpoint string, target any) error {
+	safeEndpoint := sanitizeScrapeText(endpoint)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("build rabbitmq request for %s: %s", safeEndpoint, sanitizeScrapeText(err.Error()))
 	}
 	if s.Username != "" {
 		req.SetBasicAuth(s.Username, s.Password)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		var blockedErr *netguard.BlockedError
+		if errors.As(err, &blockedErr) {
+			return fmt.Errorf("rabbitmq request %s failed: %w", safeEndpoint, blockedErr)
+		}
+		return fmt.Errorf("rabbitmq request %s failed: %s", safeEndpoint, sanitizeScrapeText(err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("unexpected status %d from %s", resp.StatusCode, endpoint)
+		return fmt.Errorf("unexpected status %d from %s", resp.StatusCode, safeEndpoint)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRabbitMQResponseBytes+1))
 	if err != nil {
-		return fmt.Errorf("read rabbitmq response from %s: %w", endpoint, err)
+		return fmt.Errorf("read rabbitmq response from %s: %s", safeEndpoint, sanitizeScrapeText(err.Error()))
 	}
 	if len(raw) > maxRabbitMQResponseBytes {
-		return fmt.Errorf("rabbitmq response from %s exceeded %d byte limit", endpoint, maxRabbitMQResponseBytes)
+		return fmt.Errorf("rabbitmq response from %s exceeded %d byte limit", safeEndpoint, maxRabbitMQResponseBytes)
 	}
 	if err := json.Unmarshal(raw, target); err != nil {
-		return fmt.Errorf("decode rabbitmq response from %s: %w", endpoint, err)
+		return fmt.Errorf("decode rabbitmq response from %s: %s", safeEndpoint, sanitizeScrapeText(err.Error()))
 	}
 	return nil
 }

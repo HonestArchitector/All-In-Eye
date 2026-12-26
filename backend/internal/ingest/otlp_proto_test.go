@@ -328,7 +328,10 @@ func TestParseOTLPTracesProtobufExtractsSpansAndScrubsPII(t *testing.T) {
 }
 
 func TestOTLPGRPCHandlerRateLimitReturnsResourceExhausted(t *testing.T) {
-	h := NewOTLPGRPCHandler(nil, nil)
+	allowAuth := func(_ *http.Request) (string, int, error) {
+		return domain.DefaultWorkspaceID, 0, nil
+	}
+	h := NewOTLPGRPCHandler(allowAuth, nil)
 	h.SetRateLimiter(func(_ *http.Request) bool { return false })
 
 	req := httptest.NewRequest(http.MethodPost, otlpGRPCTraceExportPath, bytes.NewReader([]byte{0, 0, 0, 0, 0}))
@@ -339,6 +342,20 @@ func TestOTLPGRPCHandlerRateLimitReturnsResourceExhausted(t *testing.T) {
 	}
 	if !strings.Contains(rec.Header().Get("Grpc-Message"), "rate limit") {
 		t.Fatalf("expected rate limit message, got %q", rec.Header().Get("Grpc-Message"))
+	}
+}
+
+func TestOTLPGRPCHandlerNilAuthFailsClosed(t *testing.T) {
+	h := NewOTLPGRPCHandler(nil, nil)
+
+	req := httptest.NewRequest(http.MethodPost, otlpGRPCTraceExportPath, bytes.NewReader([]byte{0, 0, 0, 0, 0}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Header().Get("Grpc-Status") != "16" {
+		t.Fatalf("expected Grpc-Status 16 (UNAUTHENTICATED), got %q", rec.Header().Get("Grpc-Status"))
+	}
+	if !strings.Contains(rec.Header().Get("Grpc-Message"), "authentication handler not configured") {
+		t.Fatalf("unexpected message: %q", rec.Header().Get("Grpc-Message"))
 	}
 }
 

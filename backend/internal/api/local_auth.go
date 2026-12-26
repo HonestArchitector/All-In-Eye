@@ -323,8 +323,12 @@ func (s *Server) issueSessionCookie(w http.ResponseWriter, r *http.Request, user
 	if len(ua) > maxUserAgentBytes {
 		ua = ua[:maxUserAgentBytes]
 	}
+	sessHex, err := generateRandomHex(12)
+	if err != nil {
+		return time.Time{}, err
+	}
 	sess := domain.UserSession{
-		ID:         "ses_" + generateRandomHex(12),
+		ID:         "ses_" + sessHex,
 		UserID:     user.ID,
 		TokenHash:  tokenHash,
 		CreatedAt:  now.Format(authTimeLayout),
@@ -525,9 +529,14 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	userHex, err := generateRandomHex(12)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate user id")
+		return
+	}
 	nowStr := time.Now().UTC().Format(authTimeLayout)
 	user := domain.LocalUser{
-		ID:           "usr_" + generateRandomHex(12),
+		ID:           "usr_" + userHex,
 		Email:        email,
 		DisplayName:  sanitizeDisplayName(req.DisplayName),
 		PasswordHash: pwHash,
@@ -744,9 +753,14 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	userHex, err := generateRandomHex(12)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate user id")
+		return
+	}
 	now := time.Now().UTC()
 	user := domain.LocalUser{
-		ID:           "usr_" + generateRandomHex(12),
+		ID:           "usr_" + userHex,
 		Email:        email,
 		DisplayName:  sanitizeDisplayName(req.DisplayName),
 		PasswordHash: pwHash,
@@ -1000,8 +1014,13 @@ func (s *Server) handleCreateInvite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	invHex, err := generateRandomHex(12)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate invite id")
+		return
+	}
 	inv := domain.UserInvite{
-		ID:         "inv_" + generateRandomHex(12),
+		ID:         "inv_" + invHex,
 		Email:      email,
 		Role:       role,
 		Workspaces: workspaces,

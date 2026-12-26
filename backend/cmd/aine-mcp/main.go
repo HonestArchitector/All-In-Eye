@@ -14,6 +14,8 @@ import (
 
 func main() {
 	urlFlag := flag.String("url", envOrDefault("AINE_URL", os.Getenv("ATLAS_URL")), "All In Eye HTTP API base URL (e.g. http://localhost:8080). If empty, reads directly from -db.")
+	tokenFlag := flag.String("token", os.Getenv("AINE_TOKEN"), "Optional Bearer token for authenticated All In Eye HTTP API")
+	workspaceFlag := flag.String("workspace", os.Getenv("AINE_WORKSPACE"), "Optional workspace ID sent via X-Atlas-Workspace header")
 	dbPath := flag.String("db", envOrDefault("AINE_DB", envOrDefault("ATLAS_DB", "./data/aine.db")), "SQLite path or PostgreSQL DSN (postgres://...) when -url is not set")
 	flag.Parse()
 
@@ -22,7 +24,10 @@ func main() {
 
 	var source mcp.DataSource
 	if *urlFlag != "" {
-		source = mcp.NewHTTPSource(*urlFlag)
+		httpSrc := mcp.NewHTTPSource(*urlFlag)
+		httpSrc.Token = *tokenFlag
+		httpSrc.Workspace = *workspaceFlag
+		source = httpSrc
 	} else {
 		repo, err := store.Open(*dbPath)
 		if err != nil {

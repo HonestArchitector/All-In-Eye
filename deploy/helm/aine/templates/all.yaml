@@ -59,8 +59,11 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name }}
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: "{{ .Values.service.httpPort }}"
+        prometheus.io/port: "{{ ternary .Values.metrics.port .Values.service.httpPort .Values.metrics.enabled }}"
         prometheus.io/path: "/metrics"
+        {{- if not .Values.config.existingSecret }}
+        checksum/config: {{ printf "%s\n%t\n%t" .Values.aineConfig .Values.auth.enabled .Values.auth.localAuth | sha256sum }}
+        {{- end }}
     spec:
       serviceAccountName: {{ .Values.serviceAccount.name }}
       automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
@@ -85,17 +88,27 @@ spec:
               containerPort: {{ .Values.service.httpPort }}
             - name: otlp-grpc
               containerPort: {{ .Values.service.otlpGrpcPort }}
+            {{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+            {{- end }}
           env:
             - name: AINE_ADDR
               value: ":{{ .Values.service.httpPort }}"
             - name: AINE_GRPC_ADDR
               value: ":{{ .Values.service.otlpGrpcPort }}"
+            {{- if .Values.metrics.enabled }}
+            - name: AINE_METRICS_ADDR
+              value: ":{{ .Values.metrics.port }}"
+            {{- end }}
             - name: AINE_LOG_FORMAT
               value: "{{ .Values.env.logFormat }}"
             - name: AINE_LOG_LEVEL
               value: "{{ .Values.env.logLevel }}"
             - name: AINE_CONFIG
               value: "/etc/aine/aine.yaml"
+            - name: AINE_LOCAL_AUTH
+              value: {{ ternary "true" "false" (and .Values.auth.enabled .Values.auth.localAuth) | quote }}
             - name: AINE_DB
               valueFrom:
                 secretKeyRef:
@@ -128,8 +141,11 @@ spec:
             {{- end }}
       volumes:
         - name: config
-          configMap:
-            name: {{ .Release.Name }}-aine-config
+          secret:
+            secretName: {{ .Values.config.existingSecret | default (printf "%s-aine-config" .Release.Name) }}
+            items:
+              - key: {{ .Values.config.existingSecretKey | default "aine.yaml" }}
+                path: aine.yaml
         - name: tmp
           emptyDir: {}
         {{- if .Values.enterprise.licenseSecret }}
@@ -137,14 +153,26 @@ spec:
           secret:
             secretName: {{ .Values.enterprise.licenseSecret }}
         {{- end }}
+{{- if not .Values.config.existingSecret }}
 ---
 apiVersion: v1
-kind: ConfigMap
+kind: Secret
 metadata:
   name: {{ .Release.Name }}-aine-config
-data:
-  aine.yaml: |
-{{ .Values.aineConfig | indent 4 }}
+  labels:
+    app.kubernetes.io/name: aine
+    app.kubernetes.io/instance: {{ .Release.Name }}
+type: Opaque
+stringData:
+  {{ .Values.config.existingSecretKey | default "aine.yaml" }}: |
+{{ .Values.aineConfig | trimSuffix "\n" | indent 4 }}
+{{ if not (regexMatch "(?m)^auth\\s*:" .Values.aineConfig) -}}
+    auth:
+      enabled: {{ .Values.auth.enabled }}
+      localAuth:
+        enabled: {{ and .Values.auth.enabled .Values.auth.localAuth }}
+{{ end -}}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -162,6 +190,11 @@ spec:
     - name: otlp-grpc
       port: {{ .Values.service.otlpGrpcPort }}
       targetPort: otlp-grpc
+    {{- if .Values.metrics.enabled }}
+    - name: metrics
+      port: {{ .Values.metrics.port }}
+      targetPort: metrics
+    {{- end }}
 {{- if .Values.podDisruptionBudget.enabled }}
 ---
 apiVersion: policy/v1
@@ -222,20 +255,70 @@ spec:
   policyTypes:
     - Ingress
     - Egress
+  {{- $hasAppIngress := or .Values.networkPolicy.ingressNamespaces .Values.networkPolicy.ingressPodSelectors }}
+  {{- $hasDedicatedMetricsIngress := and .Values.metrics.enabled (gt (len .Values.metrics.scrapeNamespaces) 0) }}
+  {{- if .Values.networkPolicy.ingressAllowAll }}
   ingress:
     - ports:
         - protocol: TCP
           port: {{ .Values.service.httpPort }}
         - protocol: TCP
           port: {{ .Values.service.otlpGrpcPort }}
-      {{- if .Values.networkPolicy.ingressNamespaces }}
+        {{- if and .Values.metrics.enabled (not $hasDedicatedMetricsIngress) }}
+        - protocol: TCP
+          port: {{ .Values.metrics.port }}
+        {{- end }}
+    {{- if $hasDedicatedMetricsIngress }}
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.metrics.port }}
+      from:
+        {{- range .Values.metrics.scrapeNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+    {{- end }}
+  {{- else if or $hasAppIngress $hasDedicatedMetricsIngress }}
+  ingress:
+    {{- if $hasAppIngress }}
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.service.httpPort }}
+        - protocol: TCP
+          port: {{ .Values.service.otlpGrpcPort }}
+        {{- if and .Values.metrics.enabled (not $hasDedicatedMetricsIngress) }}
+        - protocol: TCP
+          port: {{ .Values.metrics.port }}
+        {{- end }}
       from:
         {{- range .Values.networkPolicy.ingressNamespaces }}
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ . }}
         {{- end }}
-      {{- end }}
+        {{- range .Values.networkPolicy.ingressPodSelectors }}
+        - podSelector:
+            {{- toYaml . | nindent 12 }}
+        {{- end }}
+    {{- end }}
+    {{- if $hasDedicatedMetricsIngress }}
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.metrics.port }}
+      from:
+        {{- range .Values.metrics.scrapeNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+    {{- end }}
+  {{- else }}
+  # Fail-closed default: deny all ingress until ingressNamespaces,
+  # ingressPodSelectors, metrics.scrapeNamespaces, or ingressAllowAll=true is explicitly set.
+  ingress: []
+  {{- end }}
+  {{- if or .Values.networkPolicy.egressAllowDNS .Values.networkPolicy.egressAllowCIDRs }}
   egress:
     {{- if .Values.networkPolicy.egressAllowDNS }}
     - ports:
@@ -249,4 +332,7 @@ spec:
         - ipBlock:
             cidr: {{ . }}
     {{- end }}
+  {{- else }}
+  egress: []
+  {{- end }}
 {{- end }}

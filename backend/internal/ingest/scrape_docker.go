@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
 )
+
+const maxDockerResponseBytes = 16 << 20 // 16 MiB
 
 // DockerScraper inspects running containers via the read-only Docker Engine API
 // (unix:///var/run/docker.sock or http://host:2375).
@@ -18,6 +22,11 @@ type DockerScraper struct {
 	TargetName string
 	Host       string
 	Client     *http.Client
+
+	clientMu     sync.Mutex
+	cachedHost   string
+	cachedClient *http.Client
+	cachedBase   string
 }
 
 func (s *DockerScraper) Name() string {
@@ -57,8 +66,15 @@ func (s *DockerScraper) Scrape(ctx context.Context) (domain.IngestBatch, error) 
 		return domain.IngestBatch{}, fmt.Errorf("docker API returned status %d", resp.StatusCode)
 	}
 
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDockerResponseBytes+1))
+	if err != nil {
+		return domain.IngestBatch{}, fmt.Errorf("read docker containers: %w", err)
+	}
+	if len(raw) > maxDockerResponseBytes {
+		return domain.IngestBatch{}, fmt.Errorf("docker API response exceeded %d byte limit", maxDockerResponseBytes)
+	}
 	var containers []dockerContainerSummary
-	if err := json.NewDecoder(resp.Body).Decode(&containers); err != nil {
+	if err := json.Unmarshal(raw, &containers); err != nil {
 		return domain.IngestBatch{}, fmt.Errorf("decode docker containers: %w", err)
 	}
 
@@ -129,6 +145,13 @@ func (s *DockerScraper) buildClient(host string) (*http.Client, string) {
 		}
 		return s.Client, base
 	}
+	s.clientMu.Lock()
+	defer s.clientMu.Unlock()
+	if s.cachedClient != nil && s.cachedHost == host {
+		return s.cachedClient, s.cachedBase
+	}
+	var client *http.Client
+	var base string
 	if strings.HasPrefix(host, "unix://") {
 		sockPath := strings.TrimPrefix(host, "unix://")
 		tr := &http.Transport{
@@ -137,13 +160,19 @@ func (s *DockerScraper) buildClient(host string) (*http.Client, string) {
 				return d.DialContext(ctx, "unix", sockPath)
 			},
 		}
-		return &http.Client{Transport: tr, Timeout: 8 * time.Second}, "http://docker"
+		client = &http.Client{Transport: tr, Timeout: 8 * time.Second}
+		base = "http://docker"
+	} else {
+		base = strings.TrimRight(host, "/")
+		if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+			base = "http://" + base
+		}
+		client = &http.Client{Timeout: 8 * time.Second}
 	}
-	base := strings.TrimRight(host, "/")
-	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
-		base = "http://" + base
-	}
-	return &http.Client{Timeout: 8 * time.Second}, base
+	s.cachedHost = host
+	s.cachedClient = client
+	s.cachedBase = base
+	return client, base
 }
 
 func cleanDockerName(c dockerContainerSummary) string {

@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
@@ -278,4 +282,81 @@ func writeTestPGDataRow(w io.Writer, cols ...string) {
 	_ = binary.Write(&frame, binary.BigEndian, int32(body.Len()+4))
 	frame.Write(body.Bytes())
 	_, _ = w.Write(frame.Bytes())
+}
+
+func TestRabbitMQScraperRedactsURLUserinfoInErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	badURL := strings.Replace(srv.URL, "http://", "http://rmqadmin:SuperSecretPass99@", 1)
+	scraper := &RabbitMQScraper{
+		TargetName:    "RMQ",
+		ManagementURL: badURL,
+		Client:        srv.Client(),
+	}
+	_, err := scraper.Scrape(context.Background())
+	if err == nil {
+		t.Fatal("expected error on 401")
+	}
+	if strings.Contains(err.Error(), "SuperSecretPass99") || strings.Contains(err.Error(), "rmqadmin") {
+		t.Fatalf("RabbitMQ error leaked credentials: %v", err)
+	}
+}
+
+type blockingTestScraper struct {
+	started chan struct{}
+	release chan struct{}
+	runs    atomic.Int32
+	err     error
+}
+
+func (b *blockingTestScraper) Name() string { return "blocking" }
+func (b *blockingTestScraper) Kind() string { return "test" }
+func (b *blockingTestScraper) Scrape(ctx context.Context) (domain.IngestBatch, error) {
+	b.runs.Add(1)
+	select {
+	case b.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return domain.IngestBatch{}, ctx.Err()
+	}
+	return domain.IngestBatch{}, b.err
+}
+
+func TestScrapeManagerOverlapGuardAndErrorSanitization(t *testing.T) {
+	s := &blockingTestScraper{
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		err:     errors.New("dial http://admin:hunter2@broker.internal:15672 failed"),
+	}
+	mgr := NewScrapeManager(nil, s)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		mgr.RunAll(context.Background())
+	}()
+
+	<-s.started
+	// Overlapping call should skip cleanly without invoking Scrape a second time.
+	mgr.RunAll(context.Background())
+	close(s.release)
+	wg.Wait()
+
+	if got := s.runs.Load(); got != 1 {
+		t.Fatalf("expected overlapping RunAll to skip (1 run), got %d", got)
+	}
+	statuses := mgr.Status()
+	if len(statuses) != 1 {
+		t.Fatalf("expected 1 status, got %d", len(statuses))
+	}
+	if strings.Contains(statuses[0].LastError, "hunter2") || strings.Contains(statuses[0].LastError, "admin:") {
+		t.Fatalf("LastError leaked URL userinfo: %q", statuses[0].LastError)
+	}
 }

@@ -172,6 +172,36 @@ func TestScrubPIIExpanded(t *testing.T) {
 			mustNotContain: []string{"2001:db8::1"},
 			mustContain:    "<ip>",
 		},
+		{
+			name:           "query token param",
+			in:             "GET /hook?token=abc123secret&ok=1",
+			mustNotContain: []string{"abc123secret"},
+			mustContain:    "token=<redacted>",
+		},
+		{
+			name:           "authorization custom scheme header",
+			in:             "Authorization: ApiKey my-raw-secret-val",
+			mustNotContain: []string{"my-raw-secret-val"},
+			mustContain:    "Authorization: <redacted>",
+		},
+		{
+			name:           "cookie header",
+			in:             "Cookie: session=supersecretcookie; theme=dark",
+			mustNotContain: []string{"supersecretcookie"},
+			mustContain:    "Cookie: <redacted>",
+		},
+		{
+			name:           "set-cookie header",
+			in:             "Set-Cookie: sid=xyz987secret; HttpOnly; Secure",
+			mustNotContain: []string{"xyz987secret"},
+			mustContain:    "Set-Cookie: <redacted>",
+		},
+		{
+			name:           "redis empty-user password url",
+			in:             "redis://:myRedisPass@cache.internal:6379/0",
+			mustNotContain: []string{"myRedisPass"},
+			mustContain:    "redis://:<redacted>@cache.internal:6379/0",
+		},
 	}
 
 	for _, tc := range redactedCases {

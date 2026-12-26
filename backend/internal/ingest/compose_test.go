@@ -196,3 +196,95 @@ services:
 		}
 	})
 }
+
+func TestParseCompose_ManagementUIsAreServices(t *testing.T) {
+	yamlData := []byte(`
+services:
+  postgres:
+    image: postgres:16-alpine
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+  kafdrop:
+    image: obsidiandynamics/kafdrop:latest
+  akhq:
+    image: tchiotludo/akhq:latest
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+  redisinsight:
+    image: redis/redisinsight:latest
+  pgadmin:
+    image: dpage/pgadmin4:latest
+  adminer:
+    image: adminer:latest
+  mongo-express:
+    image: mongo-express:latest
+  rmq-broker:
+    image: rabbitmq:3-management
+  rabbitmq-management:
+    image: myorg/rabbitmq-management:latest
+`)
+	batch, err := ParseCompose(yamlData)
+	if err != nil {
+		t.Fatalf("ParseCompose failed: %v", err)
+	}
+	if len(batch.Containers) != 2 {
+		t.Fatalf("expected only postgres and rabbitmq broker containers, got %+v", batch.Containers)
+	}
+	byKind := make(map[domain.ContainerKind]bool, len(batch.Containers))
+	for _, c := range batch.Containers {
+		byKind[c.Kind] = true
+	}
+	if !byKind[domain.ContainerPostgres] || !byKind[domain.ContainerRabbitMQ] {
+		t.Fatalf("expected postgres and rabbitmq containers, got %+v", batch.Containers)
+	}
+	if len(batch.Services) != 9 {
+		t.Fatalf("expected all 9 management UIs to render as services, got %d: %+v", len(batch.Services), batch.Services)
+	}
+}
+
+func TestParseCompose_DelimiterBoundedEnvHostMatching(t *testing.T) {
+	yamlData := []byte(`
+services:
+  api:
+    image: acme/api:1
+  rapid:
+    image: acme/rapid:1
+  api-gateway:
+    image: acme/api-gateway:1
+  kafka:
+    image: bitnami/kafka:3.7
+  redis:
+    image: redis:7
+  caller:
+    image: acme/caller:1
+    environment:
+      - WRONG_SUBSTRING=rapid:8080
+      - WRONG_URL_SUBSTRING=http://rapid:8080/v1
+      - WRONG_PREFIX_HYPHEN=http://api-gateway:8080
+      - WRONG_NON_PORT=api:latest
+      - RIGHT_BROKERS=kafka:9092,other:9092
+      - RIGHT_REDIS=redis://user:pass@redis:6379/0
+`)
+	batch, err := ParseCompose(yamlData)
+	if err != nil {
+		t.Fatalf("ParseCompose failed: %v", err)
+	}
+
+	gotTargets := make(map[string]bool)
+	for _, e := range batch.Edges {
+		if e.From == "svc:caller" {
+			gotTargets[e.To] = true
+		}
+	}
+	if gotTargets["svc:api"] {
+		t.Fatalf("expected caller NOT to match substring 'api' inside 'rapid:8080' or 'api-gateway:8080', got edges: %+v", batch.Edges)
+	}
+	for _, want := range []string{"svc:rapid", "svc:api-gateway", "container:kafka", "container:redis"} {
+		if !gotTargets[want] {
+			t.Fatalf("expected edge svc:caller -> %s, got targets: %+v", want, gotTargets)
+		}
+	}
+	if len(gotTargets) != 4 {
+		t.Fatalf("expected exactly 4 edges from caller, got %+v", gotTargets)
+	}
+}

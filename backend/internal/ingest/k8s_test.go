@@ -221,3 +221,108 @@ spec:
 		t.Fatalf("lbl-wins owner = %q, want lbl-aine-owner", got["lbl-wins"])
 	}
 }
+
+func TestParseKubernetesYAML_Lists(t *testing.T) {
+	t.Run("unwraps generic kind List and multi-doc YAML", func(t *testing.T) {
+		manifest := `
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: payments-api
+      namespace: billing
+    spec:
+      template:
+        spec:
+          containers:
+            - name: app
+              image: acme/payments-api:1.0
+              env:
+                - name: REDIS_URL
+                  value: redis://payments-redis:6379
+  - apiVersion: apps/v1
+    kind: StatefulSet
+    metadata:
+      name: payments-redis
+      namespace: billing
+    spec:
+      template:
+        spec:
+          containers:
+            - name: redis
+              image: redis:7
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: billing-ing
+  namespace: billing
+spec:
+  rules:
+    - host: pay.acme.io
+      http:
+        paths:
+          - path: /
+            backend:
+              service:
+                name: payments-api
+`
+		batch, err := ParseKubernetesYAML([]byte(manifest))
+		if err != nil {
+			t.Fatalf("ParseKubernetesYAML failed: %v", err)
+		}
+		if len(batch.Services) != 2 {
+			t.Fatalf("expected payments-api and ingress services, got %+v", batch.Services)
+		}
+		if len(batch.Containers) != 1 || batch.Containers[0].Kind != domain.ContainerRedis {
+			t.Fatalf("expected 1 redis container, got %+v", batch.Containers)
+		}
+		if len(batch.Edges) != 2 {
+			t.Fatalf("expected 2 edges (ingress->payments-api, payments-api->redis), got %+v", batch.Edges)
+		}
+	})
+
+	t.Run("unwraps DeploymentList and defaults missing item Kind", func(t *testing.T) {
+		manifest := `
+apiVersion: apps/v1
+kind: DeploymentList
+items:
+  - metadata:
+      name: catalog-api
+      namespace: shop
+    spec:
+      template:
+        spec:
+          containers:
+            - name: app
+              image: acme/catalog-api:2.0
+  - kind: Service
+    metadata:
+      name: catalog-worker
+      namespace: shop
+`
+		batch, err := ParseKubernetesYAML([]byte(manifest))
+		if err != nil {
+			t.Fatalf("ParseKubernetesYAML failed: %v", err)
+		}
+		got := make(map[string]domain.Service, len(batch.Services))
+		for _, s := range batch.Services {
+			got[s.Name] = s
+		}
+		if _, ok := got["catalog-api"]; !ok {
+			t.Fatalf("expected catalog-api with defaulted Deployment kind, got %+v", batch.Services)
+		}
+		if _, ok := got["catalog-worker"]; !ok {
+			t.Fatalf("expected catalog-worker preserving explicit Service kind, got %+v", batch.Services)
+		}
+	})
+
+	t.Run("empty List returns error", func(t *testing.T) {
+		_, err := ParseKubernetesYAML([]byte("apiVersion: v1\nkind: List\nitems: []\n"))
+		if err == nil {
+			t.Fatal("expected error for empty List manifest")
+		}
+	})
+}

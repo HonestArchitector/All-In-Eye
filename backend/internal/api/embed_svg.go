@@ -76,6 +76,18 @@ func renderCompactEmbedSVG(topo domain.Topology, title string, dark bool) string
 		accent = "#2563eb"
 	}
 
+	const (
+		maxEmbedSVGWidth = 4096
+		embedPadX        = 40
+		embedColWidth    = 220
+		embedSvcRowH     = 84
+		embedContRowH    = 92
+		embedHeaderH     = 80
+		embedSectionGap  = 66
+		embedPadBottom   = 24
+	)
+	maxCols := (maxEmbedSVGWidth - 2*embedPadX) / embedColWidth
+
 	svcCount := len(topo.Services)
 	contCount := len(topo.Containers)
 	cols := svcCount
@@ -85,10 +97,42 @@ func renderCompactEmbedSVG(topo domain.Topology, title string, dark bool) string
 	if cols < 2 {
 		cols = 2
 	}
-	width := 80 + cols*220
-	height := 320
+	if cols > maxCols {
+		cols = maxCols
+	}
+
+	svcRows := 0
+	if svcCount > 0 {
+		svcRows = (svcCount + maxCols - 1) / maxCols
+	}
+	contRows := 0
 	if contCount > 0 {
-		height = 380
+		contRows = (contCount + maxCols - 1) / maxCols
+	}
+
+	width := 2*embedPadX + cols*embedColWidth
+	if width > maxEmbedSVGWidth {
+		width = maxEmbedSVGWidth
+	}
+
+	contStartY := embedHeaderH
+	if svcRows > 0 {
+		contStartY = embedHeaderH + svcRows*embedSvcRowH + embedSectionGap
+	}
+	height := 320
+	if contRows > 0 {
+		needed := contStartY + contRows*embedContRowH + embedPadBottom
+		if needed > height {
+			height = needed
+		}
+		if height < 380 {
+			height = 380
+		}
+	} else if svcRows > 0 {
+		needed := embedHeaderH + svcRows*embedSvcRowH + embedPadBottom
+		if needed > height {
+			height = needed
+		}
 	}
 
 	var b strings.Builder
@@ -100,8 +144,10 @@ func renderCompactEmbedSVG(topo domain.Topology, title string, dark bool) string
 	nodePos := make(map[string][2]int)
 
 	for i, svc := range topo.Services {
-		x := 40 + i*220
-		y := 80
+		col := i % maxCols
+		row := i / maxCols
+		x := embedPadX + col*embedColWidth
+		y := embedHeaderH + row*embedSvcRowH
 		nodePos[svc.ID] = [2]int{x + 95, y + 32}
 		b.WriteString(fmt.Sprintf(`<rect x="%d" y="%d" width="190" height="64" rx="10" fill="%s" stroke="%s" stroke-width="1.5"/>`, x, y, cardBg, cardStroke))
 		b.WriteString(fmt.Sprintf(`<rect x="%d" y="%d" width="166" height="3" rx="1.5" fill="%s"/>`, x+12, y, accent))
@@ -117,8 +163,10 @@ func renderCompactEmbedSVG(topo domain.Topology, title string, dark bool) string
 	}
 
 	for i, c := range topo.Containers {
-		x := 40 + i*220
-		y := 230
+		col := i % maxCols
+		row := i / maxCols
+		x := embedPadX + col*embedColWidth
+		y := contStartY + row*embedContRowH
 		nodePos[c.ID] = [2]int{x + 95, y + 36}
 		for _, r := range c.Resources {
 			nodePos[r.ID] = [2]int{x + 95, y + 36}

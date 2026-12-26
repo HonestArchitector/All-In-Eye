@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -17,9 +18,12 @@ import (
 )
 
 var (
-	ErrUnauthorized = errors.New("unauthorized")
-	ErrForbidden    = errors.New("forbidden")
+	ErrUnauthorized  = errors.New("unauthorized")
+	ErrForbidden     = errors.New("forbidden")
+	ErrWeakJWTSecret = errors.New("jwtSecret must be at least 32 bytes")
 )
+
+const MinJWTSecretLen = 32
 
 // Role defines RBAC access levels in ascending order of privilege.
 type Role string
@@ -192,9 +196,18 @@ func HashToken(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// Validate checks authentication configuration invariants.
+func (c Config) Validate() error {
+	if c.JWTSecret != "" && len(c.JWTSecret) < MinJWTSecretLen {
+		return ErrWeakJWTSecret
+	}
+	return nil
+}
+
 // Authenticator validates HTTP requests according to Config.
 type Authenticator struct {
 	cfg             Config
+	jwtSecretWeak   bool
 	trustedCIDRs    []netip.Prefix
 	tokenVerifier   TokenVerifier
 	sessionVerifier SessionVerifier
@@ -205,6 +218,13 @@ func NewAuthenticator(cfg Config) *Authenticator {
 	a := &Authenticator{
 		cfg:  cfg,
 		oidc: newOIDCVerifier(cfg.OIDC),
+	}
+	if cfg.JWTSecret != "" && len(cfg.JWTSecret) < MinJWTSecretLen {
+		a.jwtSecretWeak = true
+		slog.Error("auth.jwtSecret is shorter than minimum required length; HS256 JWT verification disabled",
+			"min_bytes", MinJWTSecretLen,
+			"actual_bytes", len(cfg.JWTSecret),
+		)
 	}
 	for _, raw := range cfg.TrustedProxyCIDRs {
 		s := strings.TrimSpace(raw)
@@ -303,7 +323,7 @@ func (a *Authenticator) Authenticate(r *http.Request) (Principal, error) {
 				return p, nil
 			}
 		}
-		if a.cfg.JWTSecret != "" {
+		if a.cfg.JWTSecret != "" && !a.jwtSecretWeak {
 			if p, err := a.verifyHS256JWT(token); err == nil {
 				return p, nil
 			}

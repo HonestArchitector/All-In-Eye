@@ -177,13 +177,23 @@ func (s *Server) applySecurityHeaders(w http.ResponseWriter, r *http.Request) {
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 
-	isEmbed := r.URL.Query().Get("embed") == "1" || r.URL.Path == "/api/embed/svg"
-	if isEmbed && len(s.sec.EmbedAllowedOrigins) > 0 {
-		ancestors := "'self' " + strings.Join(s.sec.EmbedAllowedOrigins, " ")
-		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; frame-ancestors "+ancestors)
+	if r.URL.Path == "/api/embed/svg" {
+		if len(s.sec.EmbedAllowedOrigins) > 0 {
+			ancestors := "'self' " + strings.Join(s.sec.EmbedAllowedOrigins, " ")
+			h.Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors "+ancestors)
+		} else {
+			h.Set("X-Frame-Options", "DENY")
+			h.Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:")
+		}
 	} else {
-		h.Set("X-Frame-Options", "DENY")
-		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'")
+		isEmbed := r.URL.Query().Get("embed") == "1"
+		if isEmbed && len(s.sec.EmbedAllowedOrigins) > 0 {
+			ancestors := "'self' " + strings.Join(s.sec.EmbedAllowedOrigins, " ")
+			h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; frame-ancestors "+ancestors)
+		} else {
+			h.Set("X-Frame-Options", "DENY")
+			h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'")
+		}
 	}
 	isHTTPS := r.TLS != nil
 	if !isHTTPS && s.auth != nil && s.auth.IsTrustedProxy(r.RemoteAddr) {
@@ -484,8 +494,18 @@ func (s *Server) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 		expiresAt = &utc
 	}
 
-	rawSecret := "nat_" + generateRandomHex(24)
-	tokID := "tok_" + generateRandomHex(8)
+	rawHex, err := generateRandomHex(24)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate token secret")
+		return
+	}
+	idHex, err := generateRandomHex(8)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate token id")
+		return
+	}
+	rawSecret := "nat_" + rawHex
+	tokID := "tok_" + idHex
 	p, _ := r.Context().Value(principalContextKey{}).(auth.Principal)
 
 	tok := domain.APIToken{
@@ -528,10 +548,13 @@ func (s *Server) handleRevokeAPIToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 }
 
-func generateRandomHex(nBytes int) string {
+func generateRandomHex(nBytes int) (string, error) {
+	if nBytes <= 0 {
+		return "", errors.New("random byte length must be positive")
+	}
 	buf := make([]byte, nBytes)
 	if _, err := rand.Read(buf); err != nil {
-		return hex.EncodeToString([]byte(time.Now().UTC().Format(time.RFC3339Nano)))
+		return "", fmt.Errorf("crypto/rand read failed: %w", err)
 	}
-	return hex.EncodeToString(buf)
+	return hex.EncodeToString(buf), nil
 }

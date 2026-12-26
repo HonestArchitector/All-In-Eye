@@ -493,3 +493,78 @@ func TestPostgresScraperRejectsNullBytesAndInvalidSchemas(t *testing.T) {
 		t.Fatalf("expected writePGStartup to reject NUL byte in database")
 	}
 }
+
+func TestPostgresScraperRejectsCleartextOverNonTLSUnlessDisabled(t *testing.T) {
+	startCleartextServer := func(t *testing.T) (string, int) {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+			var msgLen int32
+			if err := binary.Read(conn, binary.BigEndian, &msgLen); err != nil {
+				return
+			}
+			body := make([]byte, msgLen-4)
+			if _, err := readFull(conn, body); err != nil {
+				return
+			}
+			if msgLen == 8 && bytes.Equal(body, []byte{0x04, 0xD2, 0x16, 0x2F}) {
+				_, _ = conn.Write([]byte{'N'})
+				if err := binary.Read(conn, binary.BigEndian, &msgLen); err != nil {
+					return
+				}
+				body = make([]byte, msgLen-4)
+				if _, err := readFull(conn, body); err != nil {
+					return
+				}
+			}
+			// Request CleartextPassword (3)
+			writePGAuthMsg(conn, 3, nil)
+			// Expect password message when client allows it
+			msgType, _, err := readPGMessage(conn)
+			if err != nil || msgType != 'p' {
+				return
+			}
+			writePGAuthMsg(conn, 0, nil)
+			_, _ = conn.Write([]byte{'Z', 0, 0, 0, 5, 'I'})
+			if _, _, err := readPGMessage(conn); err != nil {
+				return
+			}
+			writeTestPGDataRow(conn, "public", "orders")
+			_, _ = conn.Write([]byte{'Z', 0, 0, 0, 5, 'I'})
+		}()
+
+		host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+		port, _ := strconv.Atoi(portStr)
+		return host, port
+	}
+
+	// prefer + server refuses TLS + cleartext => rejected
+	host1, port1 := startCleartextServer(t)
+	pref := &PostgresScraper{Host: host1, Port: port1, Database: "app", User: "u", Password: "secret", SSLMode: "prefer"}
+	if _, err := pref.Scrape(context.Background()); err == nil || !strings.Contains(err.Error(), "cleartext password auth over non-TLS") {
+		t.Fatalf("expected cleartext non-TLS rejection under prefer, got %v", err)
+	}
+
+	// disable + cleartext => explicitly allowed
+	host2, port2 := startCleartextServer(t)
+	dis := &PostgresScraper{Host: host2, Port: port2, Database: "app", User: "u", Password: "secret", SSLMode: "disable"}
+	batch, err := dis.Scrape(context.Background())
+	if err != nil {
+		t.Fatalf("expected explicit sslMode=disable to allow cleartext, got %v", err)
+	}
+	if len(batch.Resources) != 1 || batch.Resources[0].Name != "orders" {
+		t.Fatalf("unexpected resources: %+v", batch.Resources)
+	}
+}

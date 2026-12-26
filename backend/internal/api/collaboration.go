@@ -236,8 +236,13 @@ func (s *Server) handleAddDraftComment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	cmtHex, err := generateRandomHex(6)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate comment id")
+		return
+	}
 	comment := domain.BoardComment{
-		ID:        "cmt_" + generateRandomHex(6),
+		ID:        "cmt_" + cmtHex,
 		TargetID:  targetID,
 		Author:    author,
 		Text:      text,

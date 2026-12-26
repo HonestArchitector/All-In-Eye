@@ -6,7 +6,9 @@ import (
 	"errors"
 	"flag"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strings"
@@ -168,6 +170,10 @@ func main() {
 
 	if *configPath != "" || cfg.Auth.Enabled || len(cfg.Auth.TrustedProxyCIDRs) > 0 {
 		if cfg.Auth.Enabled {
+			if err := cfg.Auth.Validate(); err != nil {
+				logger.Error("invalid auth configuration; refusing to start", "error", err)
+				os.Exit(1)
+			}
 			if cfg.Auth.TrustedProxyHeaders && len(cfg.Auth.TrustedProxyCIDRs) == 0 {
 				logger.Error("auth.trustedProxyHeaders requires non-empty auth.trustedProxyCidrs; refusing to start")
 				os.Exit(1)
@@ -187,6 +193,12 @@ func main() {
 				"trusted_proxy_cidrs", len(cfg.Auth.TrustedProxyCIDRs),
 			)
 		}
+	}
+
+	if !cfg.Auth.Enabled && !playgroundMode && !isLoopbackListenAddr(*addr) {
+		logger.Warn("WARN: auth is disabled on a non-loopback HTTP listen address; do not expose this instance to untrusted networks",
+			"addr", *addr,
+		)
 	}
 
 	storeRawLogs := cfg.Telemetry.StoreRawLogs
@@ -419,6 +431,11 @@ func main() {
 			apiSrv.RecordTelemetrySpans(wsID, spans)
 		})
 		grpcSrv = ingest.NewOTLPGRPCServer(effectiveGRPCAddr, grpcHandler)
+		if !isLoopbackListenAddr(effectiveGRPCAddr) {
+			logger.Warn("WARN: OTLP/gRPC (h2c) listener is running plaintext on a non-loopback address; terminate TLS at a proxy or use NewOTLPGRPCServerWithTLS",
+				"addr", effectiveGRPCAddr,
+			)
+		}
 		go func() {
 			logger.Info("OTLP/gRPC (h2c) listener started", "addr", effectiveGRPCAddr)
 			if err := grpcSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -632,7 +649,45 @@ func redactDSN(dsn string) string {
 	return dsn
 }
 
+func isLoopbackListenAddr(addr string) bool {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		host = trimmed
+	}
+	host = strings.TrimSpace(host)
+	if host == "" {
+		// e.g. ":8080" binds all interfaces.
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	return ip.Unmap().IsLoopback()
+}
+
 func buildScrapers(cfg config.AtlasConfig) []ingest.Scraper {
+	scraperPolicy := netguard.Policy{
+		AllowPrivateNetworks: true,
+		AllowLoopback:        true,
+	}
+	safeDialer := &netguard.SafeDialer{
+		Policy: scraperPolicy,
+		Dialer: &net.Dialer{Timeout: 5 * time.Second},
+	}
+	dockerHTTPClient := netguard.NewHTTPClient(scraperPolicy, netguard.HTTPClientOptions{
+		Timeout:        8 * time.Second,
+		MaxRedirects:   0,
+		AllowedSchemes: []string{"http", "https"},
+	})
+
 	var out []ingest.Scraper
 	for _, k := range cfg.Scrape.Kafka {
 		exclude := true
@@ -643,6 +698,7 @@ func buildScrapers(cfg config.AtlasConfig) []ingest.Scraper {
 			TargetName:      k.Name,
 			Brokers:         k.Brokers,
 			ExcludeInternal: exclude,
+			DialContext:     safeDialer.DialContext,
 		})
 	}
 	for _, r := range cfg.Scrape.RabbitMQ {
@@ -665,12 +721,19 @@ func buildScrapers(cfg config.AtlasConfig) []ingest.Scraper {
 			SSLMode:     p.SSLMode,
 			SSLRootCert: p.SSLRootCert,
 			Schemas:     p.Schemas,
+			DialContext: safeDialer.DialContext,
 		})
 	}
 	for _, d := range cfg.Scrape.Docker {
+		host := strings.TrimSpace(d.Host)
+		var client *http.Client
+		if host != "" && !strings.HasPrefix(host, "unix://") {
+			client = dockerHTTPClient
+		}
 		out = append(out, &ingest.DockerScraper{
 			TargetName: d.Name,
 			Host:       d.Host,
+			Client:     client,
 		})
 	}
 	for _, k := range cfg.Scrape.Kubernetes {

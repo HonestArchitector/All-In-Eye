@@ -62,7 +62,7 @@ func TestAuthenticatorStaticTokenAndWorkspaceScope(t *testing.T) {
 }
 
 func TestAuthenticatorHS256JWT(t *testing.T) {
-	secret := "super-secret-signing-key"
+	secret := "super-secret-signing-key-32bytes!"
 	a := NewAuthenticator(Config{
 		Enabled:   true,
 		JWTSecret: secret,
@@ -222,5 +222,24 @@ func TestAuthenticatorProxySSORejectsUntrustedRemoteIP(t *testing.T) {
 	req.Header.Set("X-Auth-Role", "admin")
 	if _, err := a.Authenticate(req); err != ErrUnauthorized {
 		t.Fatalf("expected ErrUnauthorized for untrusted remote IP, got %v", err)
+	}
+}
+
+func TestAuthenticatorRejectsShortJWTSecret(t *testing.T) {
+	shortSecret := "too-short-secret"
+	cfg := Config{
+		Enabled:   true,
+		JWTSecret: shortSecret,
+	}
+	if err := cfg.Validate(); err != ErrWeakJWTSecret {
+		t.Fatalf("expected ErrWeakJWTSecret from Validate(), got %v", err)
+	}
+
+	a := NewAuthenticator(cfg)
+	tok := SignHS256JWT(shortSecret, "alice", "alice@acme.io", RoleAdmin, nil, time.Now().Add(time.Hour))
+	req := httptest.NewRequest(http.MethodGet, "/api/topology", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	if _, err := a.Authenticate(req); err != ErrUnauthorized {
+		t.Fatalf("expected ErrUnauthorized for JWT signed with weak secret, got %v", err)
 	}
 }

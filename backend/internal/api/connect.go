@@ -270,7 +270,12 @@ func (s *Server) handleAttachConnectTarget(w http.ResponseWriter, r *http.Reques
 	}
 
 	wsID := store.WorkspaceFromContext(r.Context())
-	targetID := "conn-" + generateRandomHex(8)
+	targetHex, err := generateRandomHex(8)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate target id")
+		return
+	}
+	targetID := "conn-" + targetHex
 	aad := connectSecretAAD(wsID, targetID, spec.Kind)
 	secretEnc, err := s.connect.SecretBox.SealWithAAD(req.Password, aad)
 	if err != nil {

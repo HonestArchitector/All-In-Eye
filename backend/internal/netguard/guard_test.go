@@ -77,6 +77,8 @@ func TestPolicyAlwaysBlockedIPs(t *testing.T) {
 	}
 	policy := Policy{
 		AllowPrivateNetworks: true,
+		AllowLoopback:        true,
+		AllowCGNAT:           true,
 		AllowedCIDRs:         allowAllCIDRs,
 	}
 	for _, raw := range alwaysBlocked {
@@ -110,6 +112,25 @@ func TestPolicyPrivateAndAllowlist(t *testing.T) {
 
 	if err := defaultPolicy.CheckIP(netip.MustParseAddr("93.184.216.34")); err != nil {
 		t.Fatalf("expected public IP allowed, got %v", err)
+	}
+
+	// AllowPrivateNetworks alone must NOT implicitly allow loopback or CGNAT.
+	privateOnly := Policy{AllowPrivateNetworks: true}
+	for _, raw := range []string{"10.0.0.5", "172.16.1.2", "192.168.10.20", "fc00::1"} {
+		if err := privateOnly.CheckIP(netip.MustParseAddr(raw)); err != nil {
+			t.Fatalf("AllowPrivateNetworks should allow %s, got %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"127.0.0.1", "::1", "::ffff:127.0.0.1", "100.64.0.10"} {
+		if err := privateOnly.CheckIP(netip.MustParseAddr(raw)); !errors.Is(err, ErrSSRFBlocked) {
+			t.Fatalf("AllowPrivateNetworks alone must block %s, got %v", raw, err)
+		}
+	}
+	if err := (Policy{AllowLoopback: true}).CheckIP(netip.MustParseAddr("127.0.0.1")); err != nil {
+		t.Fatalf("AllowLoopback should allow 127.0.0.1, got %v", err)
+	}
+	if err := (Policy{AllowCGNAT: true}).CheckIP(netip.MustParseAddr("100.64.0.10")); err != nil {
+		t.Fatalf("AllowCGNAT should allow 100.64.0.10, got %v", err)
 	}
 
 	cidrs, err := ParseCIDRs([]string{"10.20.0.0/16"})
@@ -196,7 +217,7 @@ func TestSafeDialerPinsResolvedIP(t *testing.T) {
 	}()
 
 	d := &SafeDialer{
-		Policy:   Policy{AllowPrivateNetworks: true},
+		Policy:   Policy{AllowLoopback: true},
 		Resolver: stubResolver{ips: []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}},
 		Dialer:   &net.Dialer{Timeout: 2 * time.Second},
 	}
@@ -218,7 +239,7 @@ func TestNewHTTPClientRedirectAndProxyPolicy(t *testing.T) {
 	}))
 	defer redir.Close()
 
-	noRedirClient := NewHTTPClient(Policy{AllowPrivateNetworks: true}, HTTPClientOptions{
+	noRedirClient := NewHTTPClient(Policy{AllowLoopback: true}, HTTPClientOptions{
 		Timeout:      3 * time.Second,
 		MaxRedirects: 0,
 	})
@@ -235,7 +256,7 @@ func TestNewHTTPClientRedirectAndProxyPolicy(t *testing.T) {
 		t.Fatalf("expected 302 not followed, got %d", resp.StatusCode)
 	}
 
-	redirClient := NewHTTPClient(Policy{AllowPrivateNetworks: true}, HTTPClientOptions{
+	redirClient := NewHTTPClient(Policy{AllowLoopback: true}, HTTPClientOptions{
 		Timeout:      3 * time.Second,
 		MaxRedirects: 3,
 	})

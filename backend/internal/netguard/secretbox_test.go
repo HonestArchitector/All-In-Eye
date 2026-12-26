@@ -1,7 +1,9 @@
 package netguard
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"strings"
@@ -130,5 +132,32 @@ func TestSecretBoxAADBindingPreventsCrossRowSwap(t *testing.T) {
 	}
 	if _, err := box.OpenWithAAD(enc, ""); err == nil {
 		t.Fatalf("expected OpenWithAAD with empty AAD to fail")
+	}
+}
+
+func TestDeriveKey32UsesPBKDF2NotBareSHA256(t *testing.T) {
+	pass := "correct-horse-battery-staple"
+	derived, err := deriveKey32(pass)
+	if err != nil {
+		t.Fatalf("deriveKey32: %v", err)
+	}
+	if len(derived) != 32 {
+		t.Fatalf("expected 32-byte key, got %d", len(derived))
+	}
+	bare := sha256.Sum256([]byte(pass))
+	if bytes.Equal(derived, bare[:]) {
+		t.Fatalf("expected PBKDF2-derived key, got bare SHA-256 digest")
+	}
+	derivedAgain, err := deriveKey32(pass)
+	if err != nil || !bytes.Equal(derived, derivedAgain) {
+		t.Fatalf("expected deterministic PBKDF2 derivation")
+	}
+	// Raw 32-byte hex key bypasses PBKDF2.
+	raw := make([]byte, 32)
+	_, _ = rand.Read(raw)
+	hexKey := hex.EncodeToString(raw)
+	gotHex, err := deriveKey32(hexKey)
+	if err != nil || !bytes.Equal(gotHex, raw) {
+		t.Fatalf("expected raw 32-byte hex key to be used directly")
 	}
 }

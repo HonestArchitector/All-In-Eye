@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"regexp"
@@ -161,6 +162,10 @@ func buildPGTLSConfig(host, sslMode, sslRootCert string) (*tls.Config, error) {
 	}
 	switch sslMode {
 	case "prefer", "require":
+		slog.Warn("WARN: postgres TLS certificate verification disabled; use sslMode=verify-full in production",
+			"host", host,
+			"sslMode", sslMode,
+		)
 		cfg.InsecureSkipVerify = true
 		return cfg, nil
 	case "verify-ca", "verify-full":
@@ -247,6 +252,7 @@ func queryPostgresTablesTLSWithDialer(ctx context.Context, host string, port int
 		_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
 	}
 
+	tlsActive := false
 	if sslMode != "disable" {
 		if _, err := conn.Write(pgSSLRequestMsg); err != nil {
 			return nil, fmt.Errorf("send postgres SSLRequest: %w", err)
@@ -266,10 +272,15 @@ func queryPostgresTablesTLSWithDialer(ctx context.Context, host string, port int
 				return nil, fmt.Errorf("postgres TLS handshake: %w", err)
 			}
 			conn = tlsConn
+			tlsActive = true
 		case 'N':
 			if sslMode != "prefer" {
 				return nil, fmt.Errorf("postgres server refused TLS")
 			}
+			slog.Warn("WARN: postgres server refused TLS; downgrading to plaintext due to sslMode=prefer",
+				"host", host,
+				"port", port,
+			)
 		default:
 			return nil, fmt.Errorf("unexpected postgres SSLRequest reply byte 0x%02x", reply[0])
 		}
@@ -302,6 +313,9 @@ func queryPostgresTablesTLSWithDialer(ctx context.Context, host string, port int
 			case 3: // CleartextPassword
 				if scram.started {
 					return nil, fmt.Errorf("unexpected postgres auth downgrade after SCRAM started")
+				}
+				if !tlsActive && sslMode != "disable" {
+					return nil, fmt.Errorf("refusing postgres cleartext password auth over non-TLS connection (enable TLS or explicitly set sslMode=disable)")
 				}
 				if err := writePGPassword(conn, password); err != nil {
 					return nil, err

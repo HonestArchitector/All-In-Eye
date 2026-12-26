@@ -1,10 +1,13 @@
 # All In Eye (AINE)
 
-**Live architecture maps & in-map observability for distributed systems — in a single self-hosted binary.**
+**Living architecture maps & design workbench for engineering leads and architects — see how 50+ services connect, which teams own them, and how your system evolves, in a single self-hosted binary.**
 
-All In Eye (AINE) turns your running services, **Kafka/RabbitMQ** topics & queues, **Redis** caches, and **PostgreSQL/MySQL/MongoDB** tables into a clean, interactive system map — built with a **single Go 1.24 binary** and a **pure SVG React 19 UI** (**zero phone-home**, zero heavy graph libraries, zero vendor lock-in).
+All In Eye (AINE) builds an interactive map of your services, **Kafka/RabbitMQ** topics & queues, **Redis** caches, **PostgreSQL/MySQL/MongoDB** tables, and **team ownership** (`CODEOWNERS`, `catalog-info.yaml`, and locked `Service.Owner` overrides). Spot structural risks (shared DB tables, cycles, blast radius), model changes on editable **`As-Is → To-Be` Planning Boards**, and track real progress (`Release Diff`, `Change Feed`, `aine-pr`, `Weekly Drift Digest`, and `SVG`/`PNG`/`Mermaid` exports) for leadership reports and presentations — **without redrawing diagrams by hand**. Built with a **single Go 1.24 binary** and a **pure SVG React 19 UI** (**zero phone-home**, zero heavy graph libraries, zero vendor lock-in).
 
-Hand-drawn diagrams go stale fast, and trace waterfalls hide how services actually share tables, caches, and topics. **Try AINE in under 60 seconds** — zero install, no `git clone`, and no cluster required:
+> [!NOTE]
+> **Works 100% standalone — no Iris and no AI required.** Model and annotate service architecture directly on Planning Boards or ingest Compose, Kubernetes YAML, OTLP, and pull scrapers without **Iris** (an optional static code analyzer). Likewise, **`aine-mcp`** is strictly an optional add-on for AI coding assistants, not a core requirement.
+
+**Try AINE in under 60 seconds** — zero install, no `git clone`, and no cluster required:
 
 | 1. 1-Click Live Browser Playground | 2. Browser Dropzone (`0` Bytes Uploaded) | 3. 1-Line Docker Self-Host |
 | :--- | :--- | :--- |
@@ -22,18 +25,20 @@ Open **`http://localhost:8080`** to run the same read-only 4-architecture showca
 
 ## Why All In Eye?
 
-Every growing engineering team hits the same wall:
+Engineering leads and architects managing dozens of services usually run into the same three gaps:
 
-- **Hand-drawn diagrams rot** the week after they're saved in Confluence or Miro.
-- **APM & tracing tools drown you in span waterfalls** without ever showing how services, shared database tables, caches, and message brokers actually fit together.
-- **Architecture reviews happen in the dark** — engineers propose changes without seeing blast radius, shared tables, or distributed cycles until they hit production.
+- **Diagrams go stale and ownership disappears** — Confluence and Miro charts drift out of date the week after a release, leaving no clear answer to *"which team owns this service, and what breaks if we change it?"*
+- **Trace waterfalls obscure system structure** — APM and tracing tools help debug individual requests, yet hide shared database tables, distributed cycles, and growing cross-service coupling across 50+ services.
+- **Planning and status reporting drift apart** — Architecture reviews happen without blast-radius context, and leads end up redrawing slides by hand for quarterly reviews and leadership updates.
 
-**All In Eye bridges live production truth and collaborative architecture planning:**
+**All In Eye connects the real system map, team ownership, future planning, and progress tracking in one place:**
 
-1. **Zero-Friction Live Map (Read-Only):** Automatically discovers services, dependencies, and infrastructure sub-resources from OpenTelemetry/Grafana Beyla traffic, `docker-compose.yml`, Kubernetes YAML, and read-only pull scrapers — complete with edge **RED metrics** (`Avg/P95 Latency`, `RPS`, `Error Rate %`) and an in-map **Observability Hub**.
-2. **Code-to-System Context:** Double-click any service to drill into its internal Clean Architecture modules and exact code-to-table/topic bindings via Iris `facts.json`.
-3. **Safe `As-Is → To-Be` Planning:** Duplicate the read-only Live map into an isolated editable **Planning Board** to design future architecture, collect review comments, and run automated **PR Architecture Bot** diffs before merging.
-4. **AI-Ready Topology (MCP):** Give AI coding assistants (Cursor, Claude Code, etc.) live architectural context and blast-radius analysis via the built-in stdio MCP server (`aine-mcp`).
+1. **Living System & Ownership Map (Read-Only):** Automatically discover services, dependencies, and infrastructure sub-resources from `docker-compose.yml`, Kubernetes YAML, read-only pull scrapers, and OpenTelemetry/Grafana Beyla traffic — paired with real team ownership (`CODEOWNERS`, Backstage `catalog-info.yaml`, and locked `Service.Owner` overrides). Optional live edge **RED metrics** (`Avg/P95 Latency`, `RPS`, `Error Rate %`) and the in-map **Observability Hub** bring runtime health straight onto the same map.
+2. **Evidence-Backed Structural Risks:** Surface objective architectural findings directly on the topology — **shared DB tables**, **distributed cycles**, **orphan topics/queues**, and **high blast radius** — before hidden coupling blocks releases or widens outages.
+3. **Editable `As-Is → To-Be` Planning Boards:** Fork the read-only Live map into isolated planning boards to model and discuss real changes — breaking up a monolith, reshaping or expanding service boundaries, or reassigning team ownership — with review comments and approval statuses (`Draft → In Review → Approved`). Works **100% without Iris**; edit and annotate nodes and edges directly on the board.
+4. **Progress Tracking & Reporting Without Manual Redrawing:** See how the live system changes over time with **`Release Diff`**, the in-UI **`Change Feed`**, automated **`aine-pr`** Pull Request diffs, opt-in **`Weekly Drift Digest`** webhooks, and clean **`SVG` / `PNG (2×)` / `Mermaid`** exports ready for architecture reviews, leadership reports, and presentations.
+
+*Optional extensions:* Connect **`Iris`** (`facts.json`) only when you want double-click code-level drill-down inside a service, and enable **`aine-mcp`** only when you want AI coding assistants to query live topology context. Neither is required to use AINE in full.
 
 ---
 
@@ -78,6 +83,11 @@ flowchart LR
     DB --> MCP
 ```
 
+> [!NOTE]
+> **Naming & Backward Compatibility**
+> - **Legacy `Atlas` names:** For v1.x backward compatibility, AINE continues to accept legacy HTTP headers (`X-Atlas-Workspace`, `X-Atlas-Token`) and `ATLAS_*` environment variable fallbacks (`ATLAS_ADDR`, `ATLAS_GRPC_ADDR`, `ATLAS_METRICS_ADDR`, `ATLAS_DB`, `ATLAS_COMPOSE`, `ATLAS_CONFIG`, `ATLAS_DEMO`, `ATLAS_GENERATE_DEMO_OTLP`). Prefer `AINE_*` variables for new deployments.
+> - **`Iris` is optional, not another name for AINE:** **Iris** is a separate, optional companion static code analyzer that emits `facts.json` for double-click code-level service drill-down. All In Eye (AINE) runs completely standalone without Iris.
+
 ---
 
 ## Product Showcase
@@ -108,10 +118,11 @@ flowchart LR
 
 ## Real-World Scenarios
 
-- **Day-1 Onboarding in 3 Minutes:** Instead of digging through outdated wikis, new engineers open AINE, browse services grouped by Domain/Namespace, and step through interactive **User Flows** (`1 → 2 → 3 → 4`) to understand checkout, billing, or RAG pipelines end to end.
-- **Incident Triage Without Context-Switching:** Spot rising `Error Rate %` and `P95 Latency` spikes directly on map edges, open the **Observability Hub** to inspect failing OTLP traces and logs, and highlight the failing path directly on the topology — with one-click deep-links to Grafana, Jaeger, and runbooks.
-- **Safe Architecture Reviews (`As-Is → To-Be` & PR Bot):** Fork the Live map into an editable board to plan a Strangler Fig migration or new event flow (`Draft → In Review → Approved`), then wire **`aine-pr`** into GitHub Actions / GitLab CI to post automated architectural diffs and blast-radius warnings on every Pull Request.
-- **Giving AI Coding Assistants Live System Context (`aine-mcp`):** Connect `aine-mcp` (stdio JSON-RPC) to your AI coding assistant so it can call `get_topology_summary`, `get_blast_radius`, `get_findings`, `get_service_architecture`, and `compare_releases` before suggesting refactors.
+- **Architecture & Ownership Audit Across 50+ Services:** Ingest `docker-compose.yml`, Kubernetes YAML, `CODEOWNERS`, and Backstage `catalog-info.yaml` (or enable pull scrapers and OTLP) to map every service, shared database table, cache, and queue alongside its owning team (`Service.Owner`) — and toggle **Findings** to pinpoint shared tables, distributed cycles, and high blast radius.
+- **Monolith Splits, Boundary Changes & Ownership Reorgs (`As-Is → To-Be`):** Fork the read-only Live map into an isolated **Planning Board** to model service decomposition, expanded service boundaries, or reassigned team ownership (`Draft → In Review → Approved`). Edit services directly and collect review comments on the canvas — with **zero dependency on Iris**.
+- **Delivery Tracking & Leadership Reporting (No Manual Redrawing):** Compare releases and architecture snapshots with **`Release Diff`**, monitor live drift in the **`Change Feed`**, send opt-in **`Weekly Drift Digest`** summaries, enforce PR-level blast-radius checks with **`aine-pr`**, and export up-to-date **`SVG`**, **`PNG (2×)`**, or **`Mermaid`** diagrams straight into stakeholder reports and presentations.
+- **Day-1 Onboarding & Incident Triage:** New engineers walk through interactive **User Flows** (`1 → 2 → 3 → 4`) instead of reading stale wikis. During incidents, teams spot rising `Error Rate %` and `P95 Latency` on map edges, open the **Observability Hub** to inspect failing OTLP traces and logs, and highlight the affected path directly on the topology — with deep-links to Grafana, Jaeger, and runbooks.
+- **Optional Extensions (`Iris` & `aine-mcp`):** Add **`Iris`** (`facts.json`) if you want internal code-to-table/topic drill-down on double-click, or connect **`aine-mcp`** (stdio JSON-RPC) if you want AI coding assistants to query `get_topology_summary`, `get_blast_radius`, `get_findings`, `get_service_architecture`, and `compare_releases` before suggesting refactors.
 
 ---
 
