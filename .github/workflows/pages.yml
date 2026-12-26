@@ -43,7 +43,10 @@ jobs:
 
       - name: Export static playground data
         working-directory: backend
-        run: go run ./cmd/aine -export-static-playground ../web/dist-pages/playground-data
+        run: |
+          mkdir -p internal/api/dist
+          touch internal/api/dist/.gitkeep
+          go run ./cmd/aine -export-static-playground ../web/dist-pages/playground-data
 
       - name: Add .nojekyll
         run: touch web/dist-pages/.nojekyll
