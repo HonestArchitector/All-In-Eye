@@ -567,6 +567,17 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     });
   }, [layout.edges, routedEdges, cardObstacles, isEdgeCritical]);
 
+  const containerLinkCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const pe of layout.edges) {
+      counts.set(pe.fromId, (counts.get(pe.fromId) ?? 0) + 1);
+      if (pe.toId !== pe.fromId) {
+        counts.set(pe.toId, (counts.get(pe.toId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [layout.edges]);
+
   const edgeRenderState = useMemo(() => {
     const preparedEdges = layout.edges.map((pe) => {
       const { edge, fromId, toId } = pe;
@@ -1542,7 +1553,12 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                     fill={mutedColor}
                     pointerEvents="none"
                   >
-                    0 items
+                    {(() => {
+                      const linkCount = containerLinkCounts.get(container.id) ?? 0;
+                      return linkCount > 0
+                        ? `${linkCount} ${linkCount === 1 ? "link" : "links"}`
+                        : "0 items";
+                    })()}
                   </text>
                 )}
                 {showCount && (
@@ -1892,15 +1908,24 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   const snapW = hasSnap ? 24 : 0;
                   const rightReserve = 14 + (hasErr ? errW + 6 : 0) + (hasSnap ? snapW + 6 : 0);
                   const maxNameChars = Math.max(8, Math.floor((rect.w - 16 - rightReserve) / 8.2));
+                  const rawName = isDomainGroup
+                    ? service.domain || domainNameFromNodeId(service.id)
+                    : service.name;
                   const displayName =
-                    service.name.length > maxNameChars
-                      ? `${service.name.slice(0, maxNameChars - 1)}…`
-                      : service.name;
+                    rawName.length > maxNameChars
+                      ? `${rawName.slice(0, maxNameChars - 1)}…`
+                      : rawName;
 
-                  const rawSubtitle = isDomainGroup
-                    ? "Double-click to open domain"
-                    : [service.domain, service.language, service.snapshotVersion].filter(Boolean).join(" · ") || "service";
                   const maxSubChars = Math.max(12, Math.floor((rect.w - 30) / 6.2));
+                  const rawSubtitle = isDomainGroup
+                    ? (() => {
+                        const groupOwner = service.owner || "group";
+                        const fullSub = `${groupOwner} · Double-click to open`;
+                        return fullSub.length > maxSubChars
+                          ? `${groupOwner} · Double-click`
+                          : fullSub;
+                      })()
+                    : [service.domain, service.language, service.snapshotVersion].filter(Boolean).join(" · ") || "service";
                   const displaySub =
                     rawSubtitle.length > maxSubChars
                       ? `${rawSubtitle.slice(0, maxSubChars - 1)}…`

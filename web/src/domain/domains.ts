@@ -101,7 +101,7 @@ export function applyDomainView(topology: Topology, options: DomainViewOptions):
     const keptContainers: Container[] = [];
     for (const c of topology.containers) {
       const res: Resource[] = c.resources.filter((r) => referencedResources.has(r.id));
-      if (res.length > 0) {
+      if (res.length > 0 || referencedResources.has(c.id)) {
         keptContainers.push({ ...c, resources: res });
       }
     }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -93,6 +94,11 @@ func (k *KubernetesScraper) Scrape(ctx context.Context) (domain.IngestBatch, err
 			}
 			manifests = append(manifests, items...)
 		}
+		// ConfigMaps are fetched best-effort for envFrom/valueFrom host resolution.
+		// Live cluster Secrets are intentionally NOT fetched over the API (least privilege).
+		if cmItems, err := fetchK8sList(ctx, client, fmt.Sprintf("%s/api/v1/namespaces/%s/configmaps", apiServer, ns), token); err == nil {
+			manifests = append(manifests, cmItems...)
+		}
 	}
 
 	return buildK8sBatch(manifests), nil
@@ -135,7 +141,7 @@ func fetchK8sList(ctx context.Context, client *http.Client, endpoint, token stri
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusNotFound || (resp.StatusCode == http.StatusForbidden && strings.HasSuffix(endpoint, "/configmaps")) {
 		return nil, nil
 	}
 	if resp.StatusCode >= 300 {
@@ -198,11 +204,13 @@ func ParseKubernetesYAML(data []byte) (domain.IngestBatch, error) {
 }
 
 type k8sObject struct {
-	Kind     string      `json:"kind" yaml:"kind"`
-	Metadata k8sMetadata `json:"metadata" yaml:"metadata"`
-	Spec     k8sSpec     `json:"spec" yaml:"spec"`
-	Status   k8sStatus   `json:"status" yaml:"status"`
-	Items    []k8sObject `json:"items,omitempty" yaml:"items,omitempty"`
+	Kind       string            `json:"kind" yaml:"kind"`
+	Metadata   k8sMetadata       `json:"metadata" yaml:"metadata"`
+	Spec       k8sSpec           `json:"spec" yaml:"spec"`
+	Status     k8sStatus         `json:"status" yaml:"status"`
+	Items      []k8sObject       `json:"items,omitempty" yaml:"items,omitempty"`
+	Data       map[string]string `json:"data,omitempty" yaml:"data,omitempty"`
+	StringData map[string]string `json:"stringData,omitempty" yaml:"stringData,omitempty"`
 }
 
 type k8sMetadata struct {
@@ -231,14 +239,35 @@ type k8sPodSpec struct {
 }
 
 type k8sContainer struct {
-	Name  string      `json:"name" yaml:"name"`
-	Image string      `json:"image" yaml:"image"`
-	Env   []k8sEnvVar `json:"env" yaml:"env"`
+	Name    string             `json:"name" yaml:"name"`
+	Image   string             `json:"image" yaml:"image"`
+	Env     []k8sEnvVar        `json:"env" yaml:"env"`
+	EnvFrom []k8sEnvFromSource `json:"envFrom,omitempty" yaml:"envFrom,omitempty"`
 }
 
 type k8sEnvVar struct {
-	Name  string `json:"name" yaml:"name"`
-	Value string `json:"value" yaml:"value"`
+	Name      string           `json:"name" yaml:"name"`
+	Value     string           `json:"value" yaml:"value"`
+	ValueFrom *k8sEnvVarSource `json:"valueFrom,omitempty" yaml:"valueFrom,omitempty"`
+}
+
+type k8sEnvFromSource struct {
+	ConfigMapRef *k8sLocalObjectRef `json:"configMapRef,omitempty" yaml:"configMapRef,omitempty"`
+	SecretRef    *k8sLocalObjectRef `json:"secretRef,omitempty" yaml:"secretRef,omitempty"`
+}
+
+type k8sEnvVarSource struct {
+	ConfigMapKeyRef *k8sKeyRef `json:"configMapKeyRef,omitempty" yaml:"configMapKeyRef,omitempty"`
+	SecretKeyRef    *k8sKeyRef `json:"secretKeyRef,omitempty" yaml:"secretKeyRef,omitempty"`
+}
+
+type k8sLocalObjectRef struct {
+	Name string `json:"name" yaml:"name"`
+}
+
+type k8sKeyRef struct {
+	Name string `json:"name" yaml:"name"`
+	Key  string `json:"key" yaml:"key"`
 }
 
 type k8sIngRule struct {
@@ -272,6 +301,10 @@ func buildK8sBatch(objects []k8sObject) domain.IngestBatch {
 	nameToKind := make(map[string]domain.ContainerKind)
 	workloadEnvs := make(map[string][]k8sEnvVar)
 
+	// Pass 0: index ConfigMaps and YAML-supplied Secrets strictly in memory for envFrom/valueFrom
+	// host resolution. Raw values are never persisted or emitted into edge operations/protocols.
+	configMaps, secrets := indexK8sEnvSources(objects)
+
 	// Pass 1: classify Deployments and StatefulSets into services vs infrastructure containers.
 	for _, obj := range objects {
 		kind := strings.ToLower(obj.Kind)
@@ -289,7 +322,7 @@ func buildK8sBatch(objects []k8sObject) domain.IngestBatch {
 			if k, ok := detectInfraImage(c.Image); ok {
 				infraKind = k
 			}
-			allEnv = append(allEnv, c.Env...)
+			allEnv = append(allEnv, resolveK8sContainerEnv(c, obj.Metadata.Namespace, configMaps, secrets)...)
 		}
 		if infraKind == "" {
 			if k, ok := detectInfraImage(name); ok {
@@ -405,15 +438,14 @@ func buildK8sBatch(objects []k8sObject) domain.IngestBatch {
 	// Pass 3: Infer edges from container environment variables pointing to other services/containers
 	for svcID, envs := range workloadEnvs {
 		for _, ev := range envs {
-			valLower := strings.ToLower(ev.Value)
-			if valLower == "" {
+			if strings.TrimSpace(ev.Value) == "" {
 				continue
 			}
 			for targetName, targetID := range nameToNodeID {
-				if targetID == svcID || len(targetName) < 3 {
+				if targetID == svcID {
 					continue
 				}
-				if !strings.Contains(valLower, targetName) {
+				if !envValueMatchesHost(ev.Value, targetName) {
 					continue
 				}
 				edgeKind := domain.EdgeHTTP
@@ -551,4 +583,120 @@ func sanitizeExternalURL(raw string) string {
 		return ""
 	}
 	return u.String()
+}
+
+type k8sRefKey struct {
+	namespace string
+	name      string
+}
+
+func indexK8sEnvSources(objects []k8sObject) (map[k8sRefKey]map[string]string, map[k8sRefKey]map[string]string) {
+	configMaps := make(map[k8sRefKey]map[string]string)
+	secrets := make(map[k8sRefKey]map[string]string)
+	for _, obj := range objects {
+		kind := strings.ToLower(obj.Kind)
+		name := strings.TrimSpace(obj.Metadata.Name)
+		if name == "" {
+			continue
+		}
+		ns := strings.TrimSpace(obj.Metadata.Namespace)
+		switch kind {
+		case "configmap":
+			if len(obj.Data) == 0 {
+				continue
+			}
+			m := make(map[string]string, len(obj.Data))
+			for k, v := range obj.Data {
+				m[k] = v
+			}
+			configMaps[k8sRefKey{namespace: ns, name: name}] = m
+			if ns != "" {
+				if _, exists := configMaps[k8sRefKey{name: name}]; !exists {
+					configMaps[k8sRefKey{name: name}] = m
+				}
+			}
+		case "secret":
+			if len(obj.Data) == 0 && len(obj.StringData) == 0 {
+				continue
+			}
+			m := make(map[string]string, len(obj.Data)+len(obj.StringData))
+			for k, v := range obj.Data {
+				if decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(v)); err == nil {
+					m[k] = string(decoded)
+				}
+			}
+			for k, v := range obj.StringData {
+				m[k] = v
+			}
+			if len(m) == 0 {
+				continue
+			}
+			secrets[k8sRefKey{namespace: ns, name: name}] = m
+			if ns != "" {
+				if _, exists := secrets[k8sRefKey{name: name}]; !exists {
+					secrets[k8sRefKey{name: name}] = m
+				}
+			}
+		}
+	}
+	return configMaps, secrets
+}
+
+func lookupK8sEnvSource(store map[k8sRefKey]map[string]string, namespace, name string) (map[string]string, bool) {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return nil, false
+	}
+	ns := strings.TrimSpace(namespace)
+	if ns != "" {
+		if m, ok := store[k8sRefKey{namespace: ns, name: n}]; ok {
+			return m, true
+		}
+	}
+	m, ok := store[k8sRefKey{name: n}]
+	return m, ok
+}
+
+func resolveK8sContainerEnv(c k8sContainer, namespace string, configMaps, secrets map[k8sRefKey]map[string]string) []k8sEnvVar {
+	var out []k8sEnvVar
+	for _, ef := range c.EnvFrom {
+		if ef.ConfigMapRef != nil {
+			if m, ok := lookupK8sEnvSource(configMaps, namespace, ef.ConfigMapRef.Name); ok {
+				for k, v := range m {
+					out = append(out, k8sEnvVar{Name: k, Value: v})
+				}
+			}
+		}
+		if ef.SecretRef != nil {
+			if m, ok := lookupK8sEnvSource(secrets, namespace, ef.SecretRef.Name); ok {
+				for k, v := range m {
+					out = append(out, k8sEnvVar{Name: k, Value: v})
+				}
+			}
+		}
+	}
+	for _, ev := range c.Env {
+		if ev.Value != "" {
+			out = append(out, ev)
+			continue
+		}
+		if ev.ValueFrom == nil {
+			continue
+		}
+		if ref := ev.ValueFrom.ConfigMapKeyRef; ref != nil {
+			if m, ok := lookupK8sEnvSource(configMaps, namespace, ref.Name); ok {
+				if v, exists := m[ref.Key]; exists {
+					out = append(out, k8sEnvVar{Name: ev.Name, Value: v})
+				}
+			}
+		}
+		if ref := ev.ValueFrom.SecretKeyRef; ref != nil {
+			if m, ok := lookupK8sEnvSource(secrets, namespace, ref.Name); ok {
+				if v, exists := m[ref.Key]; exists {
+					out = append(out, k8sEnvVar{Name: ev.Name, Value: v})
+				}
+			}
+		}
+	}
+	return out
 }

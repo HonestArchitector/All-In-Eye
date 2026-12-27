@@ -222,3 +222,80 @@ func TestAnalyzeHeuristics_DenseGraphCycleCaps(t *testing.T) {
 		t.Fatalf("expected cycles capped at %d, got %d", maxCycleFindings, cycleCount)
 	}
 }
+
+func TestAnalyzeHeuristics_SkipsOpaqueDatabaseResource(t *testing.T) {
+	topo := Topology{
+		SchemaVersion: SchemaVersion,
+		Services: []Service{
+			{ID: "svc:a", Name: "Service A", Source: SourceOTLP},
+			{ID: "svc:b", Name: "Service B", Source: SourceOTLP},
+		},
+		Containers: []Container{
+			{
+				ID:   "container:postgres:db:app",
+				Name: "PostgreSQL (db/app)",
+				Kind: ContainerPostgres,
+				Resources: []Resource{
+					{ID: "res:container:postgres:db:app:app", ContainerID: "container:postgres:db:app", Name: "app", Kind: ResourceDatabase},
+				},
+			},
+		},
+		Edges: []Edge{
+			{ID: "e1", From: "svc:a", To: "res:container:postgres:db:app:app", Kind: EdgeDB, Direction: DirectionOut, Operations: []string{"INSERT"}, Count: 10, Source: SourceOTLP},
+			{ID: "e2", From: "svc:b", To: "res:container:postgres:db:app:app", Kind: EdgeDB, Direction: DirectionOut, Operations: []string{"UPDATE"}, Count: 5, Source: SourceOTLP},
+		},
+	}
+
+	for _, f := range AnalyzeHeuristics(topo) {
+		if f.Kind == HeuristicSharedDBTable {
+			t.Fatalf("expected opaque ResourceDatabase to be excluded from shared_db_table, got %+v", f)
+		}
+	}
+}
+
+func TestAnalyzeHeuristics_UnownedServices(t *testing.T) {
+	topo := Topology{
+		SchemaVersion: SchemaVersion,
+		Services: []Service{
+			{ID: "svc:owned", Name: "owned-api", Owner: "platform", Source: SourceOTLP},
+			{ID: "svc:unowned-a", Name: "alpha", Source: SourceOTLP},
+			{ID: "svc:unowned-b", Name: "beta", Owner: "   ", Source: SourceK8s},
+			{ID: "svc:ingress-gw", Name: "Ingress: gw", Source: SourceK8s},
+		},
+	}
+
+	var unowned *HeuristicFinding
+	findings := AnalyzeHeuristics(topo)
+	for i := range findings {
+		if findings[i].Kind == HeuristicUnownedService {
+			unowned = &findings[i]
+			break
+		}
+	}
+	if unowned == nil {
+		t.Fatalf("expected unowned_service summary finding, got %+v", findings)
+	}
+	if unowned.Title != "Unowned Services (2 of 3)" {
+		t.Fatalf("unexpected title: %q", unowned.Title)
+	}
+	if unowned.ConfidenceLevel != ConfidenceMedium {
+		t.Fatalf("expected medium confidence, got %s", unowned.ConfidenceLevel)
+	}
+	if len(unowned.NodeIDs) != 2 || unowned.NodeIDs[0] != "svc:unowned-a" || unowned.NodeIDs[1] != "svc:unowned-b" {
+		t.Fatalf("unexpected nodeIDs: %+v", unowned.NodeIDs)
+	}
+
+	// When every non-ingress service has an owner, no unowned_service finding is emitted.
+	allOwned := Topology{
+		SchemaVersion: SchemaVersion,
+		Services: []Service{
+			{ID: "svc:owned", Name: "owned-api", Owner: "platform", Source: SourceOTLP},
+			{ID: "svc:ingress-gw", Name: "Ingress: gw", Source: SourceK8s},
+		},
+	}
+	for _, f := range AnalyzeHeuristics(allOwned) {
+		if f.Kind == HeuristicUnownedService {
+			t.Fatalf("unexpected unowned_service finding when all services are owned: %+v", f)
+		}
+	}
+}

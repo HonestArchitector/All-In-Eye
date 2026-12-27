@@ -13,11 +13,17 @@ import (
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/notify"
 )
 
+// IdentityConfig configures canonical service alias mappings used during ingestion.
+type IdentityConfig struct {
+	ServiceAliases map[string]string `yaml:"serviceAliases"`
+}
+
 // AtlasConfig defines optional pull-scraping sources, security, retention, OTLP, telemetry, notifications, and Enterprise auth loaded from atlas.yaml.
 type AtlasConfig struct {
 	Playground    bool                `yaml:"playground"`
 	Auth          auth.Config         `yaml:"auth"`
 	Enterprise    EnterpriseConfig    `yaml:"enterprise"`
+	Identity      IdentityConfig      `yaml:"identity"`
 	Security      SecurityConfig      `yaml:"security"`
 	Retention     RetentionConfig     `yaml:"retention"`
 	OTLP          OTLPConfig          `yaml:"otlp"`
@@ -192,9 +198,16 @@ type CloudTarget struct {
 }
 
 type KafkaTarget struct {
-	Name            string   `yaml:"name"`
-	Brokers         []string `yaml:"brokers"`
-	ExcludeInternal *bool    `yaml:"excludeInternal"`
+	Name                  string   `yaml:"name"`
+	Brokers               []string `yaml:"brokers"`
+	ExcludeInternal       *bool    `yaml:"excludeInternal"`
+	TLS                   bool     `yaml:"tls"`
+	TLSInsecureSkipVerify bool     `yaml:"tlsInsecureSkipVerify"`
+	TLSRootCert           string   `yaml:"tlsRootCert"`
+	SASLMechanism         string   `yaml:"saslMechanism"`
+	SASLUsername          string   `yaml:"saslUsername"`
+	SASLPassword          string   `yaml:"saslPassword"`
+	SASLPasswordFile      string   `yaml:"saslPasswordFile"`
 }
 
 type RabbitMQTarget struct {
@@ -288,6 +301,15 @@ func Parse(data []byte) (AtlasConfig, error) {
 				return AtlasConfig{}, fmt.Errorf("read rabbitmq[%d].passwordFile: %w", i, err)
 			}
 			cfg.Scrape.RabbitMQ[i].Password = secret
+		}
+	}
+	for i := range cfg.Scrape.Kafka {
+		if cfg.Scrape.Kafka[i].SASLPasswordFile != "" && cfg.Scrape.Kafka[i].SASLPassword == "" {
+			secret, err := readSecretFile(cfg.Scrape.Kafka[i].SASLPasswordFile)
+			if err != nil {
+				return AtlasConfig{}, fmt.Errorf("read kafka[%d].saslPasswordFile: %w", i, err)
+			}
+			cfg.Scrape.Kafka[i].SASLPassword = secret
 		}
 	}
 	for i := range cfg.Scrape.Postgres {

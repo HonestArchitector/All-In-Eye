@@ -15,6 +15,7 @@ type ScrapeTargetConfig struct {
 	ExcludeInternal *bool    `json:"excludeInternal,omitempty"`
 	Schemas         []string `json:"schemas,omitempty"`
 	TLS             bool     `json:"tls,omitempty"`
+	SASLMechanism   string   `json:"saslMechanism,omitempty"`
 }
 
 // ScrapeTarget represents a persisted infrastructure scrape target attached via + Connect.

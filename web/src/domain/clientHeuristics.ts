@@ -66,6 +66,9 @@ function classifyDBWrite(
 
   const res = resourceMap.get(resId)!;
   const cont = containerByResource.get(resId)!;
+  if (res.kind === "database") {
+    return { resId: "", svcId: "", isWrite: false, explicit: false };
+  }
   if (
     res.kind !== "table" &&
     cont.kind !== "postgres" &&
@@ -519,6 +522,47 @@ function detectHighBlastRadius(
   return out;
 }
 
+function detectUnownedServices(topology: Topology): HeuristicFinding[] {
+  let total = 0;
+  const unowned: Service[] = [];
+  for (const s of topology.services) {
+    if (s.id.startsWith("svc:ingress-")) continue;
+    total += 1;
+    if (!s.owner || s.owner.trim() === "") {
+      unowned.push(s);
+    }
+  }
+  if (unowned.length === 0) return [];
+  unowned.sort((a, b) => (a.name !== b.name ? a.name.localeCompare(b.name) : a.id.localeCompare(b.id)));
+
+  const nodeIds = unowned.map((s) => s.id);
+  const preview = unowned.slice(0, 5).map((s) => s.name);
+  const summaryNames =
+    unowned.length > 5 ? `${preview.join(", ")} +${unowned.length - 5} more` : preview.join(", ");
+
+  const maxEvidence = 12;
+  const evidence = unowned
+    .slice(0, maxEvidence)
+    .map((s) => `${s.name} (source: ${s.source}) has no assigned owner`);
+  if (unowned.length > maxEvidence) {
+    evidence.push(`...and ${unowned.length - maxEvidence} more unowned services`);
+  }
+
+  return [
+    {
+      id: "finding:unowned_service:summary",
+      kind: "unowned_service",
+      title: `Unowned Services (${unowned.length} of ${total})`,
+      fact: `${unowned.length} services lack an assigned owner (${summaryNames}). Assign owners via CODEOWNERS, Backstage catalog-info.yaml, or the Inspector Owner field.`,
+      confidence: 0.75,
+      confidenceLevel: "medium",
+      evidence,
+      nodeIds,
+      edgeIds: [],
+    },
+  ];
+}
+
 /**
  * Pure client-side structural heuristics mirroring backend AnalyzeHeuristics,
  * plus container-level blast radius detection for static Compose / Kubernetes maps.
@@ -545,6 +589,7 @@ export function analyzeClientHeuristics(topology: Topology): HeuristicFinding[] 
     ...detectOrphanResources(topology, serviceMap, resourceMap, containerByResource),
     ...detectDistributedCycles(topology, serviceMap, resourceMap),
     ...detectHighBlastRadius(topology, serviceMap, resourceMap, containerMap, containerByResource),
+    ...detectUnownedServices(topology),
   ];
 
   findings.sort((a, b) => {

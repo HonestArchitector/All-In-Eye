@@ -1290,7 +1290,7 @@ export function resolveEdgeLabelPositions(
     const evaluate = (cx: number, cy: number, t: number, isHoriz: boolean, perpPenalty: number) => {
       const rect: Rect = { x: cx - b.w / 2, y: cy - b.h / 2, w: b.w, h: b.h };
       const badgeHits = placed.filter((p) => rectsOverlap(rect, p, 6)).length;
-      const cardHits = cardObstacles.filter((c) => rectsOverlap(rect, c, 6)).length;
+      const cardHits = cardObstacles.filter((c) => rectsOverlap(rect, c, 12)).length;
       let critEdgeHits = 0;
       let otherEdgeHits = 0;
       for (const segRef of otherEdges) {
@@ -1313,7 +1313,7 @@ export function resolveEdgeLabelPositions(
         critEdgeHits * 1200 +
         otherEdgeHits * 200 +
         Math.abs(t - 0.5) * 18 +
-        (isHoriz ? 0 : 12) +
+        (isHoriz ? 0 : 28) +
         perpPenalty;
       return { badgeHits, cardHits, score };
     };

@@ -10,7 +10,11 @@ var (
 	uuidPattern        = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	numSegRegex        = regexp.MustCompile(`^[0-9]+$`)
 	hexSegRegex        = regexp.MustCompile(`(?i)^[0-9a-f]{16,}$`)
-	sqlTableExpr       = regexp.MustCompile(`(?i)\b(?:FROM|INTO|UPDATE|JOIN)\s+["` + "`" + `]?([a-zA-Z0-9_.\-]+)["` + "`" + `]?`)
+	sqlTableExpr       = regexp.MustCompile(`(?i)\b(?:FROM|INTO|UPDATE|JOIN|USING)\s+(?:ONLY\s+)?(["` + "`" + `\[]?[a-zA-Z0-9_\-$]+["` + "`" + `\]]?(?:\s*\.\s*["` + "`" + `\[]?[a-zA-Z0-9_\-$]+["` + "`" + `\]]?){0,2})`)
+	sqlCTEHeadExpr     = regexp.MustCompile(`(?i)\bWITH\s+(?:RECURSIVE\s+)?["` + "`" + `\[]?([a-zA-Z_][a-zA-Z0-9_$]*)["` + "`" + `\]]?\s*(?:\([^)]*\)\s*)?AS\s*\(`)
+	sqlCTENextExpr     = regexp.MustCompile(`(?i),\s*["` + "`" + `\[]?([a-zA-Z_][a-zA-Z0-9_$]*)["` + "`" + `\]]?\s*(?:\([^)]*\)\s*)?AS\s*\(`)
+	sqlLeadingVerbExpr = regexp.MustCompile(`(?i)^\s*(SELECT|INSERT|UPDATE|DELETE)\b`)
+	sqlMainVerbExpr    = regexp.MustCompile(`(?i)\b(SELECT|INSERT|UPDATE|DELETE)\b`)
 	sqlStringLitRegex  = regexp.MustCompile(`'(?:''|\\.|[^'\\])*'`)
 	sqlCmpNumRegex     = regexp.MustCompile(`([=<>]\s*)-?\d+(?:\.\d+)?\b`)
 	sqlListRegex       = regexp.MustCompile(`(?i)\b(?:IN|VALUES)\s*\([^)]*\)`)
@@ -238,18 +242,173 @@ func isRedisCommand(word string) bool {
 	}
 }
 
-// ExtractSQLTable extracts the primary table name from a SQL statement (fallback when db.collection.name is absent).
-func ExtractSQLTable(statement string) string {
-	m := sqlTableExpr.FindStringSubmatch(statement)
-	if len(m) < 2 {
+const maxExtractedSQLTables = 16
+
+// NormalizeSQLTableName cleans a SQL table reference while preserving non-public schema prefixes
+// (e.g. "public.orders" -> "orders", `"auth"."users"` -> "auth.users", "cat.billing.users" -> "billing.users").
+// Returns "" for SQL keyword/function noise tokens.
+func NormalizeSQLTableName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
 		return ""
 	}
-	table := strings.Trim(m[1], `"`+"`[]")
-	// Strip schema prefix like "public.orders" -> "orders" while keeping readability.
-	if idx := strings.LastIndex(table, "."); idx >= 0 && idx+1 < len(table) {
-		table = table[idx+1:]
+	parts := strings.Split(s, ".")
+	cleaned := make([]string, 0, len(parts))
+	for _, p := range parts {
+		seg := strings.TrimSpace(p)
+		seg = strings.Trim(seg, `"`+"`[]'")
+		seg = strings.TrimSpace(seg)
+		if seg != "" {
+			cleaned = append(cleaned, seg)
+		}
 	}
-	return table
+	if len(cleaned) == 0 {
+		return ""
+	}
+	if len(cleaned) > 2 {
+		cleaned = cleaned[len(cleaned)-2:]
+	}
+	tablePart := strings.ToLower(cleaned[len(cleaned)-1])
+	switch tablePart {
+	case "select", "lateral", "unnest", "values", "generate_series",
+		"json_each", "jsonb_each", "dual", "set", "only", "where",
+		"table", "null", "true", "false":
+		return ""
+	}
+	if len(cleaned) == 2 && strings.EqualFold(cleaned[0], "public") {
+		return cleaned[1]
+	}
+	return strings.Join(cleaned, ".")
+}
+
+func extractSQLCTENames(statement string) map[string]bool {
+	ctes := make(map[string]bool)
+	if !strings.Contains(strings.ToUpper(statement), "WITH") {
+		return ctes
+	}
+	for _, m := range sqlCTEHeadExpr.FindAllStringSubmatch(statement, -1) {
+		if len(m) >= 2 {
+			ctes[strings.ToLower(m[1])] = true
+		}
+	}
+	if len(ctes) == 0 {
+		return ctes
+	}
+	// Only scan ", <name> AS (" when the statement actually starts a WITH clause.
+	for _, m := range sqlCTENextExpr.FindAllStringSubmatch(statement, -1) {
+		if len(m) >= 2 {
+			ctes[strings.ToLower(m[1])] = true
+		}
+	}
+	return ctes
+}
+
+// ExtractSQLTables extracts all distinct table references from a SQL statement in appearance order,
+// preserving non-public schema prefixes and skipping CTE aliases and keyword noise.
+func ExtractSQLTables(statement string) []string {
+	if strings.TrimSpace(statement) == "" {
+		return nil
+	}
+	// Mask string literals so words like "FROM foo" inside quotes are ignored.
+	cleaned := sqlStringLitRegex.ReplaceAllString(statement, "''")
+	ctes := extractSQLCTENames(cleaned)
+	matches := sqlTableExpr.FindAllStringSubmatch(cleaned, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(matches))
+	out := make([]string, 0, min(len(matches), maxExtractedSQLTables))
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		norm := NormalizeSQLTableName(m[1])
+		if norm == "" {
+			continue
+		}
+		key := strings.ToLower(norm)
+		if ctes[key] || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, norm)
+		if len(out) >= maxExtractedSQLTables {
+			break
+		}
+	}
+	return out
+}
+
+// ExtractSQLStatementVerb returns the main DML verb ("SELECT", "INSERT", "UPDATE", "DELETE")
+// of a SQL statement, skipping leading WITH ... AS (...) CTE definitions when present.
+func ExtractSQLStatementVerb(statement string) string {
+	s := strings.TrimSpace(statement)
+	if s == "" {
+		return ""
+	}
+	if m := sqlLeadingVerbExpr.FindStringSubmatch(s); len(m) >= 2 {
+		return strings.ToUpper(m[1])
+	}
+	upper := strings.ToUpper(s)
+	if strings.HasPrefix(upper, "WITH ") || strings.HasPrefix(upper, "WITH\t") || strings.HasPrefix(upper, "WITH\n") {
+		// Walk parenthesis depth to find the end of the last CTE AS (...), then read the next verb.
+		pos := 0
+		for {
+			asIdx := strings.Index(upper[pos:], "AS")
+			if asIdx < 0 {
+				break
+			}
+			afterAS := pos + asIdx + 2
+			for afterAS < len(s) && (s[afterAS] == ' ' || s[afterAS] == '\t' || s[afterAS] == '\n' || s[afterAS] == '\r') {
+				afterAS++
+			}
+			if afterAS >= len(s) || s[afterAS] != '(' {
+				pos = afterAS
+				continue
+			}
+			depth := 0
+			endParen := -1
+			for i := afterAS; i < len(s); i++ {
+				switch s[i] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+					if depth == 0 {
+						endParen = i
+					}
+				}
+				if endParen >= 0 {
+					break
+				}
+			}
+			if endParen < 0 {
+				break
+			}
+			after := endParen + 1
+			for after < len(s) && (s[after] == ' ' || s[after] == '\t' || s[after] == '\n' || s[after] == '\r') {
+				after++
+			}
+			if after < len(s) && s[after] == ',' {
+				pos = after + 1
+				continue
+			}
+			if m := sqlMainVerbExpr.FindStringSubmatch(s[after:]); len(m) >= 2 {
+				return strings.ToUpper(m[1])
+			}
+			break
+		}
+	}
+	return ""
+}
+
+// ExtractSQLTable extracts the primary table name from a SQL statement (fallback when db.collection.name is absent).
+func ExtractSQLTable(statement string) string {
+	tables := ExtractSQLTables(statement)
+	if len(tables) == 0 {
+		return ""
+	}
+	return tables[0]
 }
 
 // NormalizeHTTPRoute collapses numeric, UUID, and PII path segments ("/api/orders/42/items" -> "/api/orders/:id/items").

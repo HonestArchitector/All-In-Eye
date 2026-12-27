@@ -79,3 +79,40 @@ test("applyDomainView drills into activeDomain and prunes unrelated services", (
   assert.equal(drilled.edges.length, 1);
   assert.equal(drilled.containers.length, 1);
 });
+
+test("applyDomainView retains directly-referenced containers with empty resources while pruning unrelated containers", () => {
+  const topo: Topology = {
+    schemaVersion: "1.0.0",
+    services: [
+      { id: "svc:ledger", name: "Ledger", domain: "core-ledger", source: "k8s", hasSnapshot: false, lastSeen: "2026-12-16T20:00:00Z" },
+      { id: "svc:notify", name: "Notify", domain: "notifications", source: "k8s", hasSnapshot: false, lastSeen: "2026-12-16T20:00:00Z" },
+    ],
+    containers: [
+      { id: "container:postgres", name: "PostgreSQL", kind: "postgres", resources: [] },
+      { id: "container:redis", name: "Redis", kind: "redis", resources: [] },
+      {
+        id: "container:kafka",
+        name: "Kafka",
+        kind: "kafka",
+        resources: [
+          { id: "res:container:kafka:alerts", containerId: "container:kafka", name: "alerts", kind: "topic" },
+        ],
+      },
+    ],
+    edges: [
+      { id: "e1", from: "svc:ledger", to: "container:postgres", kind: "db", direction: "out", count: 4, source: "k8s" },
+      { id: "e2", from: "svc:notify", to: "container:redis", kind: "cache", direction: "out", count: 2, source: "k8s" },
+      { id: "e3", from: "svc:notify", to: "res:container:kafka:alerts", kind: "queue", direction: "out", count: 1, source: "k8s" },
+    ],
+  };
+
+  const drilled = applyDomainView(topo, {
+    activeDomain: "core-ledger",
+    collapsedDomains: new Set(),
+  });
+
+  assert.deepEqual(drilled.services.map((s) => s.id), ["svc:ledger"]);
+  assert.deepEqual(drilled.containers.map((c) => c.id), ["container:postgres"]);
+  assert.deepEqual(drilled.containers[0].resources, []);
+  assert.deepEqual(drilled.edges.map((e) => e.id), ["e1"]);
+});

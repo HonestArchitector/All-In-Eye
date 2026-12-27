@@ -48,8 +48,22 @@ const (
 
 // sqlStore implements Repository over standard database/sql for both SQLite and PostgreSQL.
 type sqlStore struct {
-	db      *sql.DB
-	dialect sqlDialect
+	db             *sql.DB
+	dialect        sqlDialect
+	serviceAliases map[string]string
+}
+
+// SetServiceAliases configures canonical service alias mappings applied in ApplyBatch.
+func (s *sqlStore) SetServiceAliases(aliases map[string]string) {
+	if len(aliases) == 0 {
+		s.serviceAliases = nil
+		return
+	}
+	cp := make(map[string]string, len(aliases))
+	for k, v := range aliases {
+		cp[k] = v
+	}
+	s.serviceAliases = cp
 }
 
 func (s *sqlStore) Close() error {
@@ -169,6 +183,9 @@ func (s *sqlStore) DeleteWorkspace(ctx context.Context, id string) error {
 }
 
 func (s *sqlStore) ApplyBatch(ctx context.Context, batch domain.IngestBatch) error {
+	if len(s.serviceAliases) > 0 {
+		batch = domain.ApplyServiceAliases(batch, s.serviceAliases)
+	}
 	wsID := WorkspaceFromContext(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

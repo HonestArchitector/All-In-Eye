@@ -326,10 +326,10 @@ func envValueMatchesHost(rawValue, candidate string) bool {
 		end := start + len(cand)
 		offset = start + 1
 
-		// 1. URL authority: (://|@)<host>(:<digits>)?([/?#,;\s)]|$)
+		// 1. URL authority: (://|@)<host>(<k8s-svc-suffix>)?(:<digits>)?([/?#,;\s)]|$)
 		hasURLPrefix := (start >= 3 && val[start-3:start] == "://") || (start >= 1 && val[start-1] == '@')
 		if hasURLPrefix {
-			after := end
+			after := skipOptionalK8sSvcSuffix(val, end)
 			if after < len(val) && val[after] == ':' {
 				digitsStart := after + 1
 				digitsEnd := digitsStart
@@ -345,20 +345,89 @@ func envValueMatchesHost(rawValue, candidate string) bool {
 			}
 		}
 
-		// 2. Explicit host:port bounded by delimiters: (^|[\s,;=@/("'])<host>:<digits>([/?#,;\s)"']|$)
+		// 2. Explicit K8s service FQDN or host:port bounded by delimiters
 		hasHostStart := start == 0 || isEnvHostStartDelim(val[start-1])
-		if hasHostStart && end < len(val) && val[end] == ':' {
-			digitsStart := end + 1
-			digitsEnd := digitsStart
-			for digitsEnd < len(val) && val[digitsEnd] >= '0' && val[digitsEnd] <= '9' {
-				digitsEnd++
+		if hasHostStart {
+			afterK8s := skipOptionalK8sSvcSuffix(val, end)
+			if afterK8s > end {
+				after := afterK8s
+				if after < len(val) && val[after] == ':' {
+					digitsStart := after + 1
+					digitsEnd := digitsStart
+					for digitsEnd < len(val) && val[digitsEnd] >= '0' && val[digitsEnd] <= '9' {
+						digitsEnd++
+					}
+					if digitsEnd > digitsStart {
+						after = digitsEnd
+					}
+				}
+				if after == len(val) || isEnvHostEndDelim(val[after]) {
+					return true
+				}
 			}
-			if digitsEnd > digitsStart && (digitsEnd == len(val) || isEnvHostEndDelim(val[digitsEnd])) {
-				return true
+			if end < len(val) && val[end] == ':' {
+				digitsStart := end + 1
+				digitsEnd := digitsStart
+				for digitsEnd < len(val) && val[digitsEnd] >= '0' && val[digitsEnd] <= '9' {
+					digitsEnd++
+				}
+				if digitsEnd > digitsStart && (digitsEnd == len(val) || isEnvHostEndDelim(val[digitsEnd])) {
+					return true
+				}
 			}
 		}
 	}
 	return false
+}
+
+// skipOptionalK8sSvcSuffix advances past ".svc", ".svc.cluster.local",
+// ".<namespace>.svc", or ".<namespace>.svc.cluster.local" immediately after a host token.
+func skipOptionalK8sSvcSuffix(val string, pos int) int {
+	if pos >= len(val) || val[pos] != '.' {
+		return pos
+	}
+	rest := val[pos:]
+	if strings.HasPrefix(rest, ".svc.cluster.local") {
+		return pos + len(".svc.cluster.local")
+	}
+	if strings.HasPrefix(rest, ".svc") {
+		after := pos + len(".svc")
+		if after == len(val) || val[after] == ':' || isEnvHostEndDelim(val[after]) {
+			return after
+		}
+	}
+	// Handle ".<namespace>.svc(.cluster.local)?"
+	dot2 := strings.IndexByte(rest[1:], '.')
+	if dot2 > 0 {
+		ns := rest[1 : 1+dot2]
+		if isValidK8sLabel(ns) {
+			tail := rest[1+dot2:]
+			if strings.HasPrefix(tail, ".svc.cluster.local") {
+				return pos + 1 + dot2 + len(".svc.cluster.local")
+			}
+			if strings.HasPrefix(tail, ".svc") {
+				after := pos + 1 + dot2 + len(".svc")
+				if after == len(val) || val[after] == ':' || isEnvHostEndDelim(val[after]) {
+					return after
+				}
+			}
+		}
+	}
+	return pos
+}
+
+func isValidK8sLabel(s string) bool {
+	if s == "" || len(s) > 63 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 func isEnvHostStartDelim(b byte) bool {

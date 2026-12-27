@@ -49,6 +49,8 @@ export function formatHeuristicKindLabel(kind: HeuristicKind): string {
       return "Distributed Cycle";
     case "high_blast_radius":
       return "Cross-Service Blast Radius";
+    case "unowned_service":
+      return "Unowned Services";
   }
 }
 

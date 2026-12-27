@@ -189,3 +189,214 @@ func TestParseOTLPOwnerPriority(t *testing.T) {
 		}
 	}
 }
+
+func TestParseOTLP_DatabasePerServiceAndSchemas(t *testing.T) {
+	// 1. Two services writing to "users" in SEPARATE database instances -> 0 shared_db_table findings.
+	payloadSeparateDB := []byte(`{
+  "resourceSpans": [
+    {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "auth-svc"}}]},
+      "scopeSpans": [{"spans": [{"name": "update user", "kind": 3, "attributes": [
+        {"key": "db.system", "value": {"stringValue": "postgresql"}},
+        {"key": "server.address", "value": {"stringValue": "auth-db"}},
+        {"key": "db.name", "value": {"stringValue": "auth"}},
+        {"key": "db.statement", "value": {"stringValue": "UPDATE users SET active = true WHERE id = 1"}}
+      ]}]}]
+    },
+    {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "billing-svc"}}]},
+      "scopeSpans": [{"spans": [{"name": "update user", "kind": 3, "attributes": [
+        {"key": "db.system", "value": {"stringValue": "postgresql"}},
+        {"key": "server.address", "value": {"stringValue": "billing-db"}},
+        {"key": "db.name", "value": {"stringValue": "billing"}},
+        {"key": "db.statement", "value": {"stringValue": "UPDATE users SET plan = 'pro' WHERE id = 1"}}
+      ]}]}]
+    }
+  ]
+}`)
+	batch, err := ParseOTLPTraces(payloadSeparateDB)
+	if err != nil {
+		t.Fatalf("ParseOTLPTraces failed: %v", err)
+	}
+	if len(batch.Containers) != 2 {
+		t.Fatalf("expected 2 separate postgres containers, got %+v", batch.Containers)
+	}
+	if len(batch.Resources) != 2 {
+		t.Fatalf("expected 2 separate users resources, got %+v", batch.Resources)
+	}
+	topo := batchToTopologyForTest(batch)
+	for _, f := range domain.AnalyzeHeuristics(topo) {
+		if f.Kind == domain.HeuristicSharedDBTable {
+			t.Fatalf("unexpected shared_db_table finding across distinct DB instances: %+v", f)
+		}
+	}
+
+	// 2. Two services writing to different schemas in the SAME database -> 0 shared_db_table findings.
+	payloadSchemas := []byte(`{
+  "resourceSpans": [
+    {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "auth-svc"}}]},
+      "scopeSpans": [{"spans": [{"name": "insert auth user", "kind": 3, "attributes": [
+        {"key": "db.system", "value": {"stringValue": "postgresql"}},
+        {"key": "server.address", "value": {"stringValue": "main-db"}},
+        {"key": "db.name", "value": {"stringValue": "app"}},
+        {"key": "db.statement", "value": {"stringValue": "INSERT INTO auth.users (id) VALUES ($1)"}}
+      ]}]}]
+    },
+    {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "billing-svc"}}]},
+      "scopeSpans": [{"spans": [{"name": "insert billing user", "kind": 3, "attributes": [
+        {"key": "db.system", "value": {"stringValue": "postgresql"}},
+        {"key": "server.address", "value": {"stringValue": "main-db"}},
+        {"key": "db.name", "value": {"stringValue": "app"}},
+        {"key": "db.statement", "value": {"stringValue": "INSERT INTO billing.users (id) VALUES ($1)"}}
+      ]}]}]
+    }
+  ]
+}`)
+	batch2, err := ParseOTLPTraces(payloadSchemas)
+	if err != nil {
+		t.Fatalf("ParseOTLPTraces failed: %v", err)
+	}
+	if len(batch2.Containers) != 1 {
+		t.Fatalf("expected 1 shared postgres container, got %+v", batch2.Containers)
+	}
+	if len(batch2.Resources) != 2 {
+		t.Fatalf("expected 2 schema-qualified resources (auth.users, billing.users), got %+v", batch2.Resources)
+	}
+	topo2 := batchToTopologyForTest(batch2)
+	for _, f := range domain.AnalyzeHeuristics(topo2) {
+		if f.Kind == domain.HeuristicSharedDBTable {
+			t.Fatalf("unexpected shared_db_table finding across distinct schemas: %+v", f)
+		}
+	}
+}
+
+func TestParseOTLP_MultiTableWriteAndOpaqueDB(t *testing.T) {
+	payload := []byte(`{
+  "resourceSpans": [
+    {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "orders-svc"}}]},
+      "scopeSpans": [{"spans": [
+        {"name": "archive orders", "kind": 3, "attributes": [
+          {"key": "db.system", "value": {"stringValue": "postgresql"}},
+          {"key": "server.address", "value": {"stringValue": "pg-main"}},
+          {"key": "db.name", "value": {"stringValue": "shop"}},
+          {"key": "db.statement", "value": {"stringValue": "INSERT INTO audit_log SELECT * FROM orders"}}
+        ]},
+        {"name": "opaque query", "kind": 3, "attributes": [
+          {"key": "db.system", "value": {"stringValue": "postgresql"}},
+          {"key": "server.address", "value": {"stringValue": "pg-opaque"}},
+          {"key": "db.name", "value": {"stringValue": "secretdb"}},
+          {"key": "db.operation", "value": {"stringValue": "UPDATE"}}
+        ]}
+      ]}]
+    },
+    {
+      "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "worker-svc"}}]},
+      "scopeSpans": [{"spans": [
+        {"name": "opaque query 2", "kind": 3, "attributes": [
+          {"key": "db.system", "value": {"stringValue": "postgresql"}},
+          {"key": "server.address", "value": {"stringValue": "pg-opaque"}},
+          {"key": "db.name", "value": {"stringValue": "secretdb"}},
+          {"key": "db.operation", "value": {"stringValue": "INSERT"}}
+        ]}
+      ]}]
+    }
+  ]
+}`)
+	batch, err := ParseOTLPTraces(payload)
+	if err != nil {
+		t.Fatalf("ParseOTLPTraces failed: %v", err)
+	}
+
+	var auditEdge, ordersEdge *domain.Edge
+	for i := range batch.Edges {
+		e := &batch.Edges[i]
+		if e.To == "res:container:postgres:pg-main:shop:audit_log" {
+			auditEdge = e
+		}
+		if e.To == "res:container:postgres:pg-main:shop:orders" {
+			ordersEdge = e
+		}
+	}
+	if auditEdge == nil || auditEdge.Direction != domain.DirectionOut {
+		t.Fatalf("expected audit_log to be write (DirectionOut), got %+v (edges=%+v)", auditEdge, batch.Edges)
+	}
+	if ordersEdge == nil || ordersEdge.Direction != domain.DirectionIn {
+		t.Fatalf("expected orders to be read (DirectionIn), got %+v (edges=%+v)", ordersEdge, batch.Edges)
+	}
+
+	var opaqueRes *domain.Resource
+	for i := range batch.Resources {
+		if batch.Resources[i].ContainerID == "container:postgres:pg-opaque:secretdb" {
+			opaqueRes = &batch.Resources[i]
+			break
+		}
+	}
+	if opaqueRes == nil || opaqueRes.Kind != domain.ResourceDatabase {
+		t.Fatalf("expected opaque DB resource with kind=database, got %+v", opaqueRes)
+	}
+
+	topo := batchToTopologyForTest(batch)
+	for _, f := range domain.AnalyzeHeuristics(topo) {
+		if f.Kind == domain.HeuristicSharedDBTable {
+			t.Fatalf("opaque ResourceDatabase must not trigger shared_db_table: %+v", f)
+		}
+	}
+}
+
+func batchToTopologyForTest(batch domain.IngestBatch) domain.Topology {
+	cMap := make(map[string]domain.Container, len(batch.Containers))
+	for _, c := range batch.Containers {
+		cMap[c.ID] = c
+	}
+	for _, r := range batch.Resources {
+		c := cMap[r.ContainerID]
+		c.Resources = append(c.Resources, r)
+		cMap[r.ContainerID] = c
+	}
+	containers := make([]domain.Container, 0, len(cMap))
+	for _, c := range cMap {
+		containers = append(containers, c)
+	}
+	return domain.Topology{
+		SchemaVersion: domain.SchemaVersion,
+		Services:      batch.Services,
+		Containers:    containers,
+		Edges:         batch.Edges,
+	}
+}
+
+func TestNormalizeK8sPodNameAndPeerServiceDNS(t *testing.T) {
+	podCases := []struct {
+		in   string
+		want string
+	}{
+		{"payments-api-7f8b9c4d5-x2k9p", "payments-api"},
+		{"orders-worker-0", "orders-worker"},
+		{"api-v2", "api-v2"},
+		{"", ""},
+	}
+	for _, tc := range podCases {
+		if got := NormalizeK8sPodName(tc.in); got != tc.want {
+			t.Errorf("NormalizeK8sPodName(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	peerCases := []struct {
+		in   string
+		want string
+	}{
+		{"billing.payments.svc.cluster.local", "billing"},
+		{"billing.payments.svc.cluster.local:8080", "billing"},
+		{"billing.payments.svc:8080", "billing"},
+		{"billing.svc", "billing"},
+		{"payments-api", "payments-api"},
+	}
+	for _, tc := range peerCases {
+		if got := normalizePeerServiceName(tc.in); got != tc.want {
+			t.Errorf("normalizePeerServiceName(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

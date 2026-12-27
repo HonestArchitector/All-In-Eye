@@ -9,6 +9,7 @@ import (
 type BlastRadiusPeer struct {
 	ServiceID   string   `json:"serviceId"`
 	ServiceName string   `json:"serviceName"`
+	Owner       string   `json:"owner,omitempty"`
 	Via         []string `json:"via"`
 }
 
@@ -16,6 +17,8 @@ type BlastRadiusPeer struct {
 type ServiceBlastRadius struct {
 	ServiceID          string            `json:"serviceId"`
 	ServiceName        string            `json:"serviceName"`
+	Owner              string            `json:"owner,omitempty"`
+	AffectedOwners     []string          `json:"affectedOwners,omitempty"`
 	ConnectedResources []Resource        `json:"connectedResources"`
 	AffectedPeers      []BlastRadiusPeer `json:"affectedPeers"`
 	TotalAffectedNodes int               `json:"totalAffectedNodes"`
@@ -94,6 +97,7 @@ func ComputeServiceBlastRadius(topo Topology, serviceID string) (ServiceBlastRad
 	}
 	sort.Slice(connected, func(i, j int) bool { return connected[i].ID < connected[j].ID })
 
+	ownerSet := make(map[string]struct{})
 	peers := make([]BlastRadiusPeer, 0, len(peerVia))
 	for pid, viaSet := range peerVia {
 		via := make([]string, 0, len(viaSet))
@@ -101,17 +105,34 @@ func ComputeServiceBlastRadius(topo Topology, serviceID string) (ServiceBlastRad
 			via = append(via, v)
 		}
 		sort.Strings(via)
+		peerSvc := servicesByID[pid]
+		owner := strings.TrimSpace(peerSvc.Owner)
+		if owner != "" {
+			ownerSet[owner] = struct{}{}
+		}
 		peers = append(peers, BlastRadiusPeer{
 			ServiceID:   pid,
-			ServiceName: servicesByID[pid].Name,
+			ServiceName: peerSvc.Name,
+			Owner:       owner,
 			Via:         via,
 		})
 	}
 	sort.Slice(peers, func(i, j int) bool { return peers[i].ServiceID < peers[j].ServiceID })
 
+	var affectedOwners []string
+	if len(ownerSet) > 0 {
+		affectedOwners = make([]string, 0, len(ownerSet))
+		for o := range ownerSet {
+			affectedOwners = append(affectedOwners, o)
+		}
+		sort.Strings(affectedOwners)
+	}
+
 	return ServiceBlastRadius{
 		ServiceID:          target.ID,
 		ServiceName:        target.Name,
+		Owner:              strings.TrimSpace(target.Owner),
+		AffectedOwners:     affectedOwners,
 		ConnectedResources: connected,
 		AffectedPeers:      peers,
 		TotalAffectedNodes: len(connected) + len(peers),

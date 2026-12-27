@@ -1,0 +1,64 @@
+# OpenTelemetry Collector (otelcol-contrib) fan-out config for All In Eye (AINE)
+# Mirrors a filtered, sampled trace stream into AINE without touching your primary APM/tracing backend.
+#
+# Usage:
+#   export AINE_INGEST_TOKEN="nat_..."   # optional if auth.enabled: false
+#   otelcol-contrib --config=deploy/otel/otel-collector-aine-fanout.yaml
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Drop noisy healthchecks/metrics scrapes and internal spans without DB/messaging attributes.
+  filter/aine_topology:
+    error_mode: ignore
+    traces:
+      span:
+        - 'attributes["url.path"] == "/healthz"'
+        - 'attributes["url.path"] == "/readyz"'
+        - 'attributes["url.path"] == "/metrics"'
+        - 'attributes["http.route"] == "/healthz"'
+        - 'attributes["http.route"] == "/readyz"'
+        - 'attributes["http.route"] == "/metrics"'
+        - 'kind == SPAN_KIND_INTERNAL and attributes["db.system"] == nil and attributes["messaging.system"] == nil'
+
+  # Adjust sampling_percentage for high-RPS clusters (e.g. 5-10% at 10k+ spans/s, 100% on staging).
+  probabilistic_sampler/aine:
+    sampling_percentage: 20
+
+  batch/aine:
+    timeout: 3s
+    send_batch_size: 512
+
+exporters:
+  # Replace with your existing primary tracing backend (Jaeger, Tempo, Datadog, etc.)
+  otlp/primary:
+    endpoint: tempo.observability.svc.cluster.local:4317
+    tls:
+      insecure: true
+
+  otlphttp/aine:
+    endpoint: http://aine.monitoring.svc.cluster.local:8080
+    compression: gzip
+    headers:
+      Authorization: "Bearer ${env:AINE_INGEST_TOKEN}"
+      X-Atlas-Workspace: "prod"
+
+service:
+  pipelines:
+    # Existing primary pipeline remains untouched.
+    traces/primary:
+      receivers: [otlp]
+      processors: [batch/aine]
+      exporters: [otlp/primary]
+
+    # Parallel fan-out pipeline dedicated to AINE topology discovery.
+    traces/aine:
+      receivers: [otlp]
+      processors: [filter/aine_topology, probabilistic_sampler/aine, batch/aine]
+      exporters: [otlphttp/aine]

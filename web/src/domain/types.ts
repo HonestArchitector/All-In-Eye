@@ -313,7 +313,8 @@ export type HeuristicKind =
   | "shared_db_table"
   | "orphan_resource"
   | "distributed_cycle"
-  | "high_blast_radius";
+  | "high_blast_radius"
+  | "unowned_service";
 
 export type ConfidenceLevel = "high" | "medium" | "low";
 

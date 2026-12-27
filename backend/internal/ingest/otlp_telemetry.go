@@ -274,23 +274,32 @@ func DemoTelemetrySeed(now time.Time) ([]domain.TraceSpan, []domain.LogRecord) {
 
 func resolveSpanTargetNode(attrs map[string]string) string {
 	if msgSys := strings.ToLower(attrs["messaging.system"]); msgSys != "" {
-		dest := firstNonEmpty(attrs["messaging.destination.name"], attrs["messaging.destination"])
+		dest := ScrubPII(firstNonEmpty(attrs["messaging.destination.name"], attrs["messaging.destination"]))
 		if dest != "" {
-			cKind, _, _ := classifyMessaging(msgSys)
-			cID := SlugifyID("container", string(cKind))
-			return SlugifyID("res", cID, dest)
+			cKind, cName, _ := classifyMessaging(msgSys)
+			cID, _ := CanonicalBrokerOrCacheContainer(cKind, cName)
+			return CanonicalResourceID(cID, dest)
 		}
 	}
 	if dbSys := strings.ToLower(attrs["db.system"]); dbSys != "" {
 		if dbSys == "redis" {
 			rawKey := firstNonEmpty(attrs["db.statement"], attrs["db.query.text"], "cache")
-			cID := SlugifyID("container", "redis")
-			return SlugifyID("res", cID, NormalizeRedisKey(rawKey))
+			cID, _ := CanonicalBrokerOrCacheContainer(domain.ContainerRedis, "Redis")
+			return CanonicalResourceID(cID, NormalizeRedisKey(rawKey))
 		}
-		cKind, _ := classifyDB(dbSys)
-		cID := SlugifyID("container", string(cKind))
-		table := firstNonEmpty(attrs["db.collection.name"], attrs["db.sql.table"], ExtractSQLTable(firstNonEmpty(attrs["db.query.text"], attrs["db.statement"])), attrs["db.name"], "default")
-		return SlugifyID("res", cID, table)
+		rawHost := firstNonEmpty(attrs["server.address"], attrs["net.peer.name"], attrs["network.peer.address"])
+		rawDB := firstNonEmpty(attrs["db.namespace"], attrs["db.name"])
+		cKind, fallbackName := classifyDB(dbSys)
+		cID, _ := CanonicalDBContainer(cKind, fallbackName, rawHost, rawDB)
+		table := NormalizeSQLTableName(ScrubPII(firstNonEmpty(attrs["db.collection.name"], attrs["db.sql.table"])))
+		if table == "" {
+			table = ScrubPII(ExtractSQLTable(firstNonEmpty(attrs["db.query.text"], attrs["db.statement"])))
+		}
+		if table != "" {
+			return CanonicalResourceID(cID, table)
+		}
+		resName := firstNonEmpty(NormalizeDBName(rawDB, cKind), "database (tables not visible)")
+		return CanonicalResourceID(cID, resName)
 	}
 	if peer := firstNonEmpty(attrs["peer.service"], attrs["rpc.service"]); peer != "" {
 		return SlugifyID("svc", peer)

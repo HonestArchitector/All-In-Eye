@@ -121,12 +121,12 @@ func (s *PostgresScraper) Scrape(ctx context.Context) (domain.IngestBatch, error
 	}
 
 	sort.Strings(tables)
-	containerID := SlugifyID("container", s.Name())
+	containerID, containerName := CanonicalDBContainer(domain.ContainerPostgres, s.TargetName, s.Host, s.Database)
 	batch := domain.IngestBatch{
 		Containers: []domain.Container{
 			{
 				ID:   containerID,
-				Name: s.Name(),
+				Name: containerName,
 				Kind: domain.ContainerPostgres,
 			},
 		},
@@ -134,7 +134,7 @@ func (s *PostgresScraper) Scrape(ctx context.Context) (domain.IngestBatch, error
 
 	for _, tbl := range tables {
 		batch.Resources = append(batch.Resources, domain.Resource{
-			ID:          SlugifyID("res", containerID, "table", tbl),
+			ID:          CanonicalResourceID(containerID, tbl),
 			ContainerID: containerID,
 			Name:        tbl,
 			Kind:        domain.ResourceTable,
@@ -388,7 +388,6 @@ sendQuery:
 	}
 
 	var tables []string
-	multiSchema := len(quotedSchemas) > 1
 
 	for {
 		msgType, payload, err := readPGMessage(conn)
@@ -403,7 +402,7 @@ sendQuery:
 			}
 			if len(cols) >= 2 {
 				name := cols[1]
-				if multiSchema && cols[0] != "" && cols[0] != "public" {
+				if cols[0] != "" && !strings.EqualFold(cols[0], "public") {
 					name = cols[0] + "." + cols[1]
 				}
 				if name != "" {

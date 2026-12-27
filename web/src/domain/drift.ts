@@ -51,6 +51,8 @@ function formatCompactHeuristicKind(kind: string): string {
       return "Cycle";
     case "high_blast_radius":
       return "Blast Radius";
+    case "unowned_service":
+      return "unowned";
     default:
       return kind.replace(/_/g, " ");
   }

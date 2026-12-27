@@ -544,4 +544,115 @@ services:
       1
     );
   });
+
+  it("matches K8s .svc and .svc.cluster.local FQDNs while rejecting host-boundary false positives", () => {
+    const k8s = `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ledger-api
+  namespace: core-ledger
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: acme/ledger-api:1.0
+          env:
+            - name: FRAUD_URL
+              value: "http://fraud-engine.risk-fraud.svc:8080/v1/score"
+            - name: DATABASE_URL
+              value: "postgres://postgres-primary.core-ledger.svc.cluster.local:5432/ledger"
+            - name: KAFKA_BROKERS
+              value: "kafka-brokers.core-ledger.svc:9092"
+            - name: RAPID_URL
+              value: "http://rapid:8080"
+            - name: FOO_BAR_URL
+              value: "http://foo-bar.svc:8080"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraud-engine
+  namespace: risk-fraud
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: acme/fraud-engine:1.0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: core-ledger
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: acme/api:1.0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: foo
+  namespace: core-ledger
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: acme/foo:1.0
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres-primary
+  namespace: core-ledger
+spec:
+  template:
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka-brokers
+  namespace: core-ledger
+spec:
+  template:
+    spec:
+      containers:
+        - name: kafka
+          image: bitnami/kafka:3.7
+`;
+    const res = parseClientYamlFiles([{ name: "fqdn-stack.yaml", content: k8s }]);
+    const edgeTargetsFromLedger = new Set(
+      res.topology.edges.filter((e) => e.from === "svc:ledger-api").map((e) => e.to)
+    );
+
+    assert.ok(edgeTargetsFromLedger.has("svc:fraud-engine"), "should match .svc HTTP FQDN");
+    assert.ok(
+      edgeTargetsFromLedger.has("container:postgres"),
+      "should match .svc.cluster.local Postgres FQDN"
+    );
+    assert.ok(
+      edgeTargetsFromLedger.has("container:kafka"),
+      "should match .svc Kafka host:port FQDN"
+    );
+    assert.equal(
+      edgeTargetsFromLedger.has("svc:api"),
+      false,
+      "must not match rapid:8080 against api"
+    );
+    assert.equal(
+      edgeTargetsFromLedger.has("svc:foo"),
+      false,
+      "must not match foo-bar.svc:8080 against foo"
+    );
+  });
 });

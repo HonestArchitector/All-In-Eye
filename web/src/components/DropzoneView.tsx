@@ -499,7 +499,7 @@ export const DropzoneView: React.FC<DropzoneViewProps> = ({
               setError(null);
             }}
           >
-            ← New File
+            + New File
           </button>
           <button className="btn btn-sm" onClick={onExitDropzone}>
             ← Back to App
@@ -554,7 +554,14 @@ export const DropzoneView: React.FC<DropzoneViewProps> = ({
         </div>
       </header>
 
-      <main className="workspace workspace-fullbleed">
+      <main
+        className="workspace workspace-fullbleed"
+        style={
+          !ctaDismissed
+            ? ({ "--telemetry-offset": "58px" } as React.CSSProperties)
+            : undefined
+        }
+      >
         <AtlasCanvas
           svgRef={svgRef}
           layout={layout}
@@ -598,7 +605,7 @@ export const DropzoneView: React.FC<DropzoneViewProps> = ({
           safeInsets={{
             top: 76,
             right: inspectorOpen ? 16 + 312 + 16 : 24,
-            bottom: ctaDismissed ? 24 : 78,
+            bottom: ctaDismissed ? 76 : 124,
             left: 24,
           }}
         />

@@ -2,8 +2,10 @@ package ingest
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
@@ -325,4 +327,140 @@ items:
 			t.Fatal("expected error for empty List manifest")
 		}
 	})
+}
+
+func TestParseKubernetesYAML_ConfigMapSecretAndHostMatching(t *testing.T) {
+	pgDSN := "postgres://svcuser:TOP_SECRET_PW_99@orders-pg.prod.svc.cluster.local:5432/orders"
+	pgDSNB64 := base64.StdEncoding.EncodeToString([]byte(pgDSN))
+
+	manifest := `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orders-cfg
+  namespace: prod
+data:
+  PAYMENTS_URL: "http://payments.prod.svc.cluster.local:8080/v1"
+  REDIS_HOST: "redis-main.infra.svc:6379"
+  EXTERNAL_PAY_URL: "https://pay.example.com"
+  PAYMENTS_MODE: "true"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: orders-secret
+  namespace: prod
+data:
+  DATABASE_URL: "` + pgDSNB64 + `"
+stringData:
+  KAFKA_ADDR: "kafka-broker:9092"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders-api
+  namespace: prod
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: acme/orders-api:1.0
+          envFrom:
+            - configMapRef:
+                name: orders-cfg
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: orders-secret
+                  key: DATABASE_URL
+            - name: KAFKA_BROKERS
+              valueFrom:
+                secretKeyRef:
+                  name: orders-secret
+                  key: KAFKA_ADDR
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payments
+  namespace: prod
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: acme/payments:1.0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pay
+  namespace: prod
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: acme/pay:1.0
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: orders-pg
+  namespace: prod
+spec:
+  template:
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-main
+  namespace: infra
+spec:
+  template:
+    spec:
+      containers:
+        - name: redis
+          image: redis:7
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-broker
+  namespace: prod
+`
+	batch, err := ParseKubernetesYAML([]byte(manifest))
+	if err != nil {
+		t.Fatalf("ParseKubernetesYAML failed: %v", err)
+	}
+
+	edgeTargets := make(map[string]bool)
+	for _, e := range batch.Edges {
+		if e.From == "svc:orders-api" {
+			edgeTargets[e.To] = true
+		}
+		for _, op := range e.Operations {
+			if strings.Contains(op, "TOP_SECRET_PW_99") || strings.Contains(op, "postgres://") {
+				t.Fatalf("secret value leaked into edge operations: %+v", e)
+			}
+		}
+		if strings.Contains(e.Protocol, "TOP_SECRET_PW_99") {
+			t.Fatalf("secret value leaked into edge protocol: %+v", e)
+		}
+	}
+
+	for _, want := range []string{"svc:payments", "container:postgres", "container:redis", "container:kafka"} {
+		if !edgeTargets[want] {
+			t.Fatalf("expected edge orders-api -> %s, got edges=%+v", want, batch.Edges)
+		}
+	}
+	if edgeTargets["svc:pay"] {
+		t.Fatalf("unexpected false-positive edge orders-api -> svc:pay from PAYMENTS_MODE or pay.example.com: %+v", batch.Edges)
+	}
 }

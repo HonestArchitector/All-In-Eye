@@ -119,10 +119,12 @@ function envValueMatchesHost(rawValue: string, candidate: string): boolean {
   if (!val || !cand || cand.length < 2) return false;
   if (val === cand) return true;
   const escaped = escapeRegExp(cand);
-  // Match URL authority (scheme://host or @host) or explicit host:port bounded by delimiters.
-  const urlAuthRe = new RegExp(`(?::\\/\\/|@)${escaped}(?::\\d+)?(?:[/?#,;\\s]|$)`);
+  const dnsSuffix = "(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*";
+  // Match URL authority (scheme://host or @host) or explicit host:port bounded by delimiters,
+  // allowing optional DNS suffix labels (e.g. .svc, .svc.cluster.local).
+  const urlAuthRe = new RegExp(`(?::\\/\\/|@)${escaped}${dnsSuffix}(?::\\d+)?(?:[/?#,;\\s]|$)`);
   if (urlAuthRe.test(val)) return true;
-  const hostPortRe = new RegExp(`(?:^|[\\s,;=@/("'])${escaped}:\\d+(?:[/?#,;\\s)"']|$)`);
+  const hostPortRe = new RegExp(`(?:^|[\\s,;=@/("'])${escaped}${dnsSuffix}:\\d+(?:[/?#,;\\s)"']|$)`);
   if (hostPortRe.test(val)) return true;
   return false;
 }

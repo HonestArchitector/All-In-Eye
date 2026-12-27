@@ -97,6 +97,13 @@ func main() {
 
 	ctx := context.Background()
 
+	if len(cfg.Identity.ServiceAliases) > 0 {
+		if aliasAware, ok := repo.(interface{ SetServiceAliases(map[string]string) }); ok {
+			aliasAware.SetServiceAliases(cfg.Identity.ServiceAliases)
+			logger.Info("configured service identity aliases", "count", len(cfg.Identity.ServiceAliases))
+		}
+	}
+
 	if !playgroundMode {
 		if *composePath != "" {
 			raw, err := os.ReadFile(*composePath)
@@ -695,10 +702,16 @@ func buildScrapers(cfg config.AtlasConfig) []ingest.Scraper {
 			exclude = *k.ExcludeInternal
 		}
 		out = append(out, &ingest.KafkaScraper{
-			TargetName:      k.Name,
-			Brokers:         k.Brokers,
-			ExcludeInternal: exclude,
-			DialContext:     safeDialer.DialContext,
+			TargetName:            k.Name,
+			Brokers:               k.Brokers,
+			ExcludeInternal:       exclude,
+			UseTLS:                k.TLS,
+			TLSInsecureSkipVerify: k.TLSInsecureSkipVerify,
+			TLSRootCert:           k.TLSRootCert,
+			SASLMechanism:         k.SASLMechanism,
+			SASLUsername:          k.SASLUsername,
+			SASLPassword:          k.SASLPassword,
+			DialContext:           safeDialer.DialContext,
 		})
 	}
 	for _, r := range cfg.Scrape.RabbitMQ {

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -99,10 +101,10 @@ func processSpan(
 			return
 		}
 		cKind, cName, rKind := classifyMessaging(msgSys)
-		cID := SlugifyID("container", string(cKind))
+		cID, cName := CanonicalBrokerOrCacheContainer(cKind, cName)
 		containers[cID] = domain.Container{ID: cID, Name: cName, Kind: cKind}
 
-		rID := SlugifyID("res", cID, dest)
+		rID := CanonicalResourceID(cID, dest)
 		addResource(resources, domain.Resource{
 			ID:            rID,
 			ContainerID:   cID,
@@ -128,10 +130,10 @@ func processSpan(
 		if dbSys == "redis" {
 			rawKey := firstNonEmpty(attrs["db.statement"], attrs["db.query.text"], span.Name)
 			cacheName := NormalizeRedisKey(rawKey)
-			cID := SlugifyID("container", "redis")
-			containers[cID] = domain.Container{ID: cID, Name: "Redis", Kind: domain.ContainerRedis}
+			cID, cName := CanonicalBrokerOrCacheContainer(domain.ContainerRedis, "Redis")
+			containers[cID] = domain.Container{ID: cID, Name: cName, Kind: domain.ContainerRedis}
 
-			rID := SlugifyID("res", cID, cacheName)
+			rID := CanonicalResourceID(cID, cacheName)
 			addResource(resources, domain.Resource{
 				ID:            rID,
 				ContainerID:   cID,
@@ -144,33 +146,66 @@ func processSpan(
 			return
 		}
 
-		cKind, cName := classifyDB(dbSys)
-		cID := SlugifyID("container", string(cKind))
+		rawHost := firstNonEmpty(attrs["server.address"], attrs["net.peer.name"], attrs["network.peer.address"])
+		rawDB := firstNonEmpty(attrs["db.namespace"], attrs["db.name"])
+		cKind, fallbackName := classifyDB(dbSys)
+		cID, cName := CanonicalDBContainer(cKind, fallbackName, rawHost, rawDB)
 		containers[cID] = domain.Container{ID: cID, Name: cName, Kind: cKind}
 
-		table := ScrubPII(firstNonEmpty(
+		rawSQL := firstNonEmpty(attrs["db.query.text"], attrs["db.statement"])
+		var tables []string
+		explicitTable := NormalizeSQLTableName(ScrubPII(firstNonEmpty(
 			attrs["db.collection.name"],
 			attrs["db.sql.table"],
-			ExtractSQLTable(firstNonEmpty(attrs["db.query.text"], attrs["db.statement"])),
-			attrs["db.name"],
-		))
-		if table == "" {
-			table = "default"
+		)))
+		if explicitTable != "" {
+			tables = []string{explicitTable}
+		} else {
+			extracted := ExtractSQLTables(rawSQL)
+			for _, tbl := range extracted {
+				cleaned := ScrubPII(tbl)
+				if cleaned != "" {
+					tables = append(tables, cleaned)
+				}
+			}
 		}
-		rID := SlugifyID("res", cID, table)
+
+		if len(tables) > 0 {
+			baseOp := strings.ToUpper(firstNonEmpty(attrs["db.operation.name"], attrs["db.operation"], ExtractSQLStatementVerb(rawSQL), "QUERY"))
+			isRead := baseOp == "SELECT" || baseOp == "FIND" || baseOp == "GET"
+			for i, tbl := range tables {
+				rID := CanonicalResourceID(cID, tbl)
+				addResource(resources, domain.Resource{
+					ID:            rID,
+					ContainerID:   cID,
+					Name:          tbl,
+					Kind:          domain.ResourceTable,
+					OwnerServices: []string{svcID},
+				})
+				op, dir := baseOp, domain.DirectionOut
+				if isRead {
+					dir = domain.DirectionIn
+				} else if i > 0 {
+					// Secondary tables referenced in INSERT ... SELECT / UPDATE ... FROM / DELETE ... USING are reads.
+					op, dir = "SELECT", domain.DirectionIn
+				}
+				addEdge(edges, svcID, rID, domain.EdgeDB, cName, dir, op, src, latencyMs, isErr)
+			}
+			return
+		}
+
+		// No table observable (e.g., TLS / Beyla span without SQL attributes).
+		resName := firstNonEmpty(NormalizeDBName(rawDB, cKind), "database (tables not visible)")
+		rID := CanonicalResourceID(cID, resName)
 		addResource(resources, domain.Resource{
 			ID:            rID,
 			ContainerID:   cID,
-			Name:          table,
-			Kind:          domain.ResourceTable,
+			Name:          resName,
+			Kind:          domain.ResourceDatabase,
 			OwnerServices: []string{svcID},
 		})
 		op := strings.ToUpper(firstNonEmpty(attrs["db.operation.name"], attrs["db.operation"], "QUERY"))
-		dir := domain.DirectionOut
-		if op == "SELECT" || op == "FIND" || op == "GET" {
-			dir = domain.DirectionIn
-		}
-		addEdge(edges, svcID, rID, domain.EdgeDB, cName, dir, op, src, latencyMs, isErr)
+		addEdge(edges, svcID, rID, domain.EdgeDB, cName, domain.DirectionBoth, op, src, latencyMs, isErr)
 		return
 	}
 
@@ -209,6 +244,27 @@ func processSpan(
 	}
 }
 
+var (
+	k8sDeploymentPodSuffixRe  = regexp.MustCompile(`-[a-z0-9]{8,10}-[a-z0-9]{5}$`)
+	k8sStatefulSetOrdSuffixRe = regexp.MustCompile(`-[0-9]+$`)
+)
+
+// NormalizeK8sPodName strips Kubernetes ReplicaSet+Pod hashes (e.g. "payments-api-7f8b9c4d5-x2k9p" -> "payments-api")
+// and StatefulSet ordinal suffixes (e.g. "orders-worker-0" -> "orders-worker") while preserving names like "api-v2".
+func NormalizeK8sPodName(pod string) string {
+	p := strings.TrimSpace(pod)
+	if p == "" {
+		return ""
+	}
+	if stripped := k8sDeploymentPodSuffixRe.ReplaceAllString(p, ""); stripped != "" && stripped != p {
+		return stripped
+	}
+	if stripped := k8sStatefulSetOrdSuffixRe.ReplaceAllString(p, ""); stripped != "" && stripped != p {
+		return stripped
+	}
+	return p
+}
+
 func resolveOTLPServiceName(resAttrs map[string]string) string {
 	svc := strings.TrimSpace(resAttrs["service.name"])
 	if svc != "" && !strings.HasPrefix(strings.ToLower(svc), "unknown_service") {
@@ -219,7 +275,7 @@ func resolveOTLPServiceName(resAttrs map[string]string) string {
 		resAttrs["k8s.statefulset.name"],
 		resAttrs["k8s.daemonset.name"],
 		resAttrs["k8s.container.name"],
-		resAttrs["k8s.pod.name"],
+		NormalizeK8sPodName(resAttrs["k8s.pod.name"]),
 		svc,
 	)
 }
@@ -233,17 +289,30 @@ func resolveOTLPSource(resAttrs map[string]string) domain.Source {
 	return domain.SourceOTLP
 }
 
-// normalizePeerServiceName trims Kubernetes cluster DNS suffixes (e.g. "billing.payments.svc.cluster.local" -> "billing").
+// normalizePeerServiceName trims optional :port and Kubernetes cluster DNS suffixes
+// (e.g. "billing.payments.svc.cluster.local" -> "billing", "billing.payments.svc:8080" -> "billing").
 func normalizePeerServiceName(peer string) string {
 	p := strings.TrimSpace(peer)
 	if p == "" {
 		return ""
 	}
-	if idx := strings.Index(p, ".svc.cluster.local"); idx > 0 {
+	if hostPart, _, err := net.SplitHostPort(p); err == nil && hostPart != "" {
+		p = hostPart
+	}
+	lower := strings.ToLower(p)
+	if idx := strings.Index(lower, ".svc.cluster.local"); idx > 0 {
 		p = p[:idx]
 		if dot := strings.IndexByte(p, '.'); dot > 0 {
 			p = p[:dot]
 		}
+		return p
+	}
+	if strings.HasSuffix(lower, ".svc") {
+		p = p[:len(p)-len(".svc")]
+		if dot := strings.IndexByte(p, '.'); dot > 0 {
+			p = p[:dot]
+		}
+		return p
 	}
 	return p
 }

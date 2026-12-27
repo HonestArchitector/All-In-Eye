@@ -14,6 +14,7 @@ const (
 	HeuristicOrphanResource   HeuristicKind = "orphan_resource"
 	HeuristicDistributedCycle HeuristicKind = "distributed_cycle"
 	HeuristicHighBlastRadius  HeuristicKind = "high_blast_radius"
+	HeuristicUnownedService   HeuristicKind = "unowned_service"
 )
 
 // ConfidenceLevel is a human-readable bucket for Confidence (0..1).
@@ -72,6 +73,7 @@ func AnalyzeHeuristics(topo Topology) []HeuristicFinding {
 	findings = append(findings, detectOrphanResources(topo, serviceMap, resourceMap, containerByResource)...)
 	findings = append(findings, detectDistributedCycles(topo, serviceMap, resourceMap)...)
 	findings = append(findings, detectCrossServiceBlastRadius(topo, serviceMap, resourceMap, containerMap, containerByResource)...)
+	findings = append(findings, detectUnownedServices(topo)...)
 
 	sort.Slice(findings, func(i, j int) bool {
 		if findings[i].Kind != findings[j].Kind {
@@ -83,6 +85,66 @@ func AnalyzeHeuristics(topo Topology) []HeuristicFinding {
 		return findings[i].ID < findings[j].ID
 	})
 	return findings
+}
+
+func detectUnownedServices(topo Topology) []HeuristicFinding {
+	total := 0
+	var unowned []Service
+	for _, s := range topo.Services {
+		if strings.HasPrefix(s.ID, "svc:ingress-") {
+			continue
+		}
+		total++
+		if strings.TrimSpace(s.Owner) == "" {
+			unowned = append(unowned, s)
+		}
+	}
+	if len(unowned) == 0 {
+		return nil
+	}
+	sort.Slice(unowned, func(i, j int) bool {
+		if unowned[i].Name != unowned[j].Name {
+			return unowned[i].Name < unowned[j].Name
+		}
+		return unowned[i].ID < unowned[j].ID
+	})
+
+	nodeIDs := make([]string, len(unowned))
+	for i, s := range unowned {
+		nodeIDs[i] = s.ID
+	}
+
+	previewLimit := min(len(unowned), 5)
+	previewNames := make([]string, previewLimit)
+	for i := 0; i < previewLimit; i++ {
+		previewNames[i] = unowned[i].Name
+	}
+	summaryNames := strings.Join(previewNames, ", ")
+	if len(unowned) > previewLimit {
+		summaryNames = fmt.Sprintf("%s +%d more", summaryNames, len(unowned)-previewLimit)
+	}
+
+	const maxEvidenceLines = 12
+	evidenceLimit := min(len(unowned), maxEvidenceLines)
+	evidence := make([]string, 0, evidenceLimit+1)
+	for i := 0; i < evidenceLimit; i++ {
+		s := unowned[i]
+		evidence = append(evidence, fmt.Sprintf("%s (source: %s) has no assigned owner", s.Name, s.Source))
+	}
+	if len(unowned) > maxEvidenceLines {
+		evidence = append(evidence, fmt.Sprintf("...and %d more unowned services", len(unowned)-maxEvidenceLines))
+	}
+
+	return []HeuristicFinding{{
+		ID:              "finding:unowned_service:summary",
+		Kind:            HeuristicUnownedService,
+		Title:           fmt.Sprintf("Unowned Services (%d of %d)", len(unowned), total),
+		Fact:            fmt.Sprintf("%d services lack an assigned owner (%s). Assign owners via CODEOWNERS, Backstage catalog-info.yaml, or the Inspector Owner field.", len(unowned), summaryNames),
+		Confidence:      0.75,
+		ConfidenceLevel: ConfidenceMedium,
+		Evidence:        evidence,
+		NodeIDs:         nodeIDs,
+	}}
 }
 
 func detectSharedDBTables(
@@ -201,6 +263,9 @@ func classifyDBWrite(
 
 	res := resourceMap[resID]
 	cont := containerByResource[resID]
+	if res.Kind == ResourceDatabase {
+		return "", "", false, false
+	}
 	if res.Kind != ResourceTable && cont.Kind != ContainerPostgres && cont.Kind != ContainerMySQL && cont.Kind != ContainerMongoDB {
 		return "", "", false, false
 	}

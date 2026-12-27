@@ -160,6 +160,9 @@ service:
       exporters: [otlphttp/loki, otlphttp/aine]
 ```
 
+> [!TIP]
+> For high-throughput production clusters, use the ready-to-run **[`deploy/otel/otel-collector-aine-fanout.yaml`](../deploy/otel/otel-collector-aine-fanout.yaml)** config (`otelcol-contrib`). It runs AINE on a separate `traces/aine` pipeline with healthcheck filtering, `probabilistic_sampler` (`20%` default — lower to `5–10%` at high RPS), `batch`, and `gzip` compression so your primary tracing backend stays untouched.
+
 ### Option 1B: Zero-Code Discovery with Grafana Beyla (eBPF)
 
 If you have legacy services, polyglot binaries, or simply don't want to add OpenTelemetry SDKs to every repo, deploy **Grafana Beyla** alongside your workloads. Beyla inspects Linux kernel sockets via eBPF and emits standard OTLP traces that AINE recognizes automatically (tagging them with source `beyla`).

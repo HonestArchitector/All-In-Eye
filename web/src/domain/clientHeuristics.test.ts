@@ -177,7 +177,10 @@ describe("analyzeClientHeuristics", () => {
     const elapsedMs = performance.now() - startedAt;
 
     assert.ok(elapsedMs < 500, `Expected < 500 ms, took ${elapsedMs.toFixed(1)} ms`);
-    assert.ok(findings.length <= 200, `Expected <= 200 findings, got ${findings.length}`);
+    assert.ok(
+      findings.filter((f) => f.kind === "distributed_cycle").length <= 200,
+      `Expected <= 200 cycle findings, got ${findings.filter((f) => f.kind === "distributed_cycle").length}`
+    );
   });
 
   it("does not emit a fake cycle from a single bidirectional edge", () => {
@@ -202,5 +205,80 @@ describe("analyzeClientHeuristics", () => {
       ],
     });
     assert.equal(findings.filter((f) => f.kind === "distributed_cycle").length, 0);
+  });
+
+  it("excludes opaque database resources from shared_db_table", () => {
+    const now = "2026-01-01T00:00:00Z";
+    const findings = analyzeClientHeuristics({
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:a", name: "a", source: "otlp", hasSnapshot: false, lastSeen: now },
+        { id: "svc:b", name: "b", source: "otlp", hasSnapshot: false, lastSeen: now },
+      ],
+      containers: [
+        {
+          id: "container:postgres:db:app",
+          name: "PostgreSQL (db/app)",
+          kind: "postgres",
+          resources: [
+            { id: "res:container:postgres:db:app:app", containerId: "container:postgres:db:app", name: "app", kind: "database" },
+          ],
+        },
+      ],
+      edges: [
+        {
+          id: "e1",
+          from: "svc:a",
+          to: "res:container:postgres:db:app:app",
+          kind: "db",
+          direction: "out",
+          operations: ["INSERT"],
+          count: 1,
+          source: "otlp",
+        },
+        {
+          id: "e2",
+          from: "svc:b",
+          to: "res:container:postgres:db:app:app",
+          kind: "db",
+          direction: "out",
+          operations: ["UPDATE"],
+          count: 1,
+          source: "otlp",
+        },
+      ],
+    });
+    assert.equal(findings.filter((f) => f.kind === "shared_db_table").length, 0);
+  });
+
+  it("emits a grouped unowned_service finding excluding synthetic ingress nodes", () => {
+    const now = "2026-01-01T00:00:00Z";
+    const findings = analyzeClientHeuristics({
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:owned", name: "owned-api", owner: "platform", source: "otlp", hasSnapshot: false, lastSeen: now },
+        { id: "svc:a", name: "alpha", source: "otlp", hasSnapshot: false, lastSeen: now },
+        { id: "svc:b", name: "beta", owner: "  ", source: "k8s", hasSnapshot: false, lastSeen: now },
+        { id: "svc:ingress-gw", name: "Ingress: gw", source: "k8s", hasSnapshot: false, lastSeen: now },
+      ],
+      containers: [],
+      edges: [],
+    });
+    const unowned = findings.filter((f) => f.kind === "unowned_service");
+    assert.equal(unowned.length, 1);
+    assert.equal(unowned[0].title, "Unowned Services (2 of 3)");
+    assert.equal(unowned[0].confidenceLevel, "medium");
+    assert.deepEqual(unowned[0].nodeIds, ["svc:a", "svc:b"]);
+
+    const ownedOnly = analyzeClientHeuristics({
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:owned", name: "owned-api", owner: "platform", source: "otlp", hasSnapshot: false, lastSeen: now },
+        { id: "svc:ingress-gw", name: "Ingress: gw", source: "k8s", hasSnapshot: false, lastSeen: now },
+      ],
+      containers: [],
+      edges: [],
+    });
+    assert.equal(ownedOnly.filter((f) => f.kind === "unowned_service").length, 0);
   });
 });

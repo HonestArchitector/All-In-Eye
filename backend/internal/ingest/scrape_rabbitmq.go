@@ -82,12 +82,12 @@ func (s *RabbitMQScraper) Scrape(ctx context.Context) (domain.IngestBatch, error
 	// Exchanges are best-effort; queues are the primary resource.
 	_ = s.getJSON(ctx, client, base+"/api/exchanges"+vhostSegment, &exchanges)
 
-	containerID := SlugifyID("container", s.Name())
+	containerID, containerName := CanonicalBrokerOrCacheContainer(domain.ContainerRabbitMQ, s.TargetName)
 	batch := domain.IngestBatch{
 		Containers: []domain.Container{
 			{
 				ID:   containerID,
-				Name: s.Name(),
+				Name: containerName,
 				Kind: domain.ContainerRabbitMQ,
 			},
 		},
@@ -99,7 +99,7 @@ func (s *RabbitMQScraper) Scrape(ctx context.Context) (domain.IngestBatch, error
 		if name == "" || strings.HasPrefix(name, "amq.") {
 			continue
 		}
-		resID := SlugifyID("res", containerID, "queue", name)
+		resID := CanonicalResourceID(containerID, name)
 		if seen[resID] {
 			continue
 		}
@@ -117,7 +117,7 @@ func (s *RabbitMQScraper) Scrape(ctx context.Context) (domain.IngestBatch, error
 		if name == "" || ex.Internal || strings.HasPrefix(name, "amq.") {
 			continue
 		}
-		resID := SlugifyID("res", containerID, "topic", name)
+		resID := CanonicalResourceID(containerID, name)
 		if seen[resID] {
 			continue
 		}

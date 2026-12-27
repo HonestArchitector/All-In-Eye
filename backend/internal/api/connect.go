@@ -869,6 +869,10 @@ func (s *Server) buildGuardedScraper(name, kind string, cfg domain.ScrapeTargetC
 			TargetName:      name,
 			Brokers:         cfg.Brokers,
 			ExcludeInternal: exclude,
+			UseTLS:          cfg.TLS,
+			SASLMechanism:   cfg.SASLMechanism,
+			SASLUsername:    cfg.Username,
+			SASLPassword:    password,
 			DialContext:     safeDialer.DialContext,
 		}, nil
 	case "rabbitmq":

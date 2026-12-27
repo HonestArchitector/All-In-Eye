@@ -60,19 +60,19 @@ func (s *RedisScraper) Scrape(ctx context.Context) (domain.IngestBatch, error) {
 	}
 	sort.Strings(dbs)
 
-	containerID := SlugifyID("container", s.Name())
+	containerID, containerName := CanonicalBrokerOrCacheContainer(domain.ContainerRedis, s.TargetName)
 	batch := domain.IngestBatch{
 		Containers: []domain.Container{
 			{
 				ID:   containerID,
-				Name: s.Name(),
+				Name: containerName,
 				Kind: domain.ContainerRedis,
 			},
 		},
 	}
 	for _, dbName := range dbs {
 		batch.Resources = append(batch.Resources, domain.Resource{
-			ID:          SlugifyID("res", containerID, "cache", dbName),
+			ID:          CanonicalResourceID(containerID, dbName),
 			ContainerID: containerID,
 			Name:        dbName,
 			Kind:        domain.ResourceCache,

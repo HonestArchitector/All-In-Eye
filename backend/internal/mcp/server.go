@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 
 	"github.com/HonestArchitector/All-In-Eye/backend/internal/domain"
@@ -168,10 +169,23 @@ func (s *Server) toolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
 			Name:        "get_topology_summary",
-			Description: "Returns the live distributed system topology: services, infrastructure containers (Kafka, Redis, PostgreSQL, RabbitMQ), logical resources (topics, tables, queues, caches), and data-flow edges.",
+			Description: "Returns the live distributed system topology: services, infrastructure containers (Kafka, Redis, PostgreSQL, RabbitMQ), logical resources (topics, tables, queues, caches), and data-flow edges. Automatically switches to a compact, token-efficient summary on larger topologies (>25 services or >100 resources).",
 			InputSchema: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
+				"type": "object",
+				"properties": map[string]any{
+					"compact": map[string]any{
+						"type":        "boolean",
+						"description": "Return a compact token-efficient summary (auto-enabled on large topologies unless explicitly set to false).",
+					},
+					"domain": map[string]any{
+						"type":        "string",
+						"description": "Optional case-insensitive domain/namespace filter in compact mode.",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "Max services to list in compact mode (default: 100, max: 250).",
+					},
+				},
 			},
 		},
 		{
@@ -190,7 +204,7 @@ func (s *Server) toolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "get_findings",
-			Description: "Returns explainable cross-service architectural findings (Shared DB Table, Orphan Topic/Queue, Distributed Cycle, High Blast Radius) with factual evidence and confidence levels.",
+			Description: "Returns explainable cross-service architectural findings (Shared DB Table, Orphan Topic/Queue, Distributed Cycle, High Blast Radius, Unowned Services) with factual evidence and confidence levels.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -236,6 +250,37 @@ func (s *Server) callTool(ctx context.Context, params toolCallParams) toolCallRe
 		topo, err := s.source.GetTopology(ctx)
 		if err != nil {
 			return errorResult(err.Error())
+		}
+		totalRes := 0
+		for _, c := range topo.Containers {
+			totalRes += len(c.Resources)
+		}
+		autoCompact := len(topo.Services) > 25 || totalRes > 100
+		useCompact := autoCompact
+		if rawCompact, exists := params.Arguments["compact"]; exists {
+			if b, ok := rawCompact.(bool); ok {
+				useCompact = b
+			}
+		}
+		domainFilter, _ := params.Arguments["domain"].(string)
+		limit := 100
+		if rawLimit, exists := params.Arguments["limit"]; exists {
+			switch v := rawLimit.(type) {
+			case float64:
+				if int(v) > 0 {
+					limit = int(v)
+				}
+			case int:
+				if v > 0 {
+					limit = v
+				}
+			}
+		}
+		if limit > 250 {
+			limit = 250
+		}
+		if useCompact {
+			return jsonResult(buildCompactTopologySummary(topo, domainFilter, limit))
 		}
 		return jsonResult(topo)
 
@@ -338,6 +383,144 @@ func (s *Server) callTool(ctx context.Context, params toolCallParams) toolCallRe
 
 	default:
 		return errorResult("unknown tool: " + params.Name)
+	}
+}
+
+type compactTopologySummary struct {
+	Counts            compactTopologyCounts `json:"counts"`
+	Domains           []compactDomainInfo   `json:"domains"`
+	Services          []compactServiceInfo  `json:"services"`
+	TruncatedServices int                   `json:"truncatedServices,omitempty"`
+	Containers        []compactContainer    `json:"containers"`
+	Hint              string                `json:"hint"`
+}
+
+type compactTopologyCounts struct {
+	Services        int `json:"services"`
+	Containers      int `json:"containers"`
+	Resources       int `json:"resources"`
+	Edges           int `json:"edges"`
+	UnownedServices int `json:"unownedServices"`
+}
+
+type compactDomainInfo struct {
+	Domain       string   `json:"domain"`
+	ServiceCount int      `json:"serviceCount"`
+	Owners       []string `json:"owners,omitempty"`
+}
+
+type compactServiceInfo struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Owner  string `json:"owner,omitempty"`
+	Domain string `json:"domain,omitempty"`
+}
+
+type compactContainer struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Kind            string   `json:"kind"`
+	ResourceCount   int      `json:"resourceCount"`
+	SampleResources []string `json:"sampleResources,omitempty"`
+}
+
+func buildCompactTopologySummary(topo domain.Topology, domainFilter string, limit int) compactTopologySummary {
+	filter := strings.ToLower(strings.TrimSpace(domainFilter))
+	totalRes := 0
+	for _, c := range topo.Containers {
+		totalRes += len(c.Resources)
+	}
+
+	unownedCount := 0
+	domainServices := make(map[string]int)
+	domainOwners := make(map[string]map[string]struct{})
+	var filteredServices []compactServiceInfo
+
+	for _, s := range topo.Services {
+		owner := strings.TrimSpace(s.Owner)
+		dom := strings.TrimSpace(s.Domain)
+		if dom == "" {
+			dom = "unassigned"
+		}
+		if owner == "" && !strings.HasPrefix(s.ID, "svc:ingress-") {
+			unownedCount++
+		}
+		domainServices[dom]++
+		if owner != "" {
+			if domainOwners[dom] == nil {
+				domainOwners[dom] = make(map[string]struct{})
+			}
+			domainOwners[dom][owner] = struct{}{}
+		}
+		if filter != "" && !strings.EqualFold(dom, filter) {
+			continue
+		}
+		filteredServices = append(filteredServices, compactServiceInfo{
+			ID:     s.ID,
+			Name:   s.Name,
+			Owner:  owner,
+			Domain: strings.TrimSpace(s.Domain),
+		})
+	}
+
+	sort.Slice(filteredServices, func(i, j int) bool { return filteredServices[i].ID < filteredServices[j].ID })
+	truncated := 0
+	if len(filteredServices) > limit {
+		truncated = len(filteredServices) - limit
+		filteredServices = filteredServices[:limit]
+	}
+
+	domains := make([]compactDomainInfo, 0, len(domainServices))
+	for dom, count := range domainServices {
+		var owners []string
+		for o := range domainOwners[dom] {
+			owners = append(owners, o)
+		}
+		sort.Strings(owners)
+		domains = append(domains, compactDomainInfo{
+			Domain:       dom,
+			ServiceCount: count,
+			Owners:       owners,
+		})
+	}
+	sort.Slice(domains, func(i, j int) bool {
+		if domains[i].ServiceCount != domains[j].ServiceCount {
+			return domains[i].ServiceCount > domains[j].ServiceCount
+		}
+		return domains[i].Domain < domains[j].Domain
+	})
+
+	containers := make([]compactContainer, 0, len(topo.Containers))
+	for _, c := range topo.Containers {
+		const maxSamples = 8
+		n := min(len(c.Resources), maxSamples)
+		samples := make([]string, n)
+		for i := 0; i < n; i++ {
+			samples[i] = c.Resources[i].Name
+		}
+		containers = append(containers, compactContainer{
+			ID:              c.ID,
+			Name:            c.Name,
+			Kind:            string(c.Kind),
+			ResourceCount:   len(c.Resources),
+			SampleResources: samples,
+		})
+	}
+	sort.Slice(containers, func(i, j int) bool { return containers[i].ID < containers[j].ID })
+
+	return compactTopologySummary{
+		Counts: compactTopologyCounts{
+			Services:        len(topo.Services),
+			Containers:      len(topo.Containers),
+			Resources:       totalRes,
+			Edges:           len(topo.Edges),
+			UnownedServices: unownedCount,
+		},
+		Domains:           domains,
+		Services:          filteredServices,
+		TruncatedServices: truncated,
+		Containers:        containers,
+		Hint:              "Use get_blast_radius(serviceId) or get_findings() for detailed coupling, affected owners, and structural risks.",
 	}
 }
 
