@@ -398,8 +398,14 @@ func TestDriftSameSecondAutoDigestFeedOrderAndEmailActorMasking(t *testing.T) {
 	ctx := store.WithWorkspace(context.Background(), "default")
 	seedBasicTopo(t, srv, "default", "orders")
 	baseTopo, _ := srv.repo.GetTopology(ctx)
+	nowSnap := time.Now().UTC()
+	if nowSnap.Nanosecond() < int(100*time.Millisecond) {
+		time.Sleep(100 * time.Millisecond)
+		nowSnap = time.Now().UTC()
+	}
+	baseTime := nowSnap.Add(-50 * time.Millisecond)
 	if err := srv.repo.SaveTopologySnapshot(ctx, domain.TopologySnapshot{
-		TopologySnapshotMeta: domain.BuildSnapshotMeta("snap-base", "Base", time.Now().UTC(), baseTopo),
+		TopologySnapshotMeta: domain.BuildSnapshotMeta("snap-base", "Base", baseTime, baseTopo),
 		Topology:             baseTopo,
 	}); err != nil {
 		t.Fatalf("SaveTopologySnapshot: %v", err)

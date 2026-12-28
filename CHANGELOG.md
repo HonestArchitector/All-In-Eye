@@ -5,6 +5,34 @@ All notable changes to **All In Eye (AINE)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-28
+
+### Real-Cluster Graph & Database Fidelity
+- **Per-database container separation:** Keyed OTLP database containers by `(kind, host, db.name)` instead of collapsing distinct databases or hosts into a single shared node.
+- **Schema-aware multi-table SQL extraction:** Added `ExtractSQLTables`, `ExtractSQLStatementVerb`, and `NormalizeSQLTableName` to extract tables from `FROM`, `JOIN`, `INTO`, `UPDATE`, and `USING` clauses while filtering CTE aliases, preserving non-`public` schemas (e.g., `auth.users`), and marking secondary tables as read edges (`SELECT`).
+- **Unified canonical resource IDs:** Shared `CanonicalResourceID`, `CanonicalDBContainer`, and `CanonicalBrokerOrCacheContainer` across OTLP ingest and PostgreSQL, Kafka, RabbitMQ, and Redis pull scrapers so runtime edges and scraped inventory merge onto the same nodes without duplicates.
+- **Honest database nodes:** Emits `database` resources instead of synthetic `table` placeholders when SQL statements or table names are not visible; skips `database` resources in shared-table write heuristics (backend and client Dropzone parity).
+
+### Production Brokers, Kubernetes & OTel Fan-Out
+- **Kafka TLS & SASL pull scraper:** Added pure-stdlib TLS 1.2+ (`tls`, `tlsInsecureSkipVerify`, `tlsRootCert`) and Kafka Wire Protocol SASL (`SaslHandshake v1` + `SaslAuthenticate v1`) supporting `PLAIN`, `SCRAM-SHA-256`, and `SCRAM-SHA-512` (including `saslPasswordFile`).
+- **Kubernetes `ConfigMap`, YAML `Secret` & DNS host matching:** Resolved `envFrom` and `env[].valueFrom` (`configMapKeyRef`, `secretKeyRef`) from in-memory `ConfigMap` (`data`) and YAML-supplied `Secret` (`stringData` + base64 `data`) manifests, added best-effort live `ConfigMap` fetches in `KubernetesScraper` (never fetching live cluster `Secrets`), and upgraded host matching to recognize `.svc` and `.svc.cluster.local` Kubernetes DNS suffixes while avoiding substring false positives.
+- **OTel Collector fan-out template:** Added `deploy/otel/otel-collector-aine-fanout.yaml` with filtered, 20% probabilistic-sampled, gzip-compressed `traces/aine` export and linked it from `docs/CONNECTING_SERVICES.md`.
+
+### Entity Resolution & Ownership Hygiene
+- **Configurable service aliases (`identity.serviceAliases`):** Applied canonical alias mappings across OTLP, Kubernetes, Compose, and pull scrapers inside `ApplyBatch` to merge duplicate service names cleanly.
+- **Kubernetes pod & peer normalization:** Normalized `k8s.pod.name` ReplicaSet/StatefulSet fallback names and trimmed `.svc` / `:port` suffixes in peer service resolution.
+- **Grouped `Unowned Services` finding:** Added a medium-confidence grouped `unowned_service` heuristic finding (excluding `svc:ingress-*`) with full Go backend and TypeScript Dropzone parity.
+
+### Scale & Compact MCP Context (`aine-mcp`)
+- **Compact `get_topology_summary`:** Added `compact` (auto-enabled above `25` services or `100` resources), `domain`, and `limit` parameters, keeping compact responses under `16 KiB` on an 85-service / 340-resource topology.
+- **Ownership-aware Blast Radius:** Added `owner` to `BlastRadiusPeer` / `ServiceBlastRadius` plus sorted unique `affectedOwners` so AI coding agents see which teams are impacted.
+- **Messy-scale stress tests:** Added Go (`backend/internal/domain/scale_stress_test.go`, `TestMCPCompactTopologySummaryAtScale`) and TypeScript (`web/src/domain/scaleStress.test.ts`) stress tests covering 85 services, 200 tables across 8 PostgreSQL databases, 100 Kafka topics, and 400+ edges.
+
+### UI, Build & CI
+- **Canvas & Dropzone polish:** Refined `AtlasCanvas`, `DropzoneView`, connector routing, domain grouping, and client YAML parsing.
+- **Go 1.26 upgrade:** Upgraded CI, Release, Pages, PR Bot workflows, and `Dockerfile` from EOL Go `1.24` to Go `1.26`, resolving `govulncheck` stdlib CVE failures.
+- **Deterministic tests:** Relaxed the `-race` wall-clock budget in `TestMCPCompactTopologySummaryAtScale` and stabilized same-second timestamp ordering in `TestDriftSameSecondAutoDigestFeedOrderAndEmailActorMasking`.
+
 ## [1.0.1] - 2026-12-26
 
 ### Security Hardening

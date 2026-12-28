@@ -11,6 +11,13 @@
 # Env override: AINE_PLAYGROUND=1
 # playground: false
 
+# Optional canonical service alias mappings to merge duplicate names across
+# OTLP, Kubernetes, Compose, and pull scrapers.
+# identity:
+#   serviceAliases:
+#     orders-v2: orders-api
+#     "billing.prod": billing-service
+
 auth:
   # Keep false for single-team local Docker mode (open access).
   # Set true for shared or production environments.
@@ -150,6 +157,14 @@ scrape:
       brokers:
         - localhost:9092
       excludeInternal: true
+      # Optional TLS 1.2+ and SASL (PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512).
+      # tls: false
+      # tlsInsecureSkipVerify: false
+      # tlsRootCert: "/etc/ssl/certs/kafka-ca.pem"
+      # saslMechanism: "SCRAM-SHA-256"
+      # saslUsername: "aine_readonly"
+      # saslPassword: "${KAFKA_SASL_PASSWORD}"
+      # saslPasswordFile: "/var/run/secrets/aine/kafka-password"
 
   rabbitmq:
     - name: RabbitMQ
