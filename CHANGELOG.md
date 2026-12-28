@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Messy-scale stress tests:** Added Go (`backend/internal/domain/scale_stress_test.go`, `TestMCPCompactTopologySummaryAtScale`) and TypeScript (`web/src/domain/scaleStress.test.ts`) stress tests covering 85 services, 200 tables across 8 PostgreSQL databases, 100 Kafka topics, and 400+ edges.
 
 ### UI, Build & CI
-- **Canvas & Dropzone polish:** Refined `AtlasCanvas`, `DropzoneView`, connector routing, domain grouping, and client YAML parsing.
+- **Canvas & Dropzone polish:** Refined `AtlasCanvas`, `DropzoneView`, connector routing (enforced `>= 18px` endpoint arrowhead clearance stubs and avoided own-card grazing), SVG/PNG export font fidelity (inlined resolved `--font-sans` / `--font-mono` stacks on exported `<svg>` and `<text>` elements), domain grouping, and client YAML parsing.
 - **Go 1.26 upgrade:** Upgraded CI, Release, Pages, PR Bot workflows, and `Dockerfile` from EOL Go `1.24` to Go `1.26`, resolving `govulncheck` stdlib CVE failures.
 - **Deterministic tests:** Relaxed the `-race` wall-clock budget in `TestMCPCompactTopologySummaryAtScale` and stabilized same-second timestamp ordering in `TestDriftSameSecondAutoDigestFeedOrderAndEmailActorMasking`.
 

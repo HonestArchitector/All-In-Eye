@@ -28,6 +28,7 @@ export interface ConnectorGeometry {
 
 const OBSTACLE_PAD = 4;
 const CORRIDOR_MARGIN = 18;
+const MIN_ENDPOINT_STUB = 18;
 const CORNER_RADIUS = 10;
 const OUTER_RETURN_CLEARANCE = 72;
 const LANE_STEP_H = 36;
@@ -82,6 +83,14 @@ function hasOwnEndpointRectHit(candPts: readonly Point[], fromRect: Rect, toRect
     if (j <= n - 3 && segmentHitsRect(candPts[j], candPts[j + 1], toRect, 2)) return true;
   }
   return false;
+}
+
+function hasShortEndpointStub(pts: readonly Point[], minStub = MIN_ENDPOINT_STUB): boolean {
+  const n = pts.length;
+  if (n < 3) return false;
+  const firstLen = Math.abs(pts[1].x - pts[0].x) + Math.abs(pts[1].y - pts[0].y);
+  const lastLen = Math.abs(pts[n - 1].x - pts[n - 2].x) + Math.abs(pts[n - 1].y - pts[n - 2].y);
+  return firstLen < minStub || lastLen < minStub;
 }
 
 function polylineLength(pts: readonly Point[]): number {
@@ -338,12 +347,12 @@ export function computeConnectorGeometry(
     }
   }
 
-  // Fast path: pick the first primary candidate that clears all obstacles.
+  // Fast path: pick the first primary candidate that clears all obstacles and keeps clean stubs.
   let firstHits: Rect[] = [];
   for (let i = 0; i < primaryCandidates.length; i++) {
     const cand = primaryCandidates[i];
     const hits = obstacles.length > 0 ? getHitObstacles(cand, obstacles) : [];
-    if (hits.length === 0) {
+    if (hits.length === 0 && !hasOwnEndpointRectHit(cand, from, to) && !hasShortEndpointStub(cand)) {
       return buildRoundedGeometry(cand);
     }
     if (i === 0) {
@@ -353,10 +362,13 @@ export function computeConnectorGeometry(
 
   // Detour candidates around the bounding box of blocking obstacles, plus
   // guaranteed-clear global outer corridors so connectors never cut through cards.
-  const blockMinX = Math.min(...firstHits.map((r) => r.x));
-  const blockMaxX = Math.max(...firstHits.map((r) => r.x + r.w));
-  const blockMinY = Math.min(...firstHits.map((r) => r.y));
-  const blockMaxY = Math.max(...firstHits.map((r) => r.y + r.h));
+  // When primaryCandidates[0] was skipped only due to a short stub or own-rect hit
+  // (firstHits is empty), fall back to [from, to] bounds to avoid Infinity coordinates.
+  const blockRects = firstHits.length > 0 ? firstHits : [from, to];
+  const blockMinX = Math.min(...blockRects.map((r) => r.x));
+  const blockMaxX = Math.max(...blockRects.map((r) => r.x + r.w));
+  const blockMinY = Math.min(...blockRects.map((r) => r.y));
+  const blockMaxY = Math.max(...blockRects.map((r) => r.y + r.h));
 
   const allMinY = obstacles.length > 0 ? Math.min(blockMinY, ...obstacles.map((r) => r.y)) : blockMinY;
   const allMaxY = obstacles.length > 0 ? Math.max(blockMaxY, ...obstacles.map((r) => r.y + r.h)) : blockMaxY;
@@ -394,7 +406,18 @@ export function computeConnectorGeometry(
       r.y + r.h < Math.max(from.y, to.y) + OBSTACLE_PAD
   );
 
-  const yCorridors = [tightAboveBlockY, tightBelowBlockY, topCorridorY, bottomCorridorY, globalTopY, globalBottomY];
+  const yCorridors = [
+    tightAboveBlockY,
+    tightBelowBlockY,
+    topCorridorY,
+    bottomCorridorY,
+    globalTopY,
+    globalBottomY,
+    Math.round(from.y - CORRIDOR_MARGIN),
+    Math.round(from.y + from.h + CORRIDOR_MARGIN),
+    Math.round(to.y - CORRIDOR_MARGIN),
+    Math.round(to.y + to.h + CORRIDOR_MARGIN),
+  ];
   if (innerObsY.length > 0) {
     yCorridors.push(
       Math.round(Math.min(...innerObsY.map((r) => r.y)) - CORRIDOR_MARGIN),
@@ -402,7 +425,18 @@ export function computeConnectorGeometry(
     );
   }
 
-  const xCorridors = [tightLeftBlockX, tightRightBlockX, leftCorridorX, rightCorridorX, globalLeftX, globalRightX];
+  const xCorridors = [
+    tightLeftBlockX,
+    tightRightBlockX,
+    leftCorridorX,
+    rightCorridorX,
+    globalLeftX,
+    globalRightX,
+    Math.round(from.x - CORRIDOR_MARGIN),
+    Math.round(from.x + from.w + CORRIDOR_MARGIN),
+    Math.round(to.x - CORRIDOR_MARGIN),
+    Math.round(to.x + to.w + CORRIDOR_MARGIN),
+  ];
   if (innerObsX.length > 0) {
     xCorridors.push(
       Math.round(Math.min(...innerObsX.map((r) => r.x)) - CORRIDOR_MARGIN),
@@ -436,13 +470,21 @@ export function computeConnectorGeometry(
 
   let bestPts = primaryCandidates[0];
   let bestHitCount = firstHits.length;
-  let bestLen = Number.POSITIVE_INFINITY;
+  let bestShortStub = hasShortEndpointStub(primaryCandidates[0]) ? 1 : 0;
+  let bestLen = polylineLength(primaryCandidates[0]);
 
   for (const cand of detours) {
+    if (hasOwnEndpointRectHit(cand, from, to)) continue;
     const hits = getHitObstacles(cand, obstacles);
+    const shortStub = hasShortEndpointStub(cand) ? 1 : 0;
     const len = polylineLength(cand);
-    if (hits.length < bestHitCount || (hits.length === bestHitCount && len < bestLen)) {
+    if (
+      hits.length < bestHitCount ||
+      (hits.length === bestHitCount && shortStub < bestShortStub) ||
+      (hits.length === bestHitCount && shortStub === bestShortStub && len < bestLen)
+    ) {
       bestHitCount = hits.length;
+      bestShortStub = shortStub;
       bestLen = len;
       bestPts = cand;
     }
@@ -479,9 +521,15 @@ export function computeConnectorGeometry(
           ];
           if (hasOwnEndpointRectHit(cand, from, to)) continue;
           const hits = getHitObstacles(cand, obstacles);
+          const shortStub = hasShortEndpointStub(cand) ? 1 : 0;
           const len = polylineLength(cand);
-          if (hits.length < bestHitCount || (hits.length === bestHitCount && len < bestLen)) {
+          if (
+            hits.length < bestHitCount ||
+            (hits.length === bestHitCount && shortStub < bestShortStub) ||
+            (hits.length === bestHitCount && shortStub === bestShortStub && len < bestLen)
+          ) {
             bestHitCount = hits.length;
+            bestShortStub = shortStub;
             bestLen = len;
             bestPts = cand;
           }
@@ -1007,6 +1055,7 @@ export function routeAllConnectors(
 
       if (getHitObstacles(candPts, e.obstacles).length > 0) continue;
       if (minSegmentLength(candPts) < 8) continue;
+      if (!hasShortEndpointStub(pts, 14) && hasShortEndpointStub(candPts, 14)) continue;
       if (!segmentsPreserveDirection(pts, candPts)) continue;
       if (hasOwnEndpointRectHit(candPts, e.fromRect, e.toRect)) continue;
 
@@ -1076,6 +1125,7 @@ export function routeAllConnectors(
 
       if (getHitObstacles(candPts, e.obstacles).length > 0) continue;
       if (minSegmentLength(candPts) < 6) continue;
+      if (!hasShortEndpointStub(pts, 14) && hasShortEndpointStub(candPts, 14)) continue;
       if (!segmentsPreserveDirection(pts, candPts)) continue;
       if (hasOwnEndpointRectHit(candPts, e.fromRect, e.toRect)) continue;
 

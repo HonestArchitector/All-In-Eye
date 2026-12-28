@@ -666,3 +666,70 @@ test("dense multi-container ecommerce-outbox-like graph routes with 0 obstacle h
     }
   }
 });
+
+test("keeps >= 18px arrowhead clearance stubs on shop-monolith detour connectors", () => {
+  const adminPortal: Rect = { x: 40, y: 120, w: 200, h: 90 };
+  const webStorefront: Rect = { x: 40, y: 290, w: 200, h: 90 };
+  const redis: Rect = { x: 430, y: 150, w: 210, h: 56 };
+  const postgres: Rect = { x: 430, y: 310, w: 210, h: 56 };
+  const shopMonolith: Rect = { x: 830, y: 132, w: 210, h: 92 };
+
+  const edges = [
+    {
+      id: "admin-to-shop",
+      fromId: "svc:admin-portal",
+      toId: "svc:shop-monolith",
+      fromRect: adminPortal,
+      toRect: shopMonolith,
+      fromIsResource: false,
+      obstacles: [webStorefront, redis, postgres],
+    },
+    {
+      id: "web-to-shop",
+      fromId: "svc:web-storefront",
+      toId: "svc:shop-monolith",
+      fromRect: webStorefront,
+      toRect: shopMonolith,
+      fromIsResource: false,
+      obstacles: [adminPortal, redis, postgres],
+    },
+  ];
+
+  const routed = routeAllConnectors(edges);
+  for (const edge of edges) {
+    const geom = routed.get(edge.id)!;
+    const pts = geom.points;
+    assert.ok(pts.length >= 2, `${edge.id} must have >= 2 points`);
+    for (let i = 0; i < pts.length - 1; i++) {
+      for (const obs of edge.obstacles) {
+        assert.equal(
+          segmentHitsRect(pts[i], pts[i + 1], obs, 4),
+          false,
+          `${edge.id} segment ${i} intersects obstacle ${JSON.stringify(obs)} (pts=${JSON.stringify(pts)})`
+        );
+      }
+      if (i >= 1) {
+        assert.equal(
+          segmentHitsRect(pts[i], pts[i + 1], edge.fromRect, 2),
+          false,
+          `${edge.id} segment ${i} hits own fromRect (pts=${JSON.stringify(pts)})`
+        );
+      }
+      if (i <= pts.length - 3) {
+        assert.equal(
+          segmentHitsRect(pts[i], pts[i + 1], edge.toRect, 2),
+          false,
+          `${edge.id} segment ${i} hits own toRect (pts=${JSON.stringify(pts)})`
+        );
+      }
+    }
+    if (pts.length >= 3) {
+      const firstLen = Math.abs(pts[1].x - pts[0].x) + Math.abs(pts[1].y - pts[0].y);
+      const lastLen =
+        Math.abs(pts[pts.length - 1].x - pts[pts.length - 2].x) +
+        Math.abs(pts[pts.length - 1].y - pts[pts.length - 2].y);
+      assert.ok(firstLen >= 18, `${edge.id} first stub too short (${firstLen}px): ${JSON.stringify(pts)}`);
+      assert.ok(lastLen >= 18, `${edge.id} last stub too short (${lastLen}px): ${JSON.stringify(pts)}`);
+    }
+  }
+});
