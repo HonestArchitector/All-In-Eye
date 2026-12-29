@@ -1,17 +1,17 @@
 # Roadmap: All-In-Eye-OSS — Лабораторный движок, Stress-Test и `@all-in-eye/lab-kit`
 
 > **Назначение документа:** автономный roadmap **исключительно для агента/разработки внутри `All-In-Eye-OSS`**.  
-> Все решения зафиксированы по итогам планирования и архитектурного разбора экосистемы (`All-In-Eye-OSS` × `Iris` × `Feynaro`).
+> Все решения зафиксированы по итогам планирования и архитектурного разбора экосистемы (`All-In-Eye-OSS` × `Iris` × приватные хост-приложения).
 
 ---
 
 ## Границы проекта и инварианты
 
 - **Зона ответственности:** только репозиторий `All-In-Eye-OSS`.
-- **Независимость продукта:** All-In-Eye остаётся 100% самостоятельным продуктом (`AGPL-3.0` OSS + коммерческий Dual-License). Никаких зависимостей от `Feynaro` (`CodeOfKnowledge`) или обязательных зависимостей от `Iris`.
+- **Независимость продукта:** All-In-Eye остаётся 100% самостоятельным продуктом (`AGPL-3.0` OSS + коммерческий Dual-License). Никаких зависимостей от внешних хост-приложений или обязательных зависимостей от `Iris`.
 - **Лицензирование (критически важно):**
   - Исходный код `All-In-Eye-OSS` остаётся под **GNU AGPL v3.0**.
-  - Выделяемый пакет **`@all-in-eye/lab-kit`** (или `@honestarchitector/aine-lab-kit`) **НЕ публикуется под публичным MIT**. Он распространяется как **приватный пакет** (локально через `file:../All-In-Eye-OSS/packages/lab-kit` и через приватный **GitHub Packages** для CI/Docker) по коммерческому гранту автора (Dual-Licensing) для `Feynaro`.
+  - Выделяемый пакет **`@all-in-eye/lab-kit`** (или `@honestarchitector/aine-lab-kit`) **НЕ публикуется под публичным MIT**. Он распространяется как **приватный пакет** (локально через `file:../All-In-Eye-OSS/packages/lab-kit` и через приватный **GitHub Packages** для CI/Docker) по коммерческому гранту автора (Dual-Licensing) для авторизованных хост-приложений.
   - **CLA-гигиена:** до принятия любого нетривиального внешнего PR в UI-модули (`AtlasCanvas`, `ServiceDrilldown`, `clientHeuristics`, `diff`, `stressSimulator`) необходимо автоматизировать проверку CLA (уже зафиксирован в `CONTRIBUTING.md`), чтобы не утратить право на Dual-Licensing.
 - **Стиль разработки:** переиспользуем существующие чистые доменные модули (`web/src/domain/*`), чистый SVG (`AtlasCanvas.tsx`, `ServiceDrilldown.tsx`) и тесты `node --test` / `go test ./...`.
 
@@ -117,18 +117,18 @@ flowchart LR
 
 ## Фаза 3 — Приватный пакет `@all-in-eye/lab-kit` (без публичного MIT)
 
-**Цель:** безопасно и чисто экспортировать UI-движок и доменную логику AINE для подключения в `Feynaro`, сохраняя независимость и защиту Open-Core границы.
+**Цель:** безопасно и чисто экспортировать UI-движок и доменную логику AINE для подключения в авторизованные хост-приложения, сохраняя независимость и защиту Open-Core границы.
 
 ### 3.1. Структура и дистрибуция пакета
 - Разместить сборку пакета внутри репозитория (например, `packages/lab-kit/` или отдельный entry-target в `web/` с `vite` library mode + генерацией `.d.ts`).
 - `package.json`:
-  - `"name": "@all-in-eye/lab-kit"` (или приватный скоуп GitHub Packages `@honestarchitector/aine-lab-kit` — согласовать с `Feynaro` перед публикацией);
+  - `"name": "@all-in-eye/lab-kit"` (или приватный скоуп GitHub Packages `@honestarchitector/aine-lab-kit` — согласовать с хост-приложением перед публикацией);
   - `"private": false` только для **приватного** реестра GitHub Packages (или `UNLICENSED` / `"license": "SEE LICENSE IN LICENSE"` — **НЕ `"MIT"`!**);
   - `peerDependencies`: `react ^19`, `react-dom ^19` (избегаем дублирования React в потребителе);
   - ESM-бандл + `.d.ts` + отдельный экспортируемый CSS (`@all-in-eye/lab-kit/styles.css`).
-- **Доставка в Feynaro:**
+- **Доставка в хост-приложение:**
   - локальная разработка: `"@all-in-eye/lab-kit": "file:../All-In-Eye-OSS/packages/lab-kit"`;
-  - CI / Docker-сборки Feynaro: приватный **GitHub Packages** с токеном в `.npmrc`.
+  - CI / Docker-сборки хост-приложения: приватный **GitHub Packages** с токеном в `.npmrc`.
 
 ### 3.2. CSS-темизация и защита от Tailwind v4 Preflight
 - Перевести цвета канваса, узлов, рёбер, тулбаров и панелей AINE на CSS-переменные с дефолтами из `web/src/theme/tokens.ts`:
@@ -142,7 +142,7 @@ flowchart LR
   - `--aine-warn`
   - `--aine-ok`
   - `--aine-grid`
-- Обернуть все стили пакета в изолированный скоуп `.aine-lab-root` (без глобальных reset-правил на `body`/`*`/`button`), чтобы **Tailwind v4 Preflight** в Feynaro не ломал SVG, кнопки и шрифты, а сам пакет не ломал стили хоста.
+- Обернуть все стили пакета в изолированный скоуп `.aine-lab-root` (без глобальных reset-правил на `body`/`*`/`button`), чтобы **Tailwind v4 Preflight** в хост-приложении не ломал SVG, кнопки и шрифты, а сам пакет не ломал стили хоста.
 - Обеспечить корректную работу в обоих режимах (Light / Dark) через переопределение `--aine-*`.
 
 ### 3.3. Публичный API пакета `@all-in-eye/lab-kit`
@@ -162,13 +162,13 @@ flowchart LR
 - [ ] Пакет собирается в чистый ESM + `.d.ts` + scoped CSS без ссылок на backend API AINE, `OTLP`, `Auth` или `Workspaces`.
 - [ ] Все цвета управляются через `--aine-*` с дефолтами из `tokens.ts`.
 - [ ] В `package.json` пакета **нет** публичной лицензии MIT; зафиксирована коммерческая/приватная схема поставки.
-- [ ] Проверен smoke-импорт пакета в стороннем Vite + React 19 + Tailwind v4 тестовом проекте (или напрямую в Feynaro).
+- [ ] Проверен smoke-импорт пакета в стороннем Vite + React 19 + Tailwind v4 хост-приложении.
 
 ---
 
 ## Фаза 4 — Team Topologies (ядро AINE + экспорт в `@all-in-eye/lab-kit`)
 
-**Цель:** добавить полноценное моделирование организационной архитектуры и закона Конвея в AINE с заложенным экспортом в `lab-kit` для будущих учебных заданий в Feynaro.
+**Цель:** добавить полноценное моделирование организационной архитектуры и закона Конвея в AINE с заложенным экспортом в `lab-kit` для будущих учебных заданий в хост-приложениях.
 
 ### 4.1. Модель данных (`web/src/domain/types.ts`, `backend/internal/domain/`, `backend/internal/store/`)
 - Сущность **`Team`**:
@@ -201,7 +201,7 @@ flowchart LR
 
 ## Общие межпроектные контракты
 
-### `ArchitectureChallenge` (общий контракт с Feynaro)
+### `ArchitectureChallenge` (общий контракт для хост-приложений)
 ```ts
 export type ArchitectureChallengeMode = "refactor" | "design" | "stress-fix";
 

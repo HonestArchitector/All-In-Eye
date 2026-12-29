@@ -8,7 +8,7 @@ Embeddable architecture lab engine extracted from `All-In-Eye-OSS`.
 
 ## Installation
 
-### Local development (Feynaro monorepo / sibling checkout)
+### Local development (sibling host checkout)
 ```json
 {
   "dependencies": {
