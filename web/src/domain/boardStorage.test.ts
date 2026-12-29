@@ -1,0 +1,138 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  MAX_BOARD_JSON_BYTES,
+  parseBoardFromJson,
+  sanitizeColorToken,
+  serializeBoardToJson,
+} from "./boardStorage.ts";
+import type { DraftOverlay } from "./types.ts";
+
+describe("boardStorage", () => {
+  it("round-trips a board preserving mode, simProfile, and edge fields while stripping shareToken", () => {
+    const board: DraftOverlay = {
+      id: "board-lab-1",
+      name: "Lab Architecture",
+      mode: "blank",
+      isShared: true,
+      shareToken: "secret-should-not-export",
+      removedEdges: ["edge:old"],
+      addedContainers: [
+        {
+          id: "c:redis",
+          name: "Redis Cache",
+          kind: "redis",
+          x: 100,
+          y: 200,
+          w: 220,
+          h: 120,
+          simProfile: { capacityRps: 5000, baseLatencyMs: 2, replicas: 2, cacheHitRate: 0.85 },
+        },
+      ],
+      addedNodes: [
+        {
+          id: "n:api",
+          name: "Gateway",
+          kind: "service",
+          x: 40,
+          y: 80,
+          simProfile: { capacityRps: 1200, baseLatencyMs: 12, replicas: 3 },
+        },
+      ],
+      addedEdges: [
+        {
+          id: "e:1",
+          from: "n:api",
+          to: "c:redis",
+          kind: "cache",
+          label: "GET",
+          protocol: "Redis",
+          direction: "out",
+          sync: true,
+          timeoutMs: 150,
+        },
+      ],
+      notes: [{ id: "note:1", text: "Cache read path", x: 10, y: 10 }],
+      positions: { "n:api": { x: 40, y: 80 } },
+    };
+
+    const json = serializeBoardToJson(board);
+    assert.equal(json.includes("secret-should-not-export"), false);
+    assert.equal(json.includes("shareToken"), false);
+
+    const parsed = parseBoardFromJson(json);
+    assert.equal(parsed.id, "board-lab-1");
+    assert.equal(parsed.name, "Lab Architecture");
+    assert.equal(parsed.mode, "blank");
+    assert.equal(parsed.shareToken, undefined);
+    assert.equal(parsed.isShared, undefined);
+    assert.deepEqual(parsed.addedContainers?.[0].simProfile, {
+      capacityRps: 5000,
+      baseLatencyMs: 2,
+      replicas: 2,
+      cacheHitRate: 0.85,
+    });
+    assert.deepEqual(parsed.addedNodes[0].simProfile, {
+      capacityRps: 1200,
+      baseLatencyMs: 12,
+      replicas: 3,
+    });
+    assert.equal(parsed.addedEdges[0].kind, "cache");
+    assert.equal(parsed.addedEdges[0].sync, true);
+    assert.equal(parsed.addedEdges[0].timeoutMs, 150);
+  });
+
+  it("rejects malformed JSON or missing required fields", () => {
+    assert.throws(() => parseBoardFromJson("{not json"), /Invalid board JSON/);
+    assert.throws(() => parseBoardFromJson(JSON.stringify([])), /must be an object/);
+    assert.throws(() => parseBoardFromJson(JSON.stringify({ name: "No ID" })), /id/);
+    assert.throws(() => parseBoardFromJson(JSON.stringify({ id: "x" })), /name/);
+  });
+
+  it("preserves valid teams and interactions while dropping malformed or self-referential entries", () => {
+    const raw = JSON.stringify({
+      id: "board-teams",
+      name: "Teams Board",
+      mode: "standalone",
+      teams: [
+        { id: "t1", name: "Checkout", kind: "stream-aligned", serviceIds: ["svc:a", 123], resourceIds: ["res:x"] },
+        { id: "t2", name: "Platform", kind: "platform" },
+        { id: "bad1", name: "Invalid Kind", kind: "squad", serviceIds: [] },
+        null,
+      ],
+      teamInteractions: [
+        { id: "i1", fromTeamId: "t1", toTeamId: "t2", kind: "x-as-a-service", notes: "API" },
+        { id: "self", fromTeamId: "t1", toTeamId: "t1", kind: "collaboration" },
+        { id: "badKind", fromTeamId: "t1", toTeamId: "t2", kind: "email" },
+      ],
+    });
+    const parsed = parseBoardFromJson(raw);
+    assert.equal(parsed.teams?.length, 2);
+    assert.deepEqual(parsed.teams?.[0].serviceIds, ["svc:a"]);
+    assert.deepEqual(parsed.teams?.[1].serviceIds, []);
+    assert.equal(parsed.teamInteractions?.length, 1);
+    assert.equal(parsed.teamInteractions?.[0].id, "i1");
+  });
+
+  it("strips unsafe colorTokens, drops malformed nodes/positions, rejects __proto__ and oversized JSON", () => {
+    assert.equal(sanitizeColorToken("#10b981"), "#10b981");
+    assert.equal(sanitizeColorToken("var(--aine-accent)"), "var(--aine-accent)");
+    assert.equal(sanitizeColorToken("url(https://evil.example/beacon)"), undefined);
+    assert.equal(sanitizeColorToken("red; background-image: url(x)"), undefined);
+
+    const raw =
+      '{"id":"b-sec","name":"Sec","unexpectedKey":"drop-me","addedNodes":[null,{"id":"n1","name":"bad","kind":"bogus","x":0,"y":0},{"id":"n2","name":"API","kind":"service","x":10,"y":20,"simProfile":{"capacityRps":500,"replicas":2}}],"addedContainers":[{"id":"c1","name":"Bad","kind":"postgres","x":0,"y":0,"w":null,"h":100}],"positions":{"__proto__":{"x":1,"y":2},"constructor":{"x":1,"y":2},"ok":{"x":5,"y":6},"bad":{"x":"NaN","y":0}},"teams":[{"id":"t1","name":"Core","kind":"platform","colorToken":"url(https://evil.example)","serviceIds":[]}]}';
+    const parsed = parseBoardFromJson(raw);
+    assert.equal("unexpectedKey" in parsed, false);
+    assert.equal(parsed.addedNodes.length, 1);
+    assert.equal(parsed.addedNodes[0].id, "n2");
+    assert.equal(parsed.addedContainers?.length, 0);
+    assert.equal(Object.prototype.hasOwnProperty.call(parsed.positions, "__proto__"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(parsed.positions, "constructor"), false);
+    assert.deepEqual(parsed.positions, { ok: { x: 5, y: 6 } });
+    assert.equal(parsed.teams?.[0].colorToken, undefined);
+
+    const huge = " ".repeat(MAX_BOARD_JSON_BYTES + 1);
+    assert.throws(() => parseBoardFromJson(huge), /exceeds maximum size/);
+  });
+});

@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "build:pages": "tsc --noEmit && vite build --mode pages",
+    "build:lab-kit": "vite build --config vite.lab-kit.config.ts && tsc -p tsconfig.lab-kit.json",
     "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {

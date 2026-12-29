@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { autoLayoutDraftOverlay, BOARD_TEMPLATES, snapToGrid } from "./boardTemplates.ts";
+import {
+  autoLayoutDraftOverlay,
+  BOARD_TEMPLATES,
+  findTemplateInsertOrigin,
+  inferDraftEdgeMeta,
+  snapToGrid,
+} from "./boardTemplates.ts";
 import type { DraftOverlay } from "./types.ts";
 
 test("all 4 board templates produce valid connected nodes and edges", () => {
@@ -39,4 +45,88 @@ test("autoLayoutDraftOverlay aligns services, containers, and child resources wi
   assert.equal(laid.addedContainers?.length, 2);
   const [c1, c2] = laid.addedContainers!;
   assert.ok(c2.y >= c1.y + c1.h, "containers should not overlap vertically");
+});
+
+test("autoLayoutDraftOverlay spreads services into layered columns capped at 4 per column", () => {
+  const draft: DraftOverlay = {
+    id: "b2",
+    name: "Layered",
+    mode: "blank",
+    removedEdges: [],
+    addedContainers: [{ id: "c1", name: "PG", kind: "postgres", x: 0, y: 0, w: 220, h: 120 }],
+    addedNodes: [
+      { id: "s1", name: "Gateway", kind: "service", x: 0, y: 0 },
+      { id: "s2", name: "Orders", kind: "service", x: 0, y: 0 },
+      { id: "s3", name: "Billing", kind: "service", x: 0, y: 0 },
+      { id: "s4", name: "Catalog", kind: "service", x: 0, y: 0 },
+      { id: "s5", name: "Auth", kind: "service", x: 0, y: 0 },
+      { id: "s6", name: "Notify", kind: "service", x: 0, y: 0 },
+    ],
+    addedEdges: [
+      { id: "e1", from: "s1", to: "s2" },
+      { id: "e2", from: "s2", to: "s3" },
+    ],
+    notes: [],
+  };
+  const laid = autoLayoutDraftOverlay(draft);
+  const byId = new Map(laid.addedNodes.map((n) => [n.id, n]));
+  assert.ok(byId.get("s2")!.x > byId.get("s1")!.x, "s2 should be right of s1");
+  assert.ok(byId.get("s3")!.x > byId.get("s2")!.x, "s3 should be right of s2");
+  const distinctCols = new Set(laid.addedNodes.map((n) => n.x));
+  assert.ok(distinctCols.size >= 3, "services should occupy multiple columns");
+  const maxNodeRight = Math.max(...laid.addedNodes.map((n) => n.x + 190));
+  assert.ok(laid.addedContainers![0].x >= maxNodeRight, "container should sit to the right of services");
+});
+
+test("findTemplateInsertOrigin places new templates to the right of existing content", () => {
+  const empty: DraftOverlay = {
+    id: "e",
+    name: "Empty",
+    mode: "blank",
+    removedEdges: [],
+    addedNodes: [],
+    addedEdges: [],
+    notes: [],
+  };
+  assert.deepEqual(findTemplateInsertOrigin(empty), { x: 80, y: 80 });
+
+  const populated: DraftOverlay = {
+    id: "p",
+    name: "Populated",
+    mode: "blank",
+    removedEdges: [],
+    addedContainers: [{ id: "c1", name: "DB", kind: "postgres", x: 300, y: 120, w: 240, h: 120 }],
+    addedNodes: [{ id: "s1", name: "API", kind: "service", x: 80, y: 90 }],
+    addedEdges: [],
+    notes: [],
+  };
+  assert.deepEqual(findTemplateInsertOrigin(populated), { x: 620, y: 90 });
+});
+
+test("inferDraftEdgeMeta derives protocol and sync/async from endpoint kinds", () => {
+  const draft: DraftOverlay = {
+    id: "m1",
+    name: "Meta",
+    mode: "blank",
+    removedEdges: [],
+    addedContainers: [
+      { id: "c:pg", name: "PG", kind: "postgres", x: 0, y: 0, w: 200, h: 100 },
+      { id: "c:kafka", name: "Kafka", kind: "kafka", x: 0, y: 0, w: 200, h: 100 },
+      { id: "c:rabbit", name: "Rabbit", kind: "rabbitmq", x: 0, y: 0, w: 200, h: 100 },
+      { id: "c:redis", name: "Redis", kind: "redis", x: 0, y: 0, w: 200, h: 100 },
+    ],
+    addedNodes: [
+      { id: "s1", name: "Orders", kind: "service", x: 0, y: 0 },
+      { id: "s2", name: "Billing", kind: "service", x: 0, y: 0 },
+      { id: "t1", name: "orders.events", kind: "topic", containerId: "c:kafka", x: 0, y: 0 },
+    ],
+    addedEdges: [],
+    notes: [],
+  };
+  assert.deepEqual(inferDraftEdgeMeta("s1", "c:pg", draft), { label: "SQL", protocol: "PostgreSQL", sync: true });
+  assert.deepEqual(inferDraftEdgeMeta("s1", "c:redis", draft), { label: "GET/SET", protocol: "Redis", sync: true });
+  assert.deepEqual(inferDraftEdgeMeta("s1", "t1", draft), { label: "publish", protocol: "Kafka", sync: false });
+  assert.deepEqual(inferDraftEdgeMeta("t1", "s2", draft), { label: "consume", protocol: "Kafka", sync: false });
+  assert.deepEqual(inferDraftEdgeMeta("s1", "c:rabbit", draft), { label: "publish", protocol: "AMQP", sync: false });
+  assert.deepEqual(inferDraftEdgeMeta("s1", "s2", draft), { label: "HTTP", protocol: "HTTP", sync: true });
 });

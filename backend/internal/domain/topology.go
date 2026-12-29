@@ -145,52 +145,106 @@ type NodePosition struct {
 	Y float64 `json:"y"`
 }
 
+// NodeSimProfile holds optional capacity and latency parameters for deterministic stress simulation.
+type NodeSimProfile struct {
+	CapacityRPS   float64 `json:"capacityRps,omitempty"`
+	BaseLatencyMs float64 `json:"baseLatencyMs,omitempty"`
+	Replicas      int     `json:"replicas,omitempty"`
+	CacheHitRate  float64 `json:"cacheHitRate,omitempty"`
+}
+
+// TeamKind classifies a team according to Team Topologies.
+type TeamKind string
+
+const (
+	TeamStreamAligned        TeamKind = "stream-aligned"
+	TeamPlatform             TeamKind = "platform"
+	TeamEnabling             TeamKind = "enabling"
+	TeamComplicatedSubsystem TeamKind = "complicated-subsystem"
+)
+
+// Team models organizational ownership of services and resources for Conway's Law analysis.
+type Team struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Kind        TeamKind `json:"kind"`
+	ColorToken  string   `json:"colorToken,omitempty"`
+	ServiceIDs  []string `json:"serviceIds"`
+	ResourceIDs []string `json:"resourceIds,omitempty"`
+}
+
+// TeamInteractionKind classifies an interaction mode between two teams.
+type TeamInteractionKind string
+
+const (
+	InteractionCollaboration TeamInteractionKind = "collaboration"
+	InteractionXAsAService   TeamInteractionKind = "x-as-a-service"
+	InteractionFacilitating  TeamInteractionKind = "facilitating"
+)
+
+// TeamInteraction declares the intended working mode between two teams.
+type TeamInteraction struct {
+	ID         string              `json:"id"`
+	FromTeamID string              `json:"fromTeamId"`
+	ToTeamID   string              `json:"toTeamId"`
+	Kind       TeamInteractionKind `json:"kind"`
+	Notes      string              `json:"notes,omitempty"`
+}
+
 // DraftOverlay stores an isolated editable board ("As-Is -> To-Be" plan) duplicated from live topology.
 type DraftOverlay struct {
-	ID             string                  `json:"id"`
-	Name            string                  `json:"name"`
-	Mode            string                  `json:"mode,omitempty"` // "fork" (default) | "blank"
-	Status          BoardStatus             `json:"status,omitempty"`
-	IsShared        bool                    `json:"isShared,omitempty"`
-	ShareToken      string                  `json:"shareToken,omitempty"`
-	ShareExpiresAt  *time.Time              `json:"shareExpiresAt,omitempty"`
-	RemovedEdges    []string                `json:"removedEdges"`
-	AddedContainers []DraftContainer        `json:"addedContainers,omitempty"`
-	AddedNodes      []DraftNode             `json:"addedNodes"`
-	AddedEdges      []DraftEdge             `json:"addedEdges"`
-	Notes           []DraftNote             `json:"notes"`
-	Comments        []BoardComment          `json:"comments,omitempty"`
-	Positions       map[string]NodePosition `json:"positions,omitempty"`
-	Revision        int                     `json:"revision,omitempty"`
-	UpdatedAt       time.Time               `json:"updatedAt"`
+	ID               string                  `json:"id"`
+	Name             string                  `json:"name"`
+	Mode             string                  `json:"mode,omitempty"` // "fork" (default) | "blank" | "overlay" | "standalone"
+	Status           BoardStatus             `json:"status,omitempty"`
+	IsShared         bool                    `json:"isShared,omitempty"`
+	ShareToken       string                  `json:"shareToken,omitempty"`
+	ShareExpiresAt   *time.Time              `json:"shareExpiresAt,omitempty"`
+	RemovedEdges     []string                `json:"removedEdges"`
+	AddedContainers  []DraftContainer        `json:"addedContainers,omitempty"`
+	AddedNodes       []DraftNode             `json:"addedNodes"`
+	AddedEdges       []DraftEdge             `json:"addedEdges"`
+	Notes            []DraftNote             `json:"notes"`
+	Comments         []BoardComment          `json:"comments,omitempty"`
+	Positions        map[string]NodePosition `json:"positions,omitempty"`
+	Teams            []Team                  `json:"teams,omitempty"`
+	TeamInteractions []TeamInteraction       `json:"teamInteractions,omitempty"`
+	Revision         int                     `json:"revision,omitempty"`
+	UpdatedAt        time.Time               `json:"updatedAt"`
 }
 
 type DraftContainer struct {
-	ID   string  `json:"id"`
-	Name string  `json:"name"`
-	Kind string  `json:"kind"` // "postgres" | "mysql" | "mongodb" | "redis" | "kafka" | "rabbitmq" | "domain"
-	X    float64 `json:"x"`
-	Y    float64 `json:"y"`
-	W    float64 `json:"w"`
-	H    float64 `json:"h"`
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	Kind       string          `json:"kind"` // "postgres" | "mysql" | "mongodb" | "redis" | "kafka" | "rabbitmq" | "http" | "domain"
+	X          float64         `json:"x"`
+	Y          float64         `json:"y"`
+	W          float64         `json:"w"`
+	H          float64         `json:"h"`
+	SimProfile *NodeSimProfile `json:"simProfile,omitempty"`
 }
 
 type DraftNode struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	Kind        string  `json:"kind"` // "service" | "topic" | "table" | "cache"
-	ContainerID string  `json:"containerId,omitempty"`
-	X           float64 `json:"x"`
-	Y           float64 `json:"y"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Kind        string          `json:"kind"` // "service" | "table" | "topic" | "queue" | "cache" | "endpoint" | "database"
+	ContainerID string          `json:"containerId,omitempty"`
+	X           float64         `json:"x"`
+	Y           float64         `json:"y"`
+	SimProfile  *NodeSimProfile `json:"simProfile,omitempty"`
 }
 
 type DraftEdge struct {
 	ID        string        `json:"id"`
 	From      string        `json:"from"`
 	To        string        `json:"to"`
+	Kind      EdgeKind      `json:"kind,omitempty"`
 	Label     string        `json:"label,omitempty"`
 	Protocol  string        `json:"protocol,omitempty"`
 	Direction EdgeDirection `json:"direction,omitempty"`
+	Sync      *bool         `json:"sync,omitempty"`
+	TimeoutMs float64       `json:"timeoutMs,omitempty"`
 }
 
 type DraftNote struct {

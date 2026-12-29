@@ -12,6 +12,7 @@ web/node_modules/
 web/dist/
 web/dist-pages/
 web/public/playground-data/
+packages/lab-kit/dist/
 *.db
 *.db-wal
 *.db-shm

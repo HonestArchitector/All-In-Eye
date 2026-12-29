@@ -1,16 +1,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, atlasApi, BoardLockedError, RevisionConflictError } from "../api/client";
-import { autoLayoutDraftOverlay, BOARD_TEMPLATES } from "../domain/boardTemplates";
+import { isStaticPlaygroundMode } from "../api/staticPlayground";
+import {
+  deleteLocalBoard,
+  parseBoardFromJson,
+  serializeBoardToJson,
+  stripTransientShareFields,
+  upsertLocalBoard,
+} from "../domain/boardStorage";
+import {
+  autoLayoutDraftOverlay,
+  BOARD_TEMPLATES,
+  findTemplateInsertOrigin,
+  inferDraftEdgeMeta,
+} from "../domain/boardTemplates";
+import {
+  instantiateObjectTemplate,
+  type UserObjectTemplate,
+} from "../domain/userTemplates";
 import { buildForkFromConflict } from "../domain/collaboration";
 import type {
   BoardEditLock,
   BoardPresenceEntry,
   BoardStatus,
+  DraftContainer,
   DraftContainerKind,
+  DraftEdge,
   DraftNode,
   DraftOverlay,
   DraftVersion,
   NodePosition,
+  Team,
+  TeamInteraction,
 } from "../domain/types";
 
 export interface RevisionConflictState {
@@ -319,7 +340,9 @@ export function useBoardState({
     setBoardFuture((f) => [current, ...f]);
     const nextBoards = boardsRef.current.map((b) => (b.id === targetId ? previous : b));
     boardsRef.current = nextBoards;
+    dragStartBoardRef.current = null;
     setBoards(nextBoards);
+    setBoardDirty(true);
   }, [boardPast, readOnly]);
 
   const handleRedoBoard = useCallback(() => {
@@ -336,7 +359,9 @@ export function useBoardState({
     );
     const nextBoards = boardsRef.current.map((b) => (b.id === targetId ? next : b));
     boardsRef.current = nextBoards;
+    dragStartBoardRef.current = null;
     setBoards(nextBoards);
+    setBoardDirty(true);
   }, [boardFuture, readOnly]);
 
   const handleCreateBlankBoard = useCallback(async () => {
@@ -362,10 +387,12 @@ export function useBoardState({
     onClearSelection();
     try {
       const saved = await atlasApi.saveDraft(newBoard);
+      upsertLocalBoard(saved);
       setBoards((prev) => prev.map((b) => (b.id === newBoard.id ? saved : b)));
       showToast(`Created blank board: ${saved.name} — double-click or use left palette`);
-    } catch (err) {
-      showToast(`Created locally (save failed: ${(err as Error).message})`);
+    } catch {
+      upsertLocalBoard(newBoard);
+      showToast(`Created blank board locally: ${newBoard.name}`);
     }
   }, [onClearDiff, onClearFocus, onClearSelection, readOnly, showToast]);
 
@@ -407,7 +434,9 @@ export function useBoardState({
         await atlasApi.deleteDraft(boardId);
         showToast("Board deleted");
       } catch {
-        // ignore if board was never persisted
+        // ignore if board was never persisted on server
+      } finally {
+        deleteLocalBoard(boardId);
       }
     },
     [readOnly, showToast]
@@ -458,12 +487,138 @@ export function useBoardState({
   const handleAddDraftEdge = useCallback(
     (from: string, to: string, label: string) => {
       const id = `draft:edge:${Date.now()}`;
+      updateActiveBoard((prev) => {
+        const inferred = inferDraftEdgeMeta(from, to, prev);
+        const trimmed = label.trim();
+        return {
+          ...prev,
+          addedEdges: [
+            ...prev.addedEdges,
+            {
+              id,
+              from,
+              to,
+              label: trimmed || inferred.label,
+              protocol: inferred.protocol,
+              sync: inferred.sync,
+            },
+          ],
+        };
+      });
+    },
+    [updateActiveBoard]
+  );
+
+  const handleUpdateDraftNode = useCallback(
+    (id: string, patch: Partial<Omit<DraftNode, "id">>) => {
       updateActiveBoard((prev) => ({
         ...prev,
-        addedEdges: [...prev.addedEdges, { id, from, to, label: label || undefined }],
+        addedNodes: prev.addedNodes.map((n) => (n.id === id ? { ...n, ...patch } : n)),
       }));
     },
     [updateActiveBoard]
+  );
+
+  const handleUpdateDraftContainer = useCallback(
+    (id: string, patch: Partial<Omit<DraftContainer, "id">>) => {
+      updateActiveBoard((prev) => ({
+        ...prev,
+        addedContainers: (prev.addedContainers ?? []).map((c) =>
+          c.id === id ? { ...c, ...patch } : c
+        ),
+      }));
+    },
+    [updateActiveBoard]
+  );
+
+  const handleUpdateDraftEdge = useCallback(
+    (id: string, patch: Partial<Omit<DraftEdge, "id">>) => {
+      updateActiveBoard((prev) => ({
+        ...prev,
+        addedEdges: prev.addedEdges.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+      }));
+    },
+    [updateActiveBoard]
+  );
+
+  const handleUpdateDraftNote = useCallback(
+    (id: string, text: string) => {
+      updateActiveBoard((prev) => ({
+        ...prev,
+        notes: prev.notes.map((n) => (n.id === id ? { ...n, text } : n)),
+      }));
+    },
+    [updateActiveBoard]
+  );
+
+  const handleExportBoardJson = useCallback(() => {
+    const targetId = activeBoardIdRef.current;
+    if (!targetId) return;
+    const targetBoard = boardsRef.current.find((b) => b.id === targetId);
+    if (!targetBoard) return;
+    const json = serializeBoardToJson(targetBoard);
+    const slug =
+      targetBoard.name
+        .toLowerCase()
+        .replace(/[^a-z0-9а-яё]+/gi, "-")
+        .replace(/^-+|-+$/g, "") || targetBoard.id;
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${slug}.board.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast(`Exported "${targetBoard.name}" to JSON`);
+  }, [showToast]);
+
+  const handleImportBoardJson = useCallback(
+    async (rawJson: string) => {
+      if (readOnly) return;
+      let parsed: DraftOverlay;
+      try {
+        parsed = parseBoardFromJson(rawJson);
+      } catch (err) {
+        showToast(`Import failed: ${(err as Error).message}`);
+        return;
+      }
+      const existingIds = new Set(boardsRef.current.map((b) => b.id));
+      const safeIdRe = /^[a-zA-Z0-9._:-]{1,128}$/;
+      const needsFreshId = !safeIdRe.test(parsed.id) || existingIds.has(parsed.id);
+      const board: DraftOverlay = {
+        ...stripTransientShareFields(parsed),
+        id: needsFreshId
+          ? `board-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+          : parsed.id,
+        revision: undefined,
+      };
+
+      const nextBoards = [board, ...boardsRef.current];
+      boardsRef.current = nextBoards;
+      setBoards(nextBoards);
+      setActiveBoardId(board.id);
+      onClearDiff();
+      onClearFocus();
+      onClearSelection();
+      const stored = upsertLocalBoard(board);
+      try {
+        const saved = await atlasApi.saveDraft(board);
+        upsertLocalBoard(saved);
+        setBoards((prev) => prev.map((b) => (b.id === board.id ? saved : b)));
+        showToast(`Imported board "${saved.name}"`);
+      } catch (err) {
+        if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+          showToast(`Imported locally (server rejected: ${err.message})`);
+        } else if (!stored) {
+          showToast(`Imported "${board.name}" in memory (browser storage full)`);
+        } else {
+          showToast(`Imported board locally: "${board.name}"`);
+        }
+      }
+    },
+    [onClearDiff, onClearFocus, onClearSelection, readOnly, showToast]
   );
 
   const handleSaveBoard = useCallback(async () => {
@@ -473,10 +628,23 @@ export function useBoardState({
     const targetBoard = boardsRef.current.find((b) => b.id === targetId);
     if (!targetBoard) return;
     const savedAtSeq = editSeqRef.current;
+    if (isStaticPlaygroundMode()) {
+      const stored = upsertLocalBoard(targetBoard);
+      if (stored) {
+        if (activeBoardIdRef.current === targetId && editSeqRef.current === savedAtSeq) {
+          setBoardDirty(false);
+        }
+        showToast("Saved board locally (browser storage)");
+      } else {
+        showToast("Save failed: browser storage is full");
+      }
+      return;
+    }
     setSavingBoard(true);
     try {
-      const { shareToken: _st, isShared: _is, ...cleanBoard } = targetBoard;
+      const cleanBoard = stripTransientShareFields(targetBoard);
       const saved = await atlasApi.saveDraft(cleanBoard);
+      upsertLocalBoard(saved);
       const stillSameBoard = activeBoardIdRef.current === targetId;
       const editedDuringSave = editSeqRef.current !== savedAtSeq;
       if (!editedDuringSave) {
@@ -502,8 +670,18 @@ export function useBoardState({
       } else if (err instanceof ApiError && err.status === 401 && localAuthEnabled) {
         heartbeatStoppedRef.current = true;
         onAuthExpiredRef.current?.();
+      } else if (err instanceof ApiError) {
+        showToast(`Save failed (${err.status}): ${err.message}`);
       } else {
-        showToast(`Save failed: ${(err as Error).message}`);
+        const stored = upsertLocalBoard(targetBoard);
+        if (stored) {
+          if (activeBoardIdRef.current === targetId && editSeqRef.current === savedAtSeq) {
+            setBoardDirty(false);
+          }
+          showToast("Saved board locally (browser storage)");
+        } else {
+          showToast("Save failed: server unreachable and browser storage is full");
+        }
       }
     } finally {
       setSavingBoard(false);
@@ -555,8 +733,27 @@ export function useBoardState({
       const current = targetId ? boardsRef.current.find((b) => b.id === targetId) : undefined;
       if (!tpl || !current) return;
       const suffix = String(Date.now()).slice(-5);
-      const offsetY = 80 + (current.addedNodes.length % 4) * 32;
-      const built = tpl.build(80, offsetY, suffix);
+      const origin = findTemplateInsertOrigin(current);
+      const built = tpl.build(origin.x, origin.y, suffix);
+      updateActiveBoard((prev) => ({
+        ...prev,
+        addedContainers: [...(prev.addedContainers ?? []), ...built.containers],
+        addedNodes: [...prev.addedNodes, ...built.nodes],
+        addedEdges: [...prev.addedEdges, ...built.edges],
+      }));
+      showToast(`Inserted template: ${tpl.name}`);
+    },
+    [showToast, updateActiveBoard]
+  );
+
+  const handleInsertUserTemplate = useCallback(
+    (tpl: UserObjectTemplate) => {
+      const targetId = activeBoardIdRef.current;
+      const current = targetId ? boardsRef.current.find((b) => b.id === targetId) : undefined;
+      if (!current) return;
+      const suffix = String(Date.now()).slice(-5);
+      const origin = findTemplateInsertOrigin(current);
+      const built = instantiateObjectTemplate(tpl, origin.x, origin.y, suffix);
       updateActiveBoard((prev) => ({
         ...prev,
         addedContainers: [...(prev.addedContainers ?? []), ...built.containers],
@@ -577,6 +774,8 @@ export function useBoardState({
       addedEdges: [],
       notes: [],
       positions: {},
+      teams: [],
+      teamInteractions: [],
     }));
     showToast("Board edits cleared");
   }, [showToast, updateActiveBoard]);
@@ -588,9 +787,21 @@ export function useBoardState({
     const targetBoard = boardsRef.current.find((b) => b.id === targetId);
     if (!targetBoard) return;
     const savedAtSeq = editSeqRef.current;
+    if (isStaticPlaygroundMode()) {
+      const stored = upsertLocalBoard(targetBoard);
+      if (stored) {
+        if (activeBoardIdRef.current === targetId && editSeqRef.current === savedAtSeq) {
+          setBoardDirty(false);
+        }
+        showToast("Saved board locally (browser storage)");
+      } else {
+        showToast("Save failed: browser storage is full");
+      }
+      return;
+    }
     setSavingBoard(true);
     try {
-      const { shareToken: _st, isShared: _is, ...cleanBoard } = targetBoard;
+      const cleanBoard = stripTransientShareFields(targetBoard);
       await atlasApi.saveDraft(cleanBoard);
       const stillSameBoard = activeBoardIdRef.current === targetId;
       const editedDuringSave = editSeqRef.current !== savedAtSeq;
@@ -828,6 +1039,20 @@ export function useBoardState({
     [boardVersions, localAuthEnabled, readOnly, showToast]
   );
 
+  const updateBoardTeams = useCallback(
+    (teams: Team[], teamInteractions: TeamInteraction[]) => {
+      updateActiveBoard(
+        (prev) => ({
+          ...prev,
+          teams,
+          teamInteractions,
+        }),
+        true
+      );
+    },
+    [updateActiveBoard]
+  );
+
   return {
     boards,
     setBoards,
@@ -844,6 +1069,7 @@ export function useBoardState({
     revisionConflict,
     confirmLeaveDirtyBoard,
     updateActiveBoard,
+    updateBoardTeams,
     handleUndoBoard,
     handleRedoBoard,
     handleMoveNode,
@@ -852,9 +1078,16 @@ export function useBoardState({
     handleAddDraftContainerAt,
     handleAddDraftNoteAt,
     handleAddDraftEdge,
+    handleUpdateDraftNode,
+    handleUpdateDraftContainer,
+    handleUpdateDraftEdge,
+    handleUpdateDraftNote,
+    handleExportBoardJson,
+    handleImportBoardJson,
     handleToggleRemoveEdge,
     handleAutoLayoutBoard,
     handleInsertTemplate,
+    handleInsertUserTemplate,
     handleSaveBoard,
     handleClearBoard,
     handleResetBoardPositions,

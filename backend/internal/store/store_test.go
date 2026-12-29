@@ -288,3 +288,202 @@ func TestApplyBatchMergesServiceCatalog(t *testing.T) {
 		t.Fatalf("existing catalog fields were clobbered: %+v", cat)
 	}
 }
+
+func TestDraftOverlaySimProfileAndEdgeFieldsRoundTrip(t *testing.T) {
+	repo, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	ctx := WithWorkspace(context.Background(), domain.DefaultWorkspaceID)
+	syncFalse := false
+	syncTrue := true
+
+	draft := domain.DraftOverlay{
+		ID:           "board-sim-1",
+		Name:         "Standalone Lab",
+		Mode:         "standalone",
+		RemovedEdges: []string{},
+		AddedContainers: []domain.DraftContainer{
+			{
+				ID:   "c:redis",
+				Name: "Redis",
+				Kind: "redis",
+				X:    100,
+				Y:    100,
+				W:    220,
+				H:    120,
+				SimProfile: &domain.NodeSimProfile{
+					CapacityRPS:   5000,
+					BaseLatencyMs: 2.5,
+					Replicas:      2,
+					CacheHitRate:  0.8,
+				},
+			},
+		},
+		AddedNodes: []domain.DraftNode{
+			{
+				ID:   "n:api",
+				Name: "API Gateway",
+				Kind: "service",
+				X:    10,
+				Y:    20,
+				SimProfile: &domain.NodeSimProfile{
+					CapacityRPS:   1000,
+					BaseLatencyMs: 15,
+					Replicas:      3,
+				},
+			},
+			{ID: "n:q", Name: "jobs", Kind: "queue", X: 30, Y: 40},
+			{ID: "n:ep", Name: "/orders", Kind: "endpoint", X: 50, Y: 60},
+			{ID: "n:db", Name: "main_db", Kind: "database", X: 70, Y: 80},
+		},
+		AddedEdges: []domain.DraftEdge{
+			{
+				ID:        "e:sync",
+				From:      "n:api",
+				To:        "c:redis",
+				Kind:      domain.EdgeCache,
+				Label:     "GET",
+				Protocol:  "Redis",
+				Direction: domain.DirectionOut,
+				Sync:      &syncTrue,
+				TimeoutMs: 120,
+			},
+			{
+				ID:        "e:async",
+				From:      "n:api",
+				To:        "n:q",
+				Kind:      domain.EdgeQueue,
+				Protocol:  "AMQP",
+				Direction: domain.DirectionOut,
+				Sync:      &syncFalse,
+			},
+		},
+		Notes: []domain.DraftNote{},
+	}
+
+	if err := repo.SaveDraft(ctx, draft); err != nil {
+		t.Fatalf("save draft: %v", err)
+	}
+	got, err := repo.GetDraft(ctx, "board-sim-1")
+	if err != nil {
+		t.Fatalf("get draft: %v", err)
+	}
+	if got.Mode != "standalone" {
+		t.Fatalf("expected mode=standalone, got %q", got.Mode)
+	}
+	if got.AddedContainers[0].SimProfile == nil || got.AddedContainers[0].SimProfile.CacheHitRate != 0.8 {
+		t.Fatalf("container simProfile lost: %+v", got.AddedContainers[0].SimProfile)
+	}
+	if got.AddedNodes[0].SimProfile == nil || got.AddedNodes[0].SimProfile.Replicas != 3 {
+		t.Fatalf("node simProfile lost: %+v", got.AddedNodes[0].SimProfile)
+	}
+	if len(got.AddedNodes) != 4 || got.AddedNodes[1].Kind != "queue" || got.AddedNodes[2].Kind != "endpoint" || got.AddedNodes[3].Kind != "database" {
+		t.Fatalf("extended draft node kinds lost: %+v", got.AddedNodes)
+	}
+	if got.AddedEdges[0].Kind != domain.EdgeCache || got.AddedEdges[0].Sync == nil || !*got.AddedEdges[0].Sync || got.AddedEdges[0].TimeoutMs != 120 {
+		t.Fatalf("edge sync fields lost: %+v", got.AddedEdges[0])
+	}
+	if got.AddedEdges[1].Kind != domain.EdgeQueue || got.AddedEdges[1].Sync == nil || *got.AddedEdges[1].Sync {
+		t.Fatalf("edge async fields lost: %+v", got.AddedEdges[1])
+	}
+}
+
+func TestDraftTeamTopologiesRoundTrip(t *testing.T) {
+	repo, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	ctx := WithWorkspace(context.Background(), domain.DefaultWorkspaceID)
+	draft := domain.DraftOverlay{
+		ID:           "board-teams-1",
+		Name:         "Team Topologies Board",
+		Mode:         "standalone",
+		RemovedEdges: []string{},
+		AddedNodes:   []domain.DraftNode{},
+		AddedEdges:   []domain.DraftEdge{},
+		Notes:        []domain.DraftNote{},
+		Teams: []domain.Team{
+			{
+				ID:          "team:checkout",
+				Name:        "Checkout",
+				Description: "Owns checkout flow",
+				Kind:        domain.TeamStreamAligned,
+				ColorToken:  "#3b82f6",
+				ServiceIDs:  []string{"svc:orders", "svc:cart"},
+				ResourceIDs: []string{"res:orders_tbl"},
+			},
+			{
+				ID:         "team:platform",
+				Name:       "Core Platform",
+				Kind:       domain.TeamPlatform,
+				ServiceIDs: []string{"svc:auth"},
+			},
+			{
+				ID:         "team:enablement",
+				Name:       "DevEx",
+				Kind:       domain.TeamEnabling,
+				ServiceIDs: []string{},
+			},
+			{
+				ID:         "team:pricing",
+				Name:       "Pricing Engine",
+				Kind:       domain.TeamComplicatedSubsystem,
+				ServiceIDs: []string{"svc:ml-pricing"},
+			},
+		},
+		TeamInteractions: []domain.TeamInteraction{
+			{
+				ID:         "ti:1",
+				FromTeamID: "team:checkout",
+				ToTeamID:   "team:platform",
+				Kind:       domain.InteractionXAsAService,
+				Notes:      "Auth tokens API",
+			},
+			{
+				ID:         "ti:2",
+				FromTeamID: "team:checkout",
+				ToTeamID:   "team:pricing",
+				Kind:       domain.InteractionCollaboration,
+				Notes:      "Q1 dynamic discount rollout",
+			},
+			{
+				ID:         "ti:3",
+				FromTeamID: "team:enablement",
+				ToTeamID:   "team:checkout",
+				Kind:       domain.InteractionFacilitating,
+				Notes:      "Observability onboarding",
+			},
+		},
+	}
+
+	if err := repo.SaveDraft(ctx, draft); err != nil {
+		t.Fatalf("save draft with teams: %v", err)
+	}
+	got, err := repo.GetDraft(ctx, "board-teams-1")
+	if err != nil {
+		t.Fatalf("get draft with teams: %v", err)
+	}
+	if len(got.Teams) != 4 {
+		t.Fatalf("expected 4 teams, got %d: %+v", len(got.Teams), got.Teams)
+	}
+	if got.Teams[0].Kind != domain.TeamStreamAligned || got.Teams[0].ColorToken != "#3b82f6" || len(got.Teams[0].ServiceIDs) != 2 || len(got.Teams[0].ResourceIDs) != 1 {
+		t.Fatalf("stream-aligned team fields lost: %+v", got.Teams[0])
+	}
+	if got.Teams[1].Kind != domain.TeamPlatform || got.Teams[2].Kind != domain.TeamEnabling || got.Teams[3].Kind != domain.TeamComplicatedSubsystem {
+		t.Fatalf("team kinds lost: %+v", got.Teams)
+	}
+	if len(got.TeamInteractions) != 3 {
+		t.Fatalf("expected 3 team interactions, got %d: %+v", len(got.TeamInteractions), got.TeamInteractions)
+	}
+	if got.TeamInteractions[0].Kind != domain.InteractionXAsAService || got.TeamInteractions[0].Notes != "Auth tokens API" {
+		t.Fatalf("interaction 0 lost: %+v", got.TeamInteractions[0])
+	}
+	if got.TeamInteractions[1].Kind != domain.InteractionCollaboration || got.TeamInteractions[2].Kind != domain.InteractionFacilitating {
+		t.Fatalf("interaction kinds lost: %+v", got.TeamInteractions)
+	}
+}

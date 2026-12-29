@@ -1,4 +1,4 @@
-import type { DraftContainer, DraftEdge, DraftNode, DraftOverlay } from "./types.ts";
+import type { DraftContainer, DraftEdge, DraftNode, DraftOverlay, Topology } from "./types.ts";
 
 export interface BoardTemplate {
   id: string;
@@ -62,9 +62,9 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
           { id: consId, name: "Billing Service", kind: "service", x: x + 496, y: y - 16 },
         ],
         edges: [
-          { id: `draft:e1-${s}`, from: prodId, to: outboxId, label: "INSERT", protocol: "PostgreSQL" },
-          { id: `draft:e2-${s}`, from: outboxId, to: topicId, label: "relay", protocol: "CDC" },
-          { id: `draft:e3-${s}`, from: topicId, to: consId, label: "consume", protocol: "Kafka" },
+          { id: `draft:e1-${s}`, from: prodId, to: outboxId, label: "INSERT", protocol: "PostgreSQL", sync: true },
+          { id: `draft:e2-${s}`, from: outboxId, to: topicId, label: "relay", protocol: "CDC", sync: false },
+          { id: `draft:e3-${s}`, from: topicId, to: consId, label: "consume", protocol: "Kafka", sync: false },
         ],
       };
     },
@@ -115,9 +115,9 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
           { id: w2Id, name: "Payment Worker", kind: "service", x: x + 492, y: y + 112 },
         ],
         edges: [
-          { id: `draft:e1-${s}`, from: orchId, to: cmdTopicId, label: "publish", protocol: "Kafka" },
-          { id: `draft:e2-${s}`, from: cmdTopicId, to: w1Id, label: "consume", protocol: "Kafka" },
-          { id: `draft:e3-${s}`, from: cmdTopicId, to: w2Id, label: "consume", protocol: "Kafka" },
+          { id: `draft:e1-${s}`, from: orchId, to: cmdTopicId, label: "publish", protocol: "Kafka", sync: false },
+          { id: `draft:e2-${s}`, from: cmdTopicId, to: w1Id, label: "consume", protocol: "Kafka", sync: false },
+          { id: `draft:e3-${s}`, from: cmdTopicId, to: w2Id, label: "consume", protocol: "Kafka", sync: false },
         ],
       };
     },
@@ -132,8 +132,35 @@ export function snapToGrid(value: number, gridSize = 16): number {
 }
 
 /**
- * Pure helper: cleanly arranges manual draft nodes & containers into aligned columns
- * (Services left, Infrastructure containers/resources center, Notes right).
+ * Pure helper: computes a non-overlapping top-left insertion point for a new template
+ * to the right of existing manual draft nodes and containers.
+ */
+export function findTemplateInsertOrigin(board: DraftOverlay): { x: number; y: number } {
+  const nodes = board.addedNodes ?? [];
+  const containers = board.addedContainers ?? [];
+  if (nodes.length === 0 && containers.length === 0) {
+    return { x: 80, y: 80 };
+  }
+  let maxX = -Infinity;
+  let minY = Infinity;
+  for (const n of nodes) {
+    maxX = Math.max(maxX, n.x + 190);
+    minY = Math.min(minY, n.y);
+  }
+  for (const c of containers) {
+    maxX = Math.max(maxX, c.x + (c.w ?? 240));
+    minY = Math.min(minY, c.y);
+  }
+  return {
+    x: Math.round(maxX + 80),
+    y: Math.round(Math.max(80, minY)),
+  };
+}
+
+/**
+ * Pure helper: cleanly arranges manual draft nodes & containers into layered columns
+ * (Services left-to-right by edge depth, capped at 4 per column; Infrastructure containers/resources
+ * to the right; Notes furthest right).
  */
 export function autoLayoutDraftOverlay(draft: DraftOverlay): DraftOverlay {
   const containers = (draft.addedContainers ?? []).map((c) => ({ ...c }));
@@ -143,17 +170,92 @@ export function autoLayoutDraftOverlay(draft: DraftOverlay): DraftOverlay {
   const services = nodes.filter((n) => n.kind === "service" && !n.containerId);
   const looseResources = nodes.filter((n) => n.kind !== "service" && !n.containerId);
 
-  services.forEach((s, idx) => {
-    s.x = 80;
-    s.y = 80 + idx * 96;
+  const serviceIds = new Set(services.map((s) => s.id));
+  const incoming = new Map<string, string[]>();
+  const outgoing = new Map<string, string[]>();
+  const inDegree = new Map<string, number>();
+  for (const s of services) {
+    incoming.set(s.id, []);
+    outgoing.set(s.id, []);
+    inDegree.set(s.id, 0);
+  }
+  for (const e of draft.addedEdges ?? []) {
+    if (serviceIds.has(e.from) && serviceIds.has(e.to) && e.from !== e.to) {
+      outgoing.get(e.from)!.push(e.to);
+      incoming.get(e.to)!.push(e.from);
+      inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
+    }
+  }
+
+  // Deterministic topological depth (Kahn's algorithm; cycles fall back to depth 0 or max predecessor + 1)
+  const depthById = new Map<string, number>();
+  const queue: string[] = [];
+  for (const s of services) {
+    if ((inDegree.get(s.id) ?? 0) === 0) {
+      depthById.set(s.id, 0);
+      queue.push(s.id);
+    }
+  }
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    const d = depthById.get(id) ?? 0;
+    for (const nxt of outgoing.get(id) ?? []) {
+      const nextDepth = Math.max(depthById.get(nxt) ?? 0, d + 1);
+      depthById.set(nxt, nextDepth);
+      const rem = (inDegree.get(nxt) ?? 1) - 1;
+      inDegree.set(nxt, rem);
+      if (rem === 0) queue.push(nxt);
+    }
+  }
+  for (const s of services) {
+    if (!depthById.has(s.id)) {
+      let maxPred = -1;
+      for (const p of incoming.get(s.id) ?? []) {
+        if (depthById.has(p)) maxPred = Math.max(maxPred, depthById.get(p)!);
+      }
+      depthById.set(s.id, maxPred + 1);
+    }
+  }
+
+  // Group services by depth and split any layer taller than MAX_PER_COL into adjacent columns
+  const MAX_PER_COL = 4;
+  const COL_GAP = 250;
+  const ROW_GAP = 104;
+  const START_X = 80;
+  const START_Y = 80;
+
+  const byDepth = new Map<number, typeof services>();
+  for (const s of services) {
+    const d = depthById.get(s.id) ?? 0;
+    const list = byDepth.get(d) ?? [];
+    list.push(s);
+    byDepth.set(d, list);
+  }
+
+  const columns: Array<typeof services> = [];
+  const sortedDepths = [...byDepth.keys()].sort((a, b) => a - b);
+  for (const d of sortedDepths) {
+    const group = byDepth.get(d)!;
+    for (let i = 0; i < group.length; i += MAX_PER_COL) {
+      columns.push(group.slice(i, i + MAX_PER_COL));
+    }
+  }
+
+  columns.forEach((col, colIdx) => {
+    col.forEach((s, rowIdx) => {
+      s.x = START_X + colIdx * COL_GAP;
+      s.y = START_Y + rowIdx * ROW_GAP;
+    });
   });
 
+  const containersX = columns.length > 0 ? START_X + columns.length * COL_GAP : START_X;
   let containerY = 64;
+  let maxContainerRight = containersX;
   for (const c of containers) {
     const children = nodes.filter((n) => n.containerId === c.id);
     const cols = Math.max(1, Math.min(2, children.length));
     const rows = Math.max(1, Math.ceil(children.length / cols));
-    c.x = 336;
+    c.x = containersX;
     c.y = containerY;
     c.w = Math.max(216, cols * 184 + 32);
     c.h = Math.max(112, 48 + rows * 76 + 16);
@@ -163,18 +265,20 @@ export function autoLayoutDraftOverlay(draft: DraftOverlay): DraftOverlay {
       child.x = c.x + 16 + col * 184;
       child.y = c.y + 44 + row * 76;
     });
+    maxContainerRight = Math.max(maxContainerRight, c.x + c.w);
     containerY += c.h + 32;
   }
 
   looseResources.forEach((r, idx) => {
-    r.x = 352;
+    r.x = containersX + 16;
     r.y = containerY + idx * 88;
   });
 
-  const notesX = containers.length > 0 ? 640 : 352;
+  const hasInfra = containers.length > 0 || looseResources.length > 0;
+  const notesX = hasInfra ? Math.max(maxContainerRight, containersX + 200) + 64 : containersX;
   notes.forEach((note, idx) => {
     note.x = notesX;
-    note.y = 80 + idx * 84;
+    note.y = START_Y + idx * 84;
   });
 
   return {
@@ -183,4 +287,60 @@ export function autoLayoutDraftOverlay(draft: DraftOverlay): DraftOverlay {
     addedNodes: nodes,
     notes,
   };
+}
+
+/**
+ * Pure helper: infers sensible default label, protocol, and sync/async semantics
+ * when a user draws a new edge between two nodes/containers on a board.
+ */
+export function inferDraftEdgeMeta(
+  fromId: string,
+  toId: string,
+  board: DraftOverlay,
+  topology?: Topology
+): { label: string; protocol: string; sync: boolean } {
+  const resolveKind = (id: string): string | undefined => {
+    const dn = board.addedNodes.find((n) => n.id === id);
+    if (dn) return dn.kind;
+    const dc = (board.addedContainers ?? []).find((c) => c.id === id);
+    if (dc) return dc.kind;
+    if (topology) {
+      if (topology.services.some((s) => s.id === id)) return "service";
+      for (const c of topology.containers) {
+        if (c.id === id) return c.kind;
+        const r = c.resources.find((res) => res.id === id);
+        if (r) return r.kind;
+      }
+    }
+    return undefined;
+  };
+
+  const fromKind = resolveKind(fromId);
+  const toKind = resolveKind(toId);
+
+  if (toKind === "postgres" || toKind === "table" || toKind === "database") {
+    return { label: "SQL", protocol: "PostgreSQL", sync: true };
+  }
+  if (toKind === "mysql") {
+    return { label: "SQL", protocol: "MySQL", sync: true };
+  }
+  if (toKind === "mongodb") {
+    return { label: "Query", protocol: "MongoDB", sync: true };
+  }
+  if (toKind === "redis" || toKind === "cache") {
+    return { label: "GET/SET", protocol: "Redis", sync: true };
+  }
+  if (toKind === "kafka" || toKind === "topic") {
+    return { label: "publish", protocol: "Kafka", sync: false };
+  }
+  if (toKind === "rabbitmq" || toKind === "queue") {
+    return { label: "publish", protocol: "AMQP", sync: false };
+  }
+  if (fromKind === "kafka" || fromKind === "topic") {
+    return { label: "consume", protocol: "Kafka", sync: false };
+  }
+  if (fromKind === "rabbitmq" || fromKind === "queue") {
+    return { label: "consume", protocol: "AMQP", sync: false };
+  }
+  return { label: "HTTP", protocol: "HTTP", sync: true };
 }

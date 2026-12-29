@@ -1,0 +1,31 @@
+{
+  "name": "@all-in-eye/lab-kit",
+  "version": "0.2.0",
+  "description": "Private embeddable architecture workbench, deterministic stress-test engine, and service drilldown kit from All-In-Eye.",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/types/lab-kit/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/lab-kit/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./styles.css": "./dist/styles.css"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com",
+    "access": "restricted"
+  }
+}

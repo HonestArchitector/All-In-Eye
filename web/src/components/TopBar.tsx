@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { MAX_BOARD_JSON_BYTES } from "../domain/boardStorage";
 import type { DomainSummary, TimeWindow } from "../domain/domains";
 import { getInitials } from "../domain/collaboration";
 import type { AuthMe, DraftOverlay, ScrapeTargetStatus, TopologySnapshotMeta, UserFlow, Workspace } from "../domain/types";
@@ -41,12 +42,18 @@ interface TopBarProps {
   onSelectBoard: (boardId: string) => void;
   onDuplicateLive: () => void;
   onCreateBlankBoard: () => void;
+  onImportBoardJson?: (rawJson: string) => void;
   onDeleteBoard: (boardId: string) => void;
   liveRefresh: boolean;
   onToggleLiveRefresh: () => void;
   heuristicsEnabled: boolean;
   findingsCount: number;
   onToggleHeuristics: () => void;
+  stressEnabled?: boolean;
+  onToggleStress?: () => void;
+  teamsEnabled?: boolean;
+  teamsCount?: number;
+  onToggleTeams?: () => void;
   scrapeStatuses: ScrapeTargetStatus[];
   onRunScrapers: () => void;
   releaseSnapshots: TopologySnapshotMeta[];
@@ -54,6 +61,7 @@ interface TopBarProps {
   hasLiveDrift?: boolean;
   onCreateReleaseSnapshot: (label: string) => void;
   onCompareReleaseSnapshot: (snapshotId: string) => void;
+  onComparePair?: (fromKey: string, toKey: string) => void;
   onDeleteReleaseSnapshot: (snapshotId: string) => void;
   onExitDiff: () => void;
   onOpenChangeFeed?: () => void;
@@ -88,6 +96,7 @@ interface TopBarProps {
   onOpenTeamSettings?: () => void;
   onSignOut?: () => void;
   isEmpty?: boolean;
+  isLiveEmpty?: boolean;
   isBlankBoard?: boolean;
   isBusy: boolean;
 }
@@ -111,12 +120,18 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectBoard,
   onDuplicateLive,
   onCreateBlankBoard,
+  onImportBoardJson,
   onDeleteBoard,
   liveRefresh,
   onToggleLiveRefresh,
   heuristicsEnabled,
   findingsCount,
   onToggleHeuristics,
+  stressEnabled = false,
+  onToggleStress,
+  teamsEnabled = false,
+  teamsCount = 0,
+  onToggleTeams,
   scrapeStatuses,
   onRunScrapers,
   releaseSnapshots,
@@ -124,6 +139,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   hasLiveDrift = false,
   onCreateReleaseSnapshot,
   onCompareReleaseSnapshot,
+  onComparePair,
   onDeleteReleaseSnapshot,
   onExitDiff,
   onOpenChangeFeed,
@@ -158,11 +174,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenTeamSettings,
   onSignOut,
   isEmpty = false,
+  isLiveEmpty = false,
   isBlankBoard = false,
   isBusy,
 }) => {
   const [openMenu, setOpenMenu] = useState<"spaces" | "export" | "sources" | "diff" | "view" | "flows" | "user" | null>(null);
   const [snapshotLabel, setSnapshotLabel] = useState("");
+  const [diffFromKey, setDiffFromKey] = useState("");
+  const [diffToKey, setDiffToKey] = useState("");
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const [editingBoardName, setEditingBoardName] = useState(false);
   const [boardNameDraft, setBoardNameDraft] = useState("");
@@ -170,13 +189,24 @@ export const TopBar: React.FC<TopBarProps> = ({
   const k8sInputRef = useRef<HTMLInputElement | null>(null);
   const codeownersInputRef = useRef<HTMLInputElement | null>(null);
   const catalogInputRef = useRef<HTMLInputElement | null>(null);
+  const boardImportInputRef = useRef<HTMLInputElement | null>(null);
   const barRef = useRef<HTMLElement | null>(null);
 
   const canEdit = !playgroundMode && (!authMe || authMe.role === "editor" || authMe.role === "admin");
   const isAdmin = !playgroundMode && (!authMe || authMe.role === "admin");
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
   const activeBoard = boards.find((b) => b.id === activeBoardId) ?? null;
-  const isMapLensActive = !heuristicsEnabled && !activeFlowId && !activeDiffLabel;
+  const diffOptions = [
+    ...(!isLiveEmpty ? [{ key: "live", label: "Live Architecture" }] : []),
+    ...boards.map((b) => ({ key: `board:${b.id}`, label: `Board: ${b.name}` })),
+  ];
+  const resolvedDiffFrom = diffOptions.some((o) => o.key === diffFromKey)
+    ? diffFromKey
+    : (diffOptions[0]?.key ?? "");
+  const resolvedDiffTo = diffOptions.some((o) => o.key === diffToKey)
+    ? diffToKey
+    : (diffOptions.find((o) => o.key !== resolvedDiffFrom)?.key ?? diffOptions[0]?.key ?? "");
+  const isMapLensActive = !heuristicsEnabled && !stressEnabled && !teamsEnabled && !activeFlowId && !activeDiffLabel;
 
   useEffect(() => {
     setEditingBoardName(false);
@@ -262,6 +292,8 @@ export const TopBar: React.FC<TopBarProps> = ({
       return;
     }
     if (heuristicsEnabled) onToggleHeuristics();
+    if (stressEnabled && onToggleStress) onToggleStress();
+    if (teamsEnabled && onToggleTeams) onToggleTeams();
     if (activeFlowId) onSelectFlow(null);
     if (activeDiffLabel) onExitDiff();
   };
@@ -396,22 +428,40 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <div
                       key={board.id}
                       className={`dropdown-item ${activeBoardId === board.id ? "dropdown-item-active" : ""}`}
-                      onClick={() => {
-                        onSelectBoard(board.id);
-                        setOpenMenu(null);
-                      }}
+                      style={{ padding: 0 }}
                     >
-                      <span className="dropdown-item-lead">
+                      <button
+                        type="button"
+                        className="dropdown-item-lead"
+                        style={{
+                          flex: 1,
+                          border: "none",
+                          background: "transparent",
+                          color: "inherit",
+                          padding: "7px 10px",
+                          cursor: "pointer",
+                          textAlign: "left",
+                        }}
+                        onClick={() => {
+                          onSelectBoard(board.id);
+                          setOpenMenu(null);
+                        }}
+                      >
                         <BoardIcon size={13} color="var(--accent)" />
                         <span>{board.name}</span>
-                      </span>
+                      </button>
                       {canEdit && (
                         <button
+                          type="button"
                           className="space-tab-close"
-                          title="Delete board"
+                          style={{ marginRight: 6 }}
+                          title={`Delete board "${board.name}"`}
+                          aria-label={`Delete board ${board.name}`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            onDeleteBoard(board.id);
+                            if (window.confirm(`Delete board "${board.name}"?`)) {
+                              onDeleteBoard(board.id);
+                            }
                           }}
                         >
                           ×
@@ -450,6 +500,19 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span>+ New Blank Board</span>
                     <span className="dropdown-hint">Scratch</span>
                   </button>
+                  {onImportBoardJson && (
+                    <button
+                      className="dropdown-item"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        boardImportInputRef.current?.click();
+                      }}
+                    >
+                      <span>Import Board (.json)</span>
+                      <span className="dropdown-hint">JSON</span>
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -540,7 +603,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           </div>
         )}
 
-        {!isEmpty && !isBlankBoard && (
+        {!isEmpty && (
           <>
             <div className="island-divider" />
             <div className="lens-switcher" role="group" aria-label="View lens">
@@ -561,7 +624,28 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <span>Findings</span>
                 {findingsCount > 0 && <span className="findings-count-badge">{findingsCount}</span>}
               </button>
-              {flows.length > 0 && (
+              {onToggleStress && (
+                <button
+                  type="button"
+                  className={`lens-btn ${stressEnabled ? "lens-btn-stress-active" : ""}`}
+                  onClick={onToggleStress}
+                  title="Deterministic Visual Stress-Test & Chaos Simulator (Zero-AI)"
+                >
+                  Stress
+                </button>
+              )}
+              {onToggleTeams && (
+                <button
+                  type="button"
+                  className={`lens-btn ${teamsEnabled ? "lens-btn-teams-active" : ""}`}
+                  onClick={onToggleTeams}
+                  title="Team Topologies & Conway's Law overlay"
+                >
+                  <span>Teams</span>
+                  {teamsCount > 0 && <span className="findings-count-badge">{teamsCount}</span>}
+                </button>
+              )}
+              {!isBlankBoard && flows.length > 0 && (
                 <div className="dropdown">
                   <button
                     type="button"
@@ -934,124 +1018,221 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </div>
               )}
             </div>
+          </>
+        )}
 
-            <div className="dropdown">
-              <button
-                className={`btn btn-sm ${activeDiffLabel ? "btn-findings-active" : ""}`}
-                onClick={() => setOpenMenu((m) => (m === "diff" ? null : "diff"))}
-                title={
-                  activeDiffLabel
-                    ? `Comparing release ${activeDiffLabel} against live topology`
-                    : hasLiveDrift
-                      ? "Changes observed since latest snapshot — save or compare snapshots"
-                      : "Save release snapshots and compare topology changes"
-                }
-              >
-                <span>Diff</span>
-                {hasLiveDrift && !activeDiffLabel && (
-                  <span className="diff-drift-dot" aria-hidden="true" />
-                )}
-                <ChevronDownIcon size={12} />
-              </button>
-              {openMenu === "diff" && (
-                <div className="dropdown-menu" style={{ minWidth: 250 }}>
-                  {canEdit && (
-                    <>
-                      <div className="dropdown-label">Save Current Topology</div>
-                      <form
-                        style={{ display: "flex", gap: 6, padding: "4px 8px 8px" }}
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const label = snapshotLabel.trim() || `v1.${releaseSnapshots.length}.0`;
-                          onCreateReleaseSnapshot(label);
-                          setSnapshotLabel("");
+        {(!isEmpty || boards.length > 0 || releaseSnapshots.length > 0) && (
+          <div className="dropdown">
+            <button
+              className={`btn btn-sm ${activeDiffLabel ? "btn-findings-active" : ""}`}
+              onClick={() => setOpenMenu((m) => (m === "diff" ? null : "diff"))}
+              title={
+                activeDiffLabel
+                  ? `Comparing ${activeDiffLabel}`
+                  : hasLiveDrift
+                    ? "Changes observed since latest snapshot — save or compare snapshots"
+                    : "Compare Live, Boards, or Release Snapshots"
+              }
+            >
+              <span>Diff</span>
+              {hasLiveDrift && !activeDiffLabel && (
+                <span className="diff-drift-dot" aria-hidden="true" />
+              )}
+              <ChevronDownIcon size={12} />
+            </button>
+            {openMenu === "diff" && (
+              <div className="dropdown-menu" style={{ minWidth: 274 }}>
+                {onComparePair && diffOptions.length >= 2 && (
+                  <>
+                    <div className="dropdown-label">Compare Boards / Live</div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "4px 8px 8px" }}>
+                      <select
+                        className="input input-sm"
+                        aria-label="Diff base"
+                        value={resolvedDiffFrom}
+                        onChange={(e) => setDiffFromKey(e.target.value)}
+                      >
+                        {diffOptions.map((o) => (
+                          <option key={o.key} value={o.key}>
+                            From: {o.label}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        className="input input-sm"
+                        aria-label="Diff target"
+                        value={resolvedDiffTo}
+                        onChange={(e) => setDiffToKey(e.target.value)}
+                      >
+                        {diffOptions.map((o) => (
+                          <option key={o.key} value={o.key}>
+                            To: {o.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ justifyContent: "center" }}
+                        disabled={!resolvedDiffFrom || !resolvedDiffTo || resolvedDiffFrom === resolvedDiffTo}
+                        onClick={() => {
+                          setDiffFromKey(resolvedDiffTo);
+                          setDiffToKey(resolvedDiffFrom);
+                        }}
+                        title="Swap From and To comparison targets"
+                      >
+                        ⇄ Swap
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-accent"
+                        style={{ justifyContent: "center" }}
+                        disabled={
+                          isBusy || !resolvedDiffFrom || !resolvedDiffTo || resolvedDiffFrom === resolvedDiffTo
+                        }
+                        onClick={() => {
+                          onComparePair(resolvedDiffFrom, resolvedDiffTo);
+                          setOpenMenu(null);
                         }}
                       >
-                        <input
-                          type="text"
-                          className="input input-sm"
-                          placeholder={`e.g. v1.${releaseSnapshots.length}.0`}
-                          value={snapshotLabel}
-                          onChange={(e) => setSnapshotLabel(e.target.value)}
-                          style={{ flex: 1, minWidth: 0 }}
-                        />
-                        <button type="submit" className="btn btn-sm btn-accent" disabled={isBusy}>
-                          Save
-                        </button>
-                      </form>
-                      <div className="dropdown-sep" />
-                    </>
-                  )}
-                  <div className="dropdown-label">Compare Release → Live ({releaseSnapshots.length})</div>
-                  {releaseSnapshots.length === 0 ? (
-                    <div className="dropdown-item" style={{ cursor: "default", opacity: 0.7 }}>
-                      <span>No saved snapshots yet</span>
-                    </div>
-                  ) : (
-                    releaseSnapshots.map((snap) => (
-                      <div key={snap.id} className="dropdown-board-row">
+                        Compare Selected
+                      </button>
+                      {activeBoard && !isLiveEmpty && (
                         <button
-                          className={`dropdown-item dropdown-board-btn ${activeDiffLabel === snap.label ? "dropdown-item-active" : ""}`}
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ justifyContent: "center" }}
                           onClick={() => {
-                            onCompareReleaseSnapshot(snap.id);
+                            onComparePair("live", `board:${activeBoard.id}`);
                             setOpenMenu(null);
                           }}
                         >
-                          <span>{snap.label}</span>
-                          <span className="dropdown-hint">
-                            {snap.servicesCount}s · {snap.edgesCount}e
-                          </span>
+                          Live → {activeBoard.name}
                         </button>
-                        {canEdit && (
+                      )}
+                    </div>
+                    <div className="dropdown-sep" />
+                  </>
+                )}
+                {canEdit && !isBlankBoard && !isLiveEmpty && (
+                  <>
+                    <div className="dropdown-label">Save Current Topology</div>
+                    <form
+                      style={{ display: "flex", gap: 6, padding: "4px 8px 8px" }}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const label = snapshotLabel.trim() || `v1.${releaseSnapshots.length}.0`;
+                        onCreateReleaseSnapshot(label);
+                        setSnapshotLabel("");
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="input input-sm"
+                        placeholder={`e.g. v1.${releaseSnapshots.length}.0`}
+                        value={snapshotLabel}
+                        onChange={(e) => setSnapshotLabel(e.target.value)}
+                        style={{ flex: 1, minWidth: 0 }}
+                      />
+                      <button type="submit" className="btn btn-sm btn-accent" disabled={isBusy}>
+                        Save
+                      </button>
+                    </form>
+                    <div className="dropdown-sep" />
+                  </>
+                )}
+                {(!isLiveEmpty || releaseSnapshots.length > 0) && (
+                  <>
+                    <div className="dropdown-label">Compare Release → Live ({releaseSnapshots.length})</div>
+                    {releaseSnapshots.length === 0 ? (
+                      <div className="dropdown-item" style={{ cursor: "default", opacity: 0.7 }}>
+                        <span>No saved snapshots yet</span>
+                      </div>
+                    ) : (
+                      releaseSnapshots.map((snap) => (
+                        <div key={snap.id} className="dropdown-board-row">
                           <button
-                            className="dropdown-delete-btn"
-                            title={`Delete snapshot ${snap.label}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onDeleteReleaseSnapshot(snap.id);
+                            className={`dropdown-item dropdown-board-btn ${activeDiffLabel === snap.label ? "dropdown-item-active" : ""}`}
+                            onClick={() => {
+                              onCompareReleaseSnapshot(snap.id);
+                              setOpenMenu(null);
                             }}
                           >
-                            ×
+                            <span>{snap.label}</span>
+                            <span className="dropdown-hint">
+                              {snap.servicesCount}s · {snap.edgesCount}e
+                            </span>
                           </button>
-                        )}
-                      </div>
-                    ))
-                  )}
+                          {canEdit && (
+                            <button
+                              className="dropdown-delete-btn"
+                              title={`Delete snapshot ${snap.label}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteReleaseSnapshot(snap.id);
+                              }}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </>
+                )}
 
-                  {activeDiffLabel && (
-                    <>
-                      <div className="dropdown-sep" />
-                      <button
-                        className="dropdown-item"
-                        onClick={() => {
-                          onExitDiff();
-                          setOpenMenu(null);
-                        }}
-                      >
-                        <span>Exit Diff Mode</span>
-                        <span className="dropdown-hint">Esc</span>
-                      </button>
-                    </>
-                  )}
-                  {onOpenChangeFeed && (
-                    <>
-                      <div className="dropdown-sep" />
-                      <button
-                        className="dropdown-item"
-                        onClick={() => {
-                          onOpenChangeFeed();
-                          setOpenMenu(null);
-                        }}
-                      >
-                        <span>Open Change Feed…</span>
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-          </>
+                {activeDiffLabel && (
+                  <>
+                    <div className="dropdown-sep" />
+                    <button
+                      className="dropdown-item"
+                      onClick={() => {
+                        onExitDiff();
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span>Exit Diff Mode</span>
+                      <span className="dropdown-hint">Esc</span>
+                    </button>
+                  </>
+                )}
+                {onOpenChangeFeed && (
+                  <>
+                    <div className="dropdown-sep" />
+                    <button
+                      className="dropdown-item"
+                      onClick={() => {
+                        onOpenChangeFeed();
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span>Open Change Feed…</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         )}
+
+        <input
+          ref={boardImportInputRef}
+          type="file"
+          accept=".json,application/json"
+          style={{ display: "none" }}
+          onChange={async (e) => {
+            const f = e.target.files?.[0];
+            if (f && onImportBoardJson) {
+              if (f.size > MAX_BOARD_JSON_BYTES) {
+                window.alert(`Board file is too large (max ${MAX_BOARD_JSON_BYTES / (1024 * 1024)} MiB).`);
+              } else {
+                const text = await f.text();
+                onImportBoardJson(text);
+              }
+            }
+            e.target.value = "";
+          }}
+        />
 
         <input
           ref={fileInputRef}

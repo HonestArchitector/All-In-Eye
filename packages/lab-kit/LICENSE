@@ -1,0 +1,16 @@
+All-In-Eye Lab Kit — Private Commercial / Dual-License Notice
+================================================================
+
+This package (`@all-in-eye/lab-kit`) is derived from `All-In-Eye-OSS`,
+which is publicly licensed under the GNU Affero General Public License v3.0
+(AGPL-3.0). See the root `LICENSE` file in the `All-In-Eye-OSS` repository.
+
+IMPORTANT:
+- This package is NOT licensed under the MIT License.
+- Distribution is restricted to private use under an author-granted
+  Commercial / Dual-License arrangement (e.g., private `file:` link or
+  restricted GitHub Packages registry for authorized first-party projects
+  such as Feynaro).
+- Unless you hold a separate written commercial license grant from the
+  All-In-Eye copyright holder, any use, modification, or redistribution of
+  this code is governed solely by the GNU AGPL v3.0.

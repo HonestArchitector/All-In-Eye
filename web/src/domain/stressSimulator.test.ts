@@ -1,0 +1,324 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  formatStressBriefForAI,
+  generateStressScenarios,
+  findStressBreakingPoint,
+  runStressRampUp,
+  runStressTest,
+} from "./stressSimulator.ts";
+import type { StressScenario, Topology } from "./types.ts";
+
+function makeCacheDbTopology(): Topology {
+  return {
+    schemaVersion: "1.0.0",
+    services: [
+      { id: "svc:api", name: "api", source: "manual", hasSnapshot: false, lastSeen: "" },
+    ],
+    containers: [
+      {
+        id: "cont:redis",
+        name: "redis",
+        kind: "redis",
+        resources: [{ id: "res:cache", containerId: "cont:redis", name: "orders_cache", kind: "cache" }],
+      },
+      {
+        id: "cont:pg",
+        name: "postgres",
+        kind: "postgres",
+        resources: [{ id: "res:db", containerId: "cont:pg", name: "orders", kind: "table" }],
+      },
+    ],
+    edges: [
+      { id: "e:cache", from: "svc:api", to: "res:cache", kind: "cache", direction: "out", count: 1, source: "manual" },
+      { id: "e:db", from: "svc:api", to: "res:db", kind: "db", direction: "out", count: 1, source: "manual" },
+    ],
+  };
+}
+
+function baseScenario(overrides: Partial<StressScenario> = {}): StressScenario {
+  return {
+    id: "test",
+    name: "Test Scenario",
+    description: "",
+    kind: "custom",
+    entryNodeIds: ["svc:api"],
+    targetRps: 700,
+    readWriteRatio: 0.9,
+    coldStart: false,
+    retryStormEnabled: false,
+    chaos: { killedNodeIds: [], latencySpikeNodeIds: {} },
+    ...overrides,
+  };
+}
+
+describe("stressSimulator", () => {
+  it("readWriteRatio: cache shields read-heavy load but write-heavy saturates DB", () => {
+    const topo = makeCacheDbTopology();
+    const readHeavy = runStressTest(topo, baseScenario({ targetRps: 700, readWriteRatio: 0.9 }));
+    const writeHeavy = runStressTest(topo, baseScenario({ targetRps: 700, readWriteRatio: 0.1 }));
+
+    assert.equal(readHeavy.nodeMetrics["res:db"].status, "healthy");
+    assert.ok(readHeavy.nodeMetrics["res:db"].incomingRps < 250);
+
+    assert.equal(writeHeavy.nodeMetrics["res:db"].status, "critical");
+    assert.ok(writeHeavy.nodeMetrics["res:db"].incomingRps > 600);
+    assert.equal(writeHeavy.firstBottleneck?.nodeId, "res:db");
+    assert.equal(writeHeavy.firstBottleneck?.causeCode, "write_heavy");
+  });
+
+  it("coldStart / Thundering Herd bypasses cache hits and saturates DB", () => {
+    const topo = makeCacheDbTopology();
+    const warm = runStressTest(topo, baseScenario({ targetRps: 700, readWriteRatio: 0.9, coldStart: false }));
+    const cold = runStressTest(topo, baseScenario({ targetRps: 700, readWriteRatio: 0.9, coldStart: true }));
+
+    assert.equal(warm.nodeMetrics["res:db"].status, "healthy");
+    assert.equal(cold.nodeMetrics["res:db"].status, "critical");
+    assert.equal(cold.firstBottleneck?.causeCode, "cold_start");
+    assert.ok(cold.nodeMetrics["res:db"].incomingRps > warm.nodeMetrics["res:db"].incomingRps * 2);
+  });
+
+  it("Retry Storm amplifies downstream RPS and errors on failing sync edge", () => {
+    const topo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:gw", name: "gateway", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:pay", name: "payments", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [],
+      edges: [
+        { id: "e1", from: "svc:gw", to: "svc:pay", kind: "http", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+    const profiles = { "svc:pay": { capacityRps: 200, replicas: 1, baseLatencyMs: 20 } };
+    const noRetry = runStressTest(
+      topo,
+      baseScenario({ entryNodeIds: ["svc:gw"], targetRps: 300, retryStormEnabled: false, profileOverrides: profiles })
+    );
+    const withRetry = runStressTest(
+      topo,
+      baseScenario({ entryNodeIds: ["svc:gw"], targetRps: 300, retryStormEnabled: true, profileOverrides: profiles })
+    );
+
+    assert.ok(withRetry.nodeMetrics["svc:pay"].incomingRps > noRetry.nodeMetrics["svc:pay"].incomingRps);
+    assert.ok(withRetry.nodeMetrics["svc:pay"].reasons.includes("retry_storm"));
+    assert.ok(withRetry.nodeMetrics["svc:pay"].errorRate >= noRetry.nodeMetrics["svc:pay"].errorRate);
+  });
+
+  it("Queue Consumer Lag buffers producer burst while topic accumulates lag", () => {
+    const topo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:prod", name: "orders", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:cons", name: "analytics", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [
+        {
+          id: "cont:kafka",
+          name: "kafka",
+          kind: "kafka",
+          resources: [{ id: "res:topic", containerId: "cont:kafka", name: "orders.created", kind: "topic" }],
+        },
+      ],
+      edges: [
+        { id: "e1", from: "svc:prod", to: "res:topic", kind: "queue", direction: "out", count: 1, source: "manual" },
+        { id: "e2", from: "res:topic", to: "svc:cons", kind: "queue", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+    const report = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:prod"],
+        targetRps: 800,
+        profileOverrides: {
+          "svc:prod": { capacityRps: 1500, replicas: 1 },
+          "svc:cons": { capacityRps: 200, replicas: 1 },
+        },
+      })
+    );
+
+    assert.equal(report.nodeMetrics["svc:prod"].status, "healthy");
+    assert.equal(report.nodeMetrics["svc:prod"].errorRate, 0);
+    assert.ok(report.nodeMetrics["res:topic"].queueLagRps > 0);
+    assert.equal(report.nodeMetrics["res:topic"].queueLagRps, 600);
+    assert.ok(report.nodeMetrics["res:topic"].reasons.includes("queue_consumer_lag"));
+    assert.equal(report.firstBottleneck?.causeCode, "consumer_lag");
+  });
+
+  it("Kill Node marks node killed and cascades errors to synchronous callers", () => {
+    const topo = makeCacheDbTopology();
+    const report = runStressTest(
+      topo,
+      baseScenario({
+        targetRps: 100,
+        readWriteRatio: 0.5,
+        chaos: { killedNodeIds: ["res:db"], latencySpikeNodeIds: {} },
+      })
+    );
+
+    assert.equal(report.nodeMetrics["res:db"].status, "killed");
+    assert.equal(report.nodeMetrics["res:db"].errorRate, 100);
+    assert.equal(report.nodeMetrics["svc:api"].errorRate, 100);
+    assert.equal(report.overallStatus, "critical");
+    assert.equal(report.firstBottleneck?.causeCode, "killed");
+  });
+
+  it("Latency Spike accumulates P95 and breaches edge timeoutMs", () => {
+    const topo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:a", name: "gateway", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:b", name: "billing", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [],
+      edges: [
+        { id: "e:ab", from: "svc:a", to: "svc:b", kind: "http", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+    const report = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:a"],
+        targetRps: 100,
+        chaos: { killedNodeIds: [], latencySpikeNodeIds: { "svc:b": 400 } },
+        edgeMetaOverrides: { "e:ab": { sync: true, timeoutMs: 250 } },
+      })
+    );
+
+    assert.ok(report.edgeMetrics["e:ab"].timeoutBreached);
+    assert.equal(report.edgeMetrics["e:ab"].status, "critical");
+    assert.ok(report.nodeMetrics["svc:a"].p95LatencyMs > 400);
+    assert.equal(report.overallStatus, "critical");
+  });
+
+  it("runStressRampUp produces 10-15 monotonic frames and computes Breaking Point RPS", () => {
+    const topo = makeCacheDbTopology();
+    const ramp = runStressRampUp(topo, baseScenario({ readWriteRatio: 0.2 }), { frames: 12, maxRps: 1200 });
+
+    assert.equal(ramp.frames.length, 12);
+    for (let i = 1; i < ramp.frames.length; i++) {
+      assert.ok(ramp.frames[i].targetRps >= ramp.frames[i - 1].targetRps);
+    }
+    assert.ok(ramp.breakingPointRps !== null && ramp.breakingPointRps > 0 && ramp.breakingPointRps <= 1200);
+    assert.ok(ramp.firstBottleneckAtBreak !== null);
+  });
+
+  it("generateStressScenarios detects entry_spike, shared_db_contention, deep_sync_chain, and spof_chaos", () => {
+    const topo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:gw", name: "gateway", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:orders", name: "orders", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:billing", name: "billing", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [
+        {
+          id: "cont:pg",
+          name: "postgres",
+          kind: "postgres",
+          resources: [{ id: "res:orders_tbl", containerId: "cont:pg", name: "orders_tbl", kind: "table" }],
+        },
+      ],
+      edges: [
+        { id: "e1", from: "svc:gw", to: "svc:orders", kind: "http", direction: "out", count: 1, source: "manual" },
+        { id: "e2", from: "svc:orders", to: "res:orders_tbl", kind: "db", direction: "out", count: 1, source: "manual" },
+        { id: "e3", from: "svc:billing", to: "res:orders_tbl", kind: "db", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+
+    const scenarios = generateStressScenarios(topo);
+    const kinds = new Set(scenarios.map((s) => s.kind));
+    assert.ok(kinds.has("entry_spike"));
+    assert.ok(kinds.has("shared_db_contention"));
+    assert.ok(kinds.has("deep_sync_chain"));
+    assert.ok(kinds.has("spof_chaos"));
+  });
+
+  it("formatStressBriefForAI outputs a compact diagnostic brief with root cause", () => {
+    const topo = makeCacheDbTopology();
+    const scenario = baseScenario({ targetRps: 700, readWriteRatio: 0.1, retryStormEnabled: true });
+    const report = runStressTest(topo, scenario);
+    const ramp = runStressRampUp(topo, scenario, { frames: 10, maxRps: 1200 });
+    const brief = formatStressBriefForAI(report, scenario, ramp);
+
+    assert.ok(brief.includes("AINE Stress Brief"));
+    assert.ok(brief.includes("Breaking Point RPS"));
+    assert.ok(brief.includes("orders"));
+    assert.ok(brief.includes("Write-Heavy"));
+    assert.ok(brief.length < 1500);
+  });
+
+  it("cache-aside survives killing Redis even with default sync=true edge", () => {
+    const topo = makeCacheDbTopology();
+    const report = runStressTest(
+      topo,
+      baseScenario({
+        targetRps: 200,
+        readWriteRatio: 0.9,
+        chaos: { killedNodeIds: ["res:cache"], latencySpikeNodeIds: {} },
+      })
+    );
+    assert.equal(report.nodeMetrics["res:cache"].status, "killed");
+    assert.equal(report.nodeMetrics["svc:api"].errorRate, 0);
+    assert.ok(report.nodeMetrics["res:db"].reasons.includes("cache_killed_fallthrough"));
+  });
+
+  it("does not inflate P95 on an idle synchronous cycle A <-> B", () => {
+    const topo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:a", name: "A", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:b", name: "B", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [],
+      edges: [
+        { id: "e1", from: "svc:a", to: "svc:b", kind: "http", direction: "out", count: 1, source: "manual" },
+        { id: "e2", from: "svc:b", to: "svc:a", kind: "http", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+    const report = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:a"],
+        targetRps: 10,
+        profileOverrides: {
+          "svc:a": { baseLatencyMs: 20, capacityRps: 1000, replicas: 1 },
+          "svc:b": { baseLatencyMs: 20, capacityRps: 1000, replicas: 1 },
+        },
+      })
+    );
+    assert.ok(report.nodeMetrics["svc:a"].p95LatencyMs < 80, `Expected < 80ms, got ${report.nodeMetrics["svc:a"].p95LatencyMs}`);
+  });
+
+  it("sanitizes NaN/Infinity/negative spikes and keeps ramp-up monotonic for small maxRps", () => {
+    const topo = makeCacheDbTopology();
+    const nanReport = runStressTest(
+      topo,
+      baseScenario({
+        targetRps: Number.NaN,
+        chaos: {
+          killedNodeIds: [],
+          latencySpikeNodeIds: { "svc:api": Number.NaN },
+          latencySpikeEdgeIds: { "e:db": -500 },
+        },
+      })
+    );
+    assert.equal(nanReport.targetRps, 0);
+    assert.ok(Number.isFinite(nanReport.maxP95LatencyMs));
+    assert.ok(Number.isFinite(nanReport.maxErrorRate));
+
+    const ramp = runStressRampUp(topo, baseScenario({}), { frames: 10, maxRps: 30 });
+    assert.ok(ramp.frames[0].targetRps <= ramp.frames[ramp.frames.length - 1].targetRps);
+    assert.equal(ramp.frames[ramp.frames.length - 1].targetRps, 30);
+  });
+
+  it("findStressBreakingPoint locates critical RPS and bottleneck deterministically", () => {
+    const topo = makeCacheDbTopology();
+    const bp = findStressBreakingPoint(topo, baseScenario({ targetRps: 200, readWriteRatio: 0.5 }));
+    assert.ok(bp.breakingRps !== null && bp.breakingRps > 0, "Expected breaking point RPS");
+    assert.ok(bp.bottleneckId !== null, "Expected bottleneck node ID");
+    assert.ok(bp.bottleneckName !== null, "Expected bottleneck node name");
+    const check = runStressTest(topo, baseScenario({ targetRps: bp.breakingRps!, readWriteRatio: 0.5 }));
+    assert.equal(check.overallStatus, "critical");
+  });
+});

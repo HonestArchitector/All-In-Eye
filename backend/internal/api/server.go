@@ -7,8 +7,10 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net/http"
 	"path"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -686,6 +688,11 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	draft.ID = id
 	draft.ShareToken = ""
 	draft.IsShared = false
+	draft.ShareExpiresAt = nil
+	if err := validateDraftOverlay(&draft); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if draft.Name == "" {
 		draft.Name = "Architecture Plan"
 	}
@@ -718,6 +725,83 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	})
 	s.recordAudit(r, "draft.save", id, http.StatusOK)
 	writeJSON(w, http.StatusOK, saved)
+}
+
+var (
+	safeColorHexRe = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
+	safeColorVarRe = regexp.MustCompile(`^var\(--aine-[a-z0-9-]+\)$`)
+)
+
+func validateSimProfile(p *domain.NodeSimProfile, label string) error {
+	if p == nil {
+		return nil
+	}
+	if math.IsNaN(p.CapacityRPS) || math.IsInf(p.CapacityRPS, 0) || p.CapacityRPS < 0 || p.CapacityRPS > 1_000_000 {
+		return errors.New(label + ": capacityRps must be finite and in [0, 1000000]")
+	}
+	if math.IsNaN(p.BaseLatencyMs) || math.IsInf(p.BaseLatencyMs, 0) || p.BaseLatencyMs < 0 || p.BaseLatencyMs > 60_000 {
+		return errors.New(label + ": baseLatencyMs must be finite and in [0, 60000]")
+	}
+	if p.Replicas < 0 || p.Replicas > 1000 {
+		return errors.New(label + ": replicas must be in [0, 1000]")
+	}
+	if math.IsNaN(p.CacheHitRate) || math.IsInf(p.CacheHitRate, 0) || p.CacheHitRate < 0 || p.CacheHitRate > 1 {
+		return errors.New(label + ": cacheHitRate must be finite and in [0, 1]")
+	}
+	return nil
+}
+
+func validateDraftOverlay(draft *domain.DraftOverlay) error {
+	switch draft.Mode {
+	case "", "overlay", "standalone", "blank", "fork":
+	default:
+		return errors.New("invalid draft mode")
+	}
+	if len(draft.Teams) > 200 {
+		return errors.New("too many teams (max 200)")
+	}
+	for _, t := range draft.Teams {
+		if strings.TrimSpace(t.ID) == "" || strings.TrimSpace(t.Name) == "" {
+			return errors.New("team id and name are required")
+		}
+		switch t.Kind {
+		case domain.TeamStreamAligned, domain.TeamPlatform, domain.TeamEnabling, domain.TeamComplicatedSubsystem:
+		default:
+			return errors.New("invalid team kind: " + string(t.Kind))
+		}
+		if ct := strings.TrimSpace(t.ColorToken); ct != "" {
+			if !safeColorHexRe.MatchString(ct) && !safeColorVarRe.MatchString(ct) {
+				return errors.New("invalid team colorToken")
+			}
+		}
+	}
+	if len(draft.TeamInteractions) > 500 {
+		return errors.New("too many team interactions (max 500)")
+	}
+	for _, ti := range draft.TeamInteractions {
+		if strings.TrimSpace(ti.ID) == "" || strings.TrimSpace(ti.FromTeamID) == "" || strings.TrimSpace(ti.ToTeamID) == "" {
+			return errors.New("team interaction id, fromTeamId, and toTeamId are required")
+		}
+		if ti.FromTeamID == ti.ToTeamID {
+			return errors.New("team interaction cannot be self-referential")
+		}
+		switch ti.Kind {
+		case domain.InteractionCollaboration, domain.InteractionXAsAService, domain.InteractionFacilitating:
+		default:
+			return errors.New("invalid team interaction kind: " + string(ti.Kind))
+		}
+	}
+	for _, c := range draft.AddedContainers {
+		if err := validateSimProfile(c.SimProfile, "addedContainer "+c.ID); err != nil {
+			return err
+		}
+	}
+	for _, n := range draft.AddedNodes {
+		if err := validateSimProfile(n.SimProfile, "addedNode "+n.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleGetHeuristics(w http.ResponseWriter, r *http.Request) {

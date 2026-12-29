@@ -25,7 +25,7 @@ interface ServiceDrilldownProps {
   loading: boolean;
   error: string | null;
   theme: "light" | "dark";
-  onBack: () => void;
+  onBack?: () => void;
 }
 
 const LAYER_STYLES: Record<
@@ -164,7 +164,7 @@ export const ServiceDrilldown: React.FC<ServiceDrilldownProps> = ({
       if (selectedId) {
         setSelectedId(null);
       } else {
-        onBack();
+        onBack?.();
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -189,12 +189,12 @@ export const ServiceDrilldown: React.FC<ServiceDrilldownProps> = ({
 
   const layerPalette = LAYER_STYLES[theme];
   const tokens = ATLAS_THEME_TOKENS[theme];
-  const bgColor = tokens.canvasBg;
-  const cardFill = tokens.serviceFill;
-  const cardStroke = tokens.serviceStroke;
-  const typeFill = tokens.tileFill;
-  const textColor = tokens.text;
-  const mutedColor = tokens.muted;
+  const bgColor = `var(--aine-bg, ${tokens.canvasBg})`;
+  const cardFill = `var(--aine-surface, ${tokens.serviceFill})`;
+  const cardStroke = `var(--aine-border, ${tokens.serviceStroke})`;
+  const typeFill = `var(--aine-surface, ${tokens.tileFill})`;
+  const textColor = `var(--aine-text, ${tokens.text})`;
+  const mutedColor = `var(--aine-muted, ${tokens.muted})`;
   const defaultEdgeColor = tokens.edge;
 
   const typeToModule = useMemo(() => {
@@ -342,9 +342,11 @@ export const ServiceDrilldown: React.FC<ServiceDrilldownProps> = ({
     <div className="drilldown-shell">
       <div className="drilldown-toolbar">
         <div className="drilldown-toolbar-left">
-          <button className="btn" onClick={onBack}>
-            ← Back to Map
-          </button>
+          {onBack && (
+            <button className="btn" onClick={onBack}>
+              ← Back to Map
+            </button>
+          )}
           <div>
             <h2>{service.name} — Internal Architecture</h2>
             <p className="muted" style={{ margin: 0 }}>

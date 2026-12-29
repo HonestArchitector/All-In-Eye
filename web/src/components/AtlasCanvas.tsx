@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { sanitizeColorToken } from "../domain/boardStorage";
 import { snapToGrid } from "../domain/boardTemplates";
 import { clampPinCoords, isValidPinCoords } from "../domain/collaboration";
 import type { DiffStatus } from "../domain/diff";
 import { domainNameFromNodeId, isCollapsedDomainNodeId } from "../domain/domains";
 import { getEdgeHealthStatus } from "../domain/edgeHealth";
 import { getServiceActivityStatus } from "../domain/serviceStatus";
+import { TEAM_INTERACTION_META, TEAM_KIND_META } from "../domain/teamTopologies";
+import type { UserObjectTemplate } from "../domain/userTemplates";
 import type {
   BoardComment,
   BoardEditLock,
@@ -16,7 +19,13 @@ import type {
   Edge,
   NodePosition,
   Resource,
+  SelectedDraft,
   Service,
+  StressEdgeMetrics,
+  StressNodeMetrics,
+  StressReport,
+  Team,
+  TeamInteraction,
 } from "../domain/types";
 import {
   formatEdgeBadge,
@@ -58,8 +67,10 @@ interface AtlasCanvasProps {
   onSaveBoard: () => void;
   onClearBoard: () => void;
   onResetBoardPositions: () => void;
-  onShareBoard: () => void;
-  onRevokeShareBoard: () => void;
+  onExportBoardJson?: () => void;
+  onImportBoardJson?: (rawJson: string) => void;
+  onShareBoard?: () => void;
+  onRevokeShareBoard?: () => void;
   onBackgroundClick: () => void;
   onSelect: (sel: Selection) => void;
   onToggleExpandGroup: (groupId: string) => void;
@@ -86,6 +97,10 @@ interface AtlasCanvasProps {
   onRedo?: () => void;
   onAutoLayoutBoard?: () => void;
   onInsertTemplate?: (templateId: string) => void;
+  userTemplates?: UserObjectTemplate[];
+  onInsertUserTemplate?: (tpl: UserObjectTemplate) => void;
+  onSaveAsTemplate?: (name: string) => void;
+  onDeleteUserTemplate?: (id: string) => void;
   errorCountByService?: Record<string, number>;
   highlightedNodeIds?: Set<string>;
   highlightedEdgeIds?: Set<string>;
@@ -93,6 +108,10 @@ interface AtlasCanvasProps {
   diffEdgeStatus?: Record<string, DiffStatus>;
   staleServiceIds?: Set<string>;
   showEdgeFlow?: boolean;
+  stressReport?: StressReport | null;
+  teamsEnabled?: boolean;
+  teams?: Team[];
+  teamInteractions?: TeamInteraction[];
   onDrillIntoDomain?: (domainName: string) => void;
   safeInsets?: SafeAreaInsets;
   explorerOpen?: boolean;
@@ -104,6 +123,8 @@ interface AtlasCanvasProps {
   centerNodeRequest?: { id: string; seq: number } | null;
   shortcutsDisabled?: boolean;
   onDraftSelectionChange?: (hasSelection: boolean) => void;
+  onSelectDraft?: (draft: SelectedDraft) => void;
+  externalSelectedDraft?: SelectedDraft;
   participants?: BoardPresenceEntry[];
   boardLock?: BoardEditLock | null;
   clientId?: string;
@@ -118,6 +139,70 @@ interface AtlasCanvasProps {
   onReloadLatestFromConflict?: () => void;
   onAddPinComment?: (text: string, x: number, y: number) => void;
   onResolveComment?: (commentId: string, resolved: boolean) => void;
+  allowedPalette?: Array<DraftNode["kind"] | DraftContainerKind>;
+}
+
+function formatStressBadge(
+  m: StressNodeMetrics,
+  theme: "light" | "dark"
+): { text: string; bg: string; fg: string; border: string } {
+  const isDark = theme === "dark";
+  const critBg = isDark ? "#3b1219" : "#fef2f2";
+  const critFg = isDark ? "#fca5a5" : "#b91c1c";
+  const warnBg = isDark ? "#36250b" : "#fffbeb";
+  const warnFg = isDark ? "#fcd34d" : "#92400e";
+  const okBg = isDark ? "#0c2b21" : "#ecfdf5";
+  const okFg = isDark ? "#6ee7b7" : "#047857";
+  if (m.status === "killed") {
+    return { text: "KILLED", bg: "#991b1b", fg: "#ffffff", border: "#7f1d1d" };
+  }
+  if (m.queueLagRps > 0) {
+    return {
+      text: `LAG +${Math.round(m.queueLagRps)}/s`,
+      bg: m.status === "critical" ? critBg : warnBg,
+      fg: m.status === "critical" ? critFg : warnFg,
+      border: m.status === "critical" ? "#ef4444" : "#f59e0b",
+    };
+  }
+  if (m.errorRate >= 0.5) {
+    return {
+      text: `ERR ${m.errorRate < 1 ? m.errorRate.toFixed(1) : Math.round(m.errorRate)}%`,
+      bg: m.status === "critical" ? critBg : warnBg,
+      fg: m.status === "critical" ? critFg : warnFg,
+      border: m.status === "critical" ? "#ef4444" : "#f59e0b",
+    };
+  }
+  const uPct = Math.round(m.utilization * 100);
+  const p95 = Math.round(m.p95LatencyMs);
+  if (m.status === "critical") {
+    return { text: `${uPct}% · ${p95}ms`, bg: critBg, fg: critFg, border: "#ef4444" };
+  }
+  if (m.status === "degraded") {
+    return { text: `${uPct}% · ${p95}ms`, bg: warnBg, fg: warnFg, border: "#f59e0b" };
+  }
+  return { text: `${uPct}% · ${p95}ms`, bg: okBg, fg: okFg, border: "#10b981" };
+}
+
+function clipRayToRectPerimeter(cx: number, cy: number, dx: number, dy: number, rect: Rect, inset = 2): { x: number; y: number } {
+  const hw = Math.max(1, rect.w / 2 + inset);
+  const hh = Math.max(1, rect.h / 2 + inset);
+  if (Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) return { x: cx, y: cy };
+  const tx = Math.abs(dx) > 1e-4 ? hw / Math.abs(dx) : Infinity;
+  const ty = Math.abs(dy) > 1e-4 ? hh / Math.abs(dy) : Infinity;
+  const t = Math.min(tx, ty);
+  return { x: cx + dx * t, y: cy + dy * t };
+}
+
+function truncateText(text: string, maxChars: number): string {
+  const limit = Math.max(4, maxChars);
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+function stressStrokeColor(status: StressNodeMetrics["status"] | undefined): string | null {
+  if (!status || status === "healthy") return null;
+  if (status === "killed") return "#991b1b";
+  if (status === "critical") return "#ef4444";
+  return "#f59e0b";
 }
 
 function formatMiniTelemetry(service: Service): string | null {
@@ -169,6 +254,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   onSaveBoard,
   onClearBoard,
   onResetBoardPositions,
+  onExportBoardJson,
+  onImportBoardJson,
   onShareBoard,
   onRevokeShareBoard,
   onBackgroundClick,
@@ -197,6 +284,10 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   onRedo,
   onAutoLayoutBoard,
   onInsertTemplate,
+  userTemplates,
+  onInsertUserTemplate,
+  onSaveAsTemplate,
+  onDeleteUserTemplate,
   errorCountByService,
   highlightedNodeIds,
   highlightedEdgeIds,
@@ -204,6 +295,10 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   diffEdgeStatus,
   staleServiceIds,
   showEdgeFlow = true,
+  stressReport = null,
+  teamsEnabled = false,
+  teams,
+  teamInteractions,
   onDrillIntoDomain,
   safeInsets = { top: 76, right: 24, bottom: 76, left: 24 },
   explorerOpen = false,
@@ -215,6 +310,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   centerNodeRequest,
   shortcutsDisabled = false,
   onDraftSelectionChange,
+  onSelectDraft,
+  externalSelectedDraft,
   participants = [],
   boardLock = null,
   clientId = "",
@@ -229,6 +326,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   onReloadLatestFromConflict,
   onAddPinComment,
   onResolveComment,
+  allowedPalette,
 }) => {
   const [viewport, setViewport] = useState<ViewportTransform>({ x: 0, y: 0, zoom: 1 });
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -315,13 +413,32 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
 
   useEffect(() => {
     onDraftSelectionChange?.(Boolean(selectedDraft));
-  }, [selectedDraft, onDraftSelectionChange]);
+    onSelectDraft?.(selectedDraft);
+  }, [selectedDraft, onDraftSelectionChange, onSelectDraft]);
+
+  useEffect(() => {
+    if (externalSelectedDraft === undefined) return;
+    setSelectedDraft((prev) => {
+      if (prev === externalSelectedDraft) return prev;
+      if (prev && externalSelectedDraft && prev.kind === externalSelectedDraft.kind && prev.id === externalSelectedDraft.id) {
+        return prev;
+      }
+      return externalSelectedDraft;
+    });
+  }, [externalSelectedDraft]);
+
+  useEffect(() => {
+    if (selection) {
+      setSelectedDraft(null);
+    }
+  }, [selection]);
 
   useEffect(() => {
     return () => {
       onDraftSelectionChange?.(false);
+      onSelectDraft?.(null);
     };
-  }, [onDraftSelectionChange]);
+  }, [onDraftSelectionChange, onSelectDraft]);
 
   // Keyboard shortcuts for Board Editor 2.0 (undo/redo owned by useKeyboardShortcuts)
   useEffect(() => {
@@ -374,18 +491,27 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
         return;
       }
       if (mod) return;
+      const allowedSet = allowedPalette ? new Set<string>(allowedPalette) : null;
+      const canAddContainer =
+        !allowedSet ||
+        ["postgres", "kafka", "redis", "rabbitmq", "mysql", "mongodb", "http", "domain"].some((k) =>
+          allowedSet.has(k)
+        );
+      const canAddResource =
+        !allowedSet ||
+        ["table", "topic", "queue", "cache", "endpoint", "database"].some((k) => allowedSet.has(k));
       switch (e.key.toLowerCase()) {
         case "v":
           setActiveTool("select");
           break;
         case "s":
-          setActiveTool("service");
+          if (!allowedSet || allowedSet.has("service")) setActiveTool("service");
           break;
         case "g":
-          setActiveTool("container");
+          if (canAddContainer) setActiveTool("container");
           break;
         case "r":
-          setActiveTool("resource");
+          if (canAddResource) setActiveTool("resource");
           break;
         case "c":
           setActiveTool("connect");
@@ -406,6 +532,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     shortcutsDisabled,
     selectedDraft,
     newPinDraft,
+    allowedPalette,
     onDuplicateDraftNode,
     onRemoveDraftNode,
     onRemoveDraftContainer,
@@ -428,16 +555,19 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
 
   const tokens = ATLAS_THEME_TOKENS[theme];
   const palette = tokens.containers;
-  const serviceFill = tokens.serviceFill;
-  const serviceStroke = tokens.serviceStroke;
-  const tileFill = tokens.tileFill;
-  const tileStroke = tokens.tileStroke;
-  const pillFill = tokens.pillFill;
-  const pillStroke = tokens.pillStroke;
-  const textColor = tokens.text;
-  const mutedColor = tokens.muted;
+  const serviceFill = `var(--aine-surface, ${tokens.serviceFill})`;
+  const serviceStroke = `var(--aine-border, ${tokens.serviceStroke})`;
+  const tileFill = `var(--aine-surface, ${tokens.tileFill})`;
+  const tileStroke = `var(--aine-border, ${tokens.tileStroke})`;
+  const pillFill = `var(--aine-surface, ${tokens.pillFill})`;
+  const pillStroke = `var(--aine-border, ${tokens.pillStroke})`;
+  const textColor = `var(--aine-text, ${tokens.text})`;
+  const mutedColor = `var(--aine-muted, ${tokens.muted})`;
   const edgeColor = tokens.edge;
-  const edgeActiveColor = tokens.accent;
+  const edgeActiveColor = `var(--aine-accent, ${tokens.accent})`;
+  const healthOk = `var(--aine-ok, ${tokens.edgeHealth.healthy})`;
+  const healthWarn = `var(--aine-warn, ${tokens.edgeHealth.degraded})`;
+  const healthDanger = `var(--aine-danger, ${tokens.edgeHealth.critical})`;
 
   // Map each resource/folded item to its parent container id, so obstacle avoidance ignores
   // the endpoint's own enclosing container while avoiding all sibling tiles and other containers.
@@ -480,14 +610,17 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     [layout.services, layout.containers, parentContainerByItem]
   );
 
-  // Combine live node rects with draft node rects so draft edges can connect to both.
+  // Combine live node rects with draft node & draft container rects so draft edges can connect to all.
   const allRects = useMemo(() => {
     const map = new Map<string, Rect>(layout.nodeRects);
+    for (const dc of draft.addedContainers ?? []) {
+      map.set(dc.id, { x: dc.x, y: dc.y, w: dc.w, h: dc.h });
+    }
     for (const dn of draft.addedNodes) {
       map.set(dn.id, { x: dn.x, y: dn.y, w: 164, h: 56 });
     }
     return map;
-  }, [layout.nodeRects, draft.addedNodes]);
+  }, [layout.nodeRects, draft.addedContainers, draft.addedNodes]);
 
   const isEdgeCritical = useMemo(
     () => (edge: Edge): boolean =>
@@ -598,8 +731,17 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
         badge !== null &&
         shouldShowEdgeBadge(layout.edges.length, highlighted, dimmed);
       const badgeW = badge ? Math.max(40, Math.round(badge.length * 6.5 + 14)) : 0;
-      const edgeHealth = getEdgeHealthStatus(edge);
-      const isCritical = isEdgeCritical(edge);
+      const simEdge = stressReport?.edgeMetrics[edge.id];
+      const healthInput = simEdge
+        ? {
+            ...edge,
+            rps: simEdge.rps,
+            p95LatencyMs: simEdge.p95LatencyMs,
+            errorRate: simEdge.errorRate,
+          }
+        : edge;
+      const edgeHealth = getEdgeHealthStatus(healthInput);
+      const isCritical = isEdgeCritical(edge) || simEdge?.status === "critical";
       return {
         pe,
         geom,
@@ -644,9 +786,10 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     );
 
     return { preparedEdges, resolvedBadges };
-  }, [layout.edges, routedEdges, cardObstacles, diffEdgeStatus, readOnly, removedEdges, selectedId, hoveredNodeId, lowDetail]);
+  }, [layout.edges, routedEdges, cardObstacles, diffEdgeStatus, readOnly, removedEdges, selectedId, hoveredNodeId, lowDetail, stressReport]);
 
   const renderDraftLayer = showDraftOverlay ?? !readOnly;
+  const isStandaloneDesignBoard = layout.services.length === 0 && layout.containers.length === 0;
 
   const draftEdgeLayout = useMemo(() => {
     if (!renderDraftLayer || draft.addedEdges.length === 0) {
@@ -658,6 +801,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
           showPill: boolean;
           pillLabel: string;
           pillW: number;
+          simEdge?: StressEdgeMetrics;
         }>,
         resolvedDraftBadges: new Map<string, { x: number; y: number }>(),
       };
@@ -677,21 +821,32 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
       }
     }
 
-    const draftEdgeInputs = validEdges.map(({ edge: de, fromRect, toRect }) => ({
-      id: de.id,
-      fromId: de.from,
-      toId: de.to,
-      fromRect,
-      toRect,
-      fromIsResource: resourceIdSet.has(de.from),
-      obstacles: [
-        ...getObstaclesForEdge(de.from, de.to),
-        ...draft.addedNodes
-          .filter((dn) => dn.id !== de.from && dn.id !== de.to)
-          .map((dn) => ({ x: dn.x, y: dn.y, w: 164, h: 56 })),
-      ],
-      isCritical: false,
-    }));
+    const draftNodeParent = new Map<string, string>();
+    for (const dn of draft.addedNodes) {
+      if (dn.containerId) draftNodeParent.set(dn.id, dn.containerId);
+    }
+    const draftEdgeInputs = validEdges.map(({ edge: de, fromRect, toRect }) => {
+      const fromParent = draftNodeParent.get(de.from);
+      const toParent = draftNodeParent.get(de.to);
+      return {
+        id: de.id,
+        fromId: de.from,
+        toId: de.to,
+        fromRect,
+        toRect,
+        fromIsResource: resourceIdSet.has(de.from),
+        obstacles: [
+          ...getObstaclesForEdge(de.from, de.to),
+          ...(draft.addedContainers ?? [])
+            .filter((dc) => dc.id !== de.from && dc.id !== de.to && dc.id !== fromParent && dc.id !== toParent)
+            .map((dc) => ({ x: dc.x, y: dc.y, w: dc.w, h: dc.h })),
+          ...draft.addedNodes
+            .filter((dn) => dn.id !== de.from && dn.id !== de.to)
+            .map((dn) => ({ x: dn.x, y: dn.y, w: 164, h: 56 })),
+        ],
+        isCritical: false,
+      };
+    });
 
     const routedMap = routeAllConnectors(draftEdgeInputs);
 
@@ -700,10 +855,19 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
         const geom = routedMap.get(de.id);
         if (!geom) return null;
         const isEdgeSel = selectedDraft?.kind === "edge" && selectedDraft.id === de.id;
-        const showPill = Boolean(de.label || isEdgeSel);
-        const pillLabel = de.label || "double-click";
+        const simEdge = stressReport?.edgeMetrics[de.id];
+        const baseLabel = de.label || de.protocol || de.kind || "double-click";
+        const simSuffix = simEdge
+          ? simEdge.timeoutBreached
+            ? ` · TIMEOUT`
+            : simEdge.rps > 0
+              ? ` · ${Math.round(simEdge.rps)}/s ${Math.round(simEdge.p95LatencyMs)}ms`
+              : ""
+          : "";
+        const pillLabel = `${baseLabel}${simSuffix}`;
+        const showPill = Boolean(de.label || de.protocol || de.kind || isEdgeSel || simSuffix);
         const pillW = Math.max(76, Math.round(pillLabel.length * 6.4 + 16));
-        return { edge: de, geom, isEdgeSel, showPill, pillLabel, pillW };
+        return { edge: de, geom, isEdgeSel, showPill, pillLabel, pillW, simEdge };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
@@ -742,6 +906,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   }, [
     renderDraftLayer,
     draft.addedEdges,
+    draft.addedContainers,
     draft.addedNodes,
     allRects,
     resourceIdSet,
@@ -750,8 +915,158 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     layout.edges,
     routedEdges,
     isEdgeCritical,
+    stressReport,
     cardObstacles,
   ]);
+
+  const teamsOverlay = useMemo(() => {
+    if (!teamsEnabled || !teams || teams.length === 0) return null;
+    const nodeBounds = new Map<string, Rect>();
+    for (const [id, r] of layout.nodeRects) {
+      nodeBounds.set(id, r);
+    }
+    for (const dc of draft.addedContainers ?? []) {
+      nodeBounds.set(dc.id, { x: dc.x, y: dc.y, w: dc.w, h: dc.h });
+    }
+    for (const dn of draft.addedNodes ?? []) {
+      nodeBounds.set(dn.id, { x: dn.x, y: dn.y, w: 164, h: 56 });
+    }
+    const containerById = new Map((draft.addedContainers ?? []).map((c) => [c.id, c]));
+    const draftNodeById = new Map((draft.addedNodes ?? []).map((n) => [n.id, n]));
+
+    const PAD = 24;
+    const LABEL_TOP = 34;
+    const zones: Array<{ team: Team; rect: Rect; color: string; bg: string; label: string }> = [];
+    const zoneById = new Map<string, Rect>();
+
+    for (const team of teams) {
+      const memberIds = [...(team.serviceIds ?? []), ...(team.resourceIds ?? [])];
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      let found = false;
+      const includeRect = (r: Rect) => {
+        found = true;
+        if (r.x < minX) minX = r.x;
+        if (r.y < minY) minY = r.y;
+        if (r.x + r.w > maxX) maxX = r.x + r.w;
+        if (r.y + r.h > maxY) maxY = r.y + r.h;
+      };
+      for (const id of memberIds) {
+        const r = nodeBounds.get(id);
+        if (!r) continue;
+        includeRect(r);
+        const dn = draftNodeById.get(id);
+        if (dn?.containerId) {
+          const parent = containerById.get(dn.containerId);
+          if (parent) {
+            includeRect({ x: parent.x, y: parent.y, w: parent.w, h: parent.h });
+          }
+        }
+      }
+      if (!found) continue;
+      const meta = TEAM_KIND_META[team.kind] ?? TEAM_KIND_META["stream-aligned"];
+      const rect: Rect = {
+        x: minX - PAD,
+        y: minY - PAD - LABEL_TOP,
+        w: maxX - minX + PAD * 2,
+        h: maxY - minY + PAD * 2 + LABEL_TOP,
+      };
+      const color = sanitizeColorToken(team.colorToken) ?? meta.color;
+      zones.push({
+        team,
+        rect,
+        color,
+        bg: meta.bg,
+        label: `${team.name} · ${meta.shortLabel}`,
+      });
+      zoneById.set(team.id, rect);
+    }
+
+    const links: Array<{
+      interaction: TeamInteraction;
+      d: string;
+      midX: number;
+      midY: number;
+      bounds: WorldBounds;
+      color: string;
+      textColor: string;
+      dashArray?: string;
+      label: string;
+      markerId: string;
+    }> = [];
+
+    const pairGroups = new Map<string, TeamInteraction[]>();
+    for (const ti of teamInteractions ?? []) {
+      if (ti.fromTeamId === ti.toTeamId) continue;
+      if (!zoneById.has(ti.fromTeamId) || !zoneById.has(ti.toTeamId)) continue;
+      const pairKey = [ti.fromTeamId, ti.toTeamId].sort().join("|");
+      const list = pairGroups.get(pairKey) ?? [];
+      list.push(ti);
+      pairGroups.set(pairKey, list);
+    }
+
+    for (const [pairKey, group] of pairGroups.entries()) {
+      const [canonA, canonB] = pairKey.split("|");
+      const rectA = zoneById.get(canonA)!;
+      const rectB = zoneById.get(canonB)!;
+      const cdx = rectB.x + rectB.w / 2 - (rectA.x + rectA.w / 2);
+      const cdy = rectB.y + rectB.h / 2 - (rectA.y + rectA.h / 2);
+      const cdist = Math.hypot(cdx, cdy) || 1;
+      const nx = -cdy / cdist;
+      const ny = cdx / cdist;
+
+      group.forEach((ti, laneIdx) => {
+        const fromRect = zoneById.get(ti.fromTeamId)!;
+        const toRect = zoneById.get(ti.toTeamId)!;
+        const fcx = fromRect.x + fromRect.w / 2;
+        const fcy = fromRect.y + fromRect.h / 2;
+        const tcx = toRect.x + toRect.w / 2;
+        const tcy = toRect.y + toRect.h / 2;
+        const dx = tcx - fcx;
+        const dy = tcy - fcy;
+        const start = clipRayToRectPerimeter(fcx, fcy, dx, dy, fromRect, 0);
+        const end = clipRayToRectPerimeter(tcx, tcy, -dx, -dy, toRect, 0);
+        const centeredOffset = (laneIdx - (group.length - 1) / 2) * 32;
+        const mag = Math.max(28, Math.min(56, Math.hypot(dx, dy) * 0.16));
+        const outwardSign = ny > 0.15 ? -1 : 1;
+        const curve = group.length === 1 ? outwardSign * mag : centeredOffset;
+        const cx = (start.x + end.x) / 2 + nx * curve;
+        const cy = (start.y + end.y) / 2 + ny * curve;
+        const midX = 0.25 * start.x + 0.5 * cx + 0.25 * end.x;
+        const midY = 0.25 * start.y + 0.5 * cy + 0.25 * end.y;
+        const meta = TEAM_INTERACTION_META[ti.kind];
+        if (!meta) return;
+        const markerId =
+          ti.kind === "x-as-a-service"
+            ? "arrow-team-xaas"
+            : ti.kind === "facilitating"
+              ? "arrow-team-facilitating"
+              : "arrow-team-collab";
+        const pillW = Math.max(52, meta.shortLabel.length * 6.8 + 16);
+        links.push({
+          interaction: ti,
+          d: `M ${start.x} ${start.y} Q ${cx} ${cy} ${end.x} ${end.y}`,
+          midX,
+          midY,
+          bounds: {
+            minX: Math.min(start.x, end.x, midX - pillW / 2),
+            minY: Math.min(start.y, end.y, midY - 12),
+            maxX: Math.max(start.x, end.x, midX + pillW / 2),
+            maxY: Math.max(start.y, end.y, midY + 12),
+          },
+          color: meta.color,
+          textColor: theme === "dark" ? meta.textColorDark : meta.textColorLight,
+          dashArray: meta.dashArray,
+          label: meta.shortLabel,
+          markerId,
+        });
+      });
+    }
+
+    return { zones, links };
+  }, [teamsEnabled, teams, teamInteractions, layout.nodeRects, draft.addedContainers, draft.addedNodes, theme]);
 
   const contentBounds = useMemo<WorldBounds | null>(() => {
     let minX = Infinity;
@@ -764,8 +1079,17 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
       if (x1 > maxX) maxX = x1;
       if (y1 > maxY) maxY = y1;
     };
+    const stressTopPad = stressReport ? 12 : 0;
     for (const r of allRects.values()) {
-      include(r.x, r.y, r.x + r.w, r.y + r.h);
+      include(r.x, r.y - stressTopPad, r.x + r.w, r.y + r.h);
+    }
+    if (teamsOverlay) {
+      for (const z of teamsOverlay.zones) {
+        include(z.rect.x, z.rect.y, z.rect.x + z.rect.w, z.rect.y + z.rect.h);
+      }
+      for (const link of teamsOverlay.links) {
+        include(link.bounds.minX, link.bounds.minY, link.bounds.maxX, link.bounds.maxY);
+      }
     }
     for (const geom of routedEdges.values()) {
       include(geom.bounds.minX, geom.bounds.minY, geom.bounds.maxX, geom.bounds.maxY);
@@ -802,6 +1126,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     draft.addedContainers,
     draft.notes,
     draftEdgeLayout,
+    teamsOverlay,
+    stressReport,
   ]);
 
   const hasUserPannedRef = useRef(false);
@@ -989,8 +1315,15 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
       const containerHit = (draft.addedContainers ?? []).find(
         (c) => worldX >= c.x && worldX <= c.x + c.w && worldY >= c.y && worldY <= c.y + c.h
       );
-      const label = resourceKind === "topic" ? "new.topic" : resourceKind === "cache" ? "cache:key" : "new_table";
-      onAddDraftNodeAt?.(label, resourceKind, sx, sy, containerHit?.id);
+      const labelMap: Record<Exclude<DraftNode["kind"], "service">, string> = {
+        table: "new_table",
+        topic: "new.topic",
+        queue: "new.queue",
+        cache: "cache:key",
+        endpoint: "/endpoint",
+        database: "new_db",
+      };
+      onAddDraftNodeAt?.(labelMap[resourceKind], resourceKind, sx, sy, containerHit?.id);
       setActiveTool("select");
     } else if (tool === "container") {
       const names: Record<DraftContainerKind, string> = {
@@ -1075,6 +1408,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
 
   const handleDoubleClickBg = (e: React.MouseEvent<SVGSVGElement>) => {
     if (readOnly || e.target !== e.currentTarget) return;
+    if (allowedPalette && !allowedPalette.includes("service")) return;
     const world = clientToWorld(e.clientX, e.clientY);
     placeItemAtWorld(world.x, world.y, "service");
   };
@@ -1358,6 +1692,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                 onSaveDraft={onSaveBoard}
                 onClearDraft={onClearBoard}
                 onResetPositions={onResetBoardPositions}
+                onExportBoardJson={onExportBoardJson}
+                onImportBoardJson={onImportBoardJson}
                 onShareDraft={onShareBoard}
                 onRevokeShare={onRevokeShareBoard}
                 onOpenBoardInfo={onOpenBoardInfo}
@@ -1392,13 +1728,69 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
           onRedo={() => onRedo?.()}
           onAutoLayout={() => onAutoLayoutBoard?.()}
           onInsertTemplate={(tplId) => onInsertTemplate?.(tplId)}
+          userTemplates={userTemplates}
+          onInsertUserTemplate={onInsertUserTemplate}
+          onSaveAsTemplate={onSaveAsTemplate}
+          onDeleteUserTemplate={onDeleteUserTemplate}
+          canSaveTemplate={(draft.addedNodes.length > 0 || (draft.addedContainers?.length ?? 0) > 0)}
           templatesOpen={templatesOpen}
           onToggleTemplates={() => setTemplatesOpen((v) => !v)}
           canComment={canComment}
           commentOnly={readOnly && canComment}
           shifted={explorerOpen}
+          allowedPalette={allowedPalette}
         />
       )}
+
+      {!readOnly &&
+        layout.services.length === 0 &&
+        layout.containers.length === 0 &&
+        draft.addedNodes.length === 0 &&
+        (draft.addedContainers?.length ?? 0) === 0 && (
+          <div className="board-empty-onboarding" role="region" aria-label="Empty board quick start">
+            <h3>Empty Architecture Board</h3>
+            <p>Double-click the canvas or pick a quick action to start designing:</p>
+            <div className="board-empty-actions">
+              {(!allowedPalette || allowedPalette.includes("service")) && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-accent"
+                  onClick={() => onAddDraftNodeAt?.("New Service", "service", 320, 220)}
+                >
+                  + Add Service
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setTemplatesOpen(true)}
+              >
+                Pattern Templates (T)
+              </button>
+              {onImportBoardJson && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    const input = document.createElement("input");
+                    input.type = "file";
+                    input.accept = ".json,application/json";
+                    input.onchange = async () => {
+                      const f = input.files?.[0];
+                      if (f && f.size <= 2 * 1024 * 1024) {
+                        const txt = await f.text();
+                        onImportBoardJson(txt);
+                      }
+                    };
+                    input.click();
+                  }}
+                >
+                  Import Board (.json)
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
       <svg
         ref={svgRef}
@@ -1465,22 +1857,31 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
             <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#10b981" />
           </marker>
           <marker id="arrow-healthy-end" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={tokens.edgeHealth.healthy} />
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={healthOk} />
           </marker>
           <marker id="arrow-healthy-start" viewBox="0 0 10 10" refX="1.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M 9 1.5 L 0 5 L 9 8.5 z" fill={tokens.edgeHealth.healthy} />
+            <path d="M 9 1.5 L 0 5 L 9 8.5 z" fill={healthOk} />
           </marker>
           <marker id="arrow-degraded-end" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={tokens.edgeHealth.degraded} />
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={healthWarn} />
           </marker>
           <marker id="arrow-degraded-start" viewBox="0 0 10 10" refX="1.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M 9 1.5 L 0 5 L 9 8.5 z" fill={tokens.edgeHealth.degraded} />
+            <path d="M 9 1.5 L 0 5 L 9 8.5 z" fill={healthWarn} />
           </marker>
           <marker id="arrow-critical-end" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={tokens.edgeHealth.critical} />
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={healthDanger} />
           </marker>
           <marker id="arrow-critical-start" viewBox="0 0 10 10" refX="1.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M 9 1.5 L 0 5 L 9 8.5 z" fill={tokens.edgeHealth.critical} />
+            <path d="M 9 1.5 L 0 5 L 9 8.5 z" fill={healthDanger} />
+          </marker>
+          <marker id="arrow-team-collab" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={TEAM_INTERACTION_META.collaboration.color} />
+          </marker>
+          <marker id="arrow-team-xaas" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={TEAM_INTERACTION_META["x-as-a-service"].color} />
+          </marker>
+          <marker id="arrow-team-facilitating" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={TEAM_INTERACTION_META.facilitating.color} />
           </marker>
         </defs>
 
@@ -1493,6 +1894,26 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
             fill="url(#atlas-dot-grid)"
             pointerEvents="none"
           />
+          {/* 0.5. Team Topologies Zones Overlay (below containers & edges) */}
+          {teamsOverlay &&
+            teamsOverlay.zones.map(({ team, rect, color, bg, label }) => (
+              <g key={`team-zone-${team.id}`} pointerEvents="none">
+                <title>{label}</title>
+                <rect
+                  x={rect.x}
+                  y={rect.y}
+                  width={rect.w}
+                  height={rect.h}
+                  rx={14}
+                  fill={bg}
+                  stroke={color}
+                  strokeWidth={1.8}
+                  strokeDasharray="6 4"
+                  opacity={0.92}
+                />
+              </g>
+            ))}
+
           {/* 1. Infrastructure Container Zones */}
           {layout.containers.map(({ container, rect, items }) => {
             const cStyle = palette[container.kind] ?? palette.other;
@@ -1500,9 +1921,21 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
             const hasFolded = items.some((i) => i.kind === "folded");
             const isEmptyContainer = items.length === 0;
             const showCount = !isEmptyContainer && (container.resources.length >= 4 || hasFolded);
+            const simCont = stressReport?.nodeMetrics[container.id];
+            const simContStroke = stressStrokeColor(simCont?.status);
+            const cDiffStatus = diffNodeStatus?.[container.id];
+            const cIsDiffAdded = cDiffStatus === "added";
+            const cIsDiffRemoved = cDiffStatus === "removed";
+            const cStroke = simContStroke
+              ? simContStroke
+              : cIsDiffAdded
+                ? "#10b981"
+                : cIsDiffRemoved
+                  ? "#ef4444"
+                  : cStyle.stroke;
 
             return (
-              <g key={container.id} opacity={dimmed ? 0.25 : 1}>
+              <g key={container.id} opacity={dimmed ? 0.25 : cDiffStatus === "unchanged" ? 0.48 : 1}>
                 <rect
                   x={rect.x}
                   y={rect.y}
@@ -1510,12 +1943,66 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   height={rect.h}
                   rx={tokens.radii.container}
                   fill={cStyle.fill}
-                  stroke={cStyle.stroke}
-                  strokeWidth={isEmptyContainer ? 1.2 : 1.4}
+                  stroke={cStroke}
+                  strokeWidth={simContStroke || cIsDiffAdded || cIsDiffRemoved ? 2.2 : isEmptyContainer ? 1.2 : 1.4}
+                  strokeDasharray={cIsDiffRemoved || simCont?.status === "killed" ? "6 3" : undefined}
                   filter={isEmptyContainer ? "url(#card-shadow)" : undefined}
                   style={{ cursor: readOnly ? "default" : "grab" }}
                   onPointerDown={(e) => startDrag(e, "node", container.id, rect.x, rect.y)}
                 />
+                {simCont &&
+                  (() => {
+                    const b = formatStressBadge(simCont, theme);
+                    const bw = Math.max(54, Math.round(b.text.length * 5.8 + 12));
+                    const rightOffset = cIsDiffAdded || cIsDiffRemoved ? 28 : 10;
+                    return (
+                      <g pointerEvents="none">
+                        <rect
+                          x={rect.x + rect.w - bw - rightOffset}
+                          y={rect.y - 9}
+                          width={bw}
+                          height={17}
+                          rx={5}
+                          fill={b.bg}
+                          stroke={b.border}
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={rect.x + rect.w - bw / 2 - rightOffset}
+                          y={rect.y - 0.5}
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fontSize="9"
+                          fontWeight="700"
+                          fontFamily="var(--font-mono)"
+                          fill={b.fg}
+                        >
+                          {b.text}
+                        </text>
+                      </g>
+                    );
+                  })()}
+                {(cIsDiffAdded || cIsDiffRemoved) && (
+                  <g pointerEvents="none">
+                    <circle
+                      cx={rect.x + rect.w - 11}
+                      cy={rect.y + 11}
+                      r={8}
+                      fill={cIsDiffAdded ? "#10b981" : "#ef4444"}
+                    />
+                    <text
+                      x={rect.x + rect.w - 11}
+                      y={rect.y + 11}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fontSize="11"
+                      fontWeight="700"
+                      fill="#ffffff"
+                    >
+                      {cIsDiffAdded ? "+" : "−"}
+                    </text>
+                  </g>
+                )}
                 {/* Container icon + title (+ count when dense/folded or empty) */}
                 <SvgContainerGlyph
                   kind={container.kind}
@@ -1578,13 +2065,139 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
             );
           })}
 
+          {/* 1.5. Board Added Containers (rendered below edges & live service cards) */}
+          {renderDraftLayer &&
+            (draft.addedContainers ?? []).map((dc: DraftContainer) => {
+              const isContSelected = selectedDraft?.kind === "container" && selectedDraft.id === dc.id;
+              const isContHovered = hoveredNodeId === dc.id;
+              const isConnectHover = connectPreview?.hoverTargetId === dc.id;
+              const simCont = stressReport?.nodeMetrics[dc.id];
+              const simContStroke = stressStrokeColor(simCont?.status);
+              const style =
+                dc.kind === "domain"
+                  ? { fill: theme === "light" ? "rgba(37,99,235,0.05)" : "rgba(59,130,246,0.08)", stroke: tokens.accent, title: tokens.accent }
+                  : palette[dc.kind] ?? palette.other ?? palette.postgres;
+              const maxContChars = Math.max(8, Math.floor((dc.w - 36) / 7.5));
+              return (
+                <g
+                  key={dc.id}
+                  style={{ cursor: readOnly ? "default" : activeTool === "connect" ? "crosshair" : "grab" }}
+                  onMouseEnter={() => setHoveredNodeId(dc.id)}
+                  onMouseLeave={() => setHoveredNodeId(null)}
+                  onPointerDown={readOnly ? undefined : (e) => startDrag(e, "draftContainer", dc.id, dc.x, dc.y)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!readOnly) setSelectedDraft({ kind: "container", id: dc.id });
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (!readOnly) {
+                      setInlineEdit({ kind: "container", id: dc.id, value: dc.name, x: dc.x + 12, y: dc.y + 8, w: 150 });
+                    }
+                  }}
+                >
+                  <title>{dc.name}</title>
+                  <rect
+                    x={dc.x}
+                    y={dc.y}
+                    width={dc.w}
+                    height={dc.h}
+                    rx={14}
+                    fill={style.fill}
+                    stroke={isContSelected || isConnectHover ? tokens.accent : simContStroke ?? style.stroke}
+                    strokeWidth={isContSelected || isConnectHover || simContStroke ? 2.2 : 1.5}
+                    strokeDasharray={isStandaloneDesignBoard ? (dc.kind === "domain" ? "6 4" : undefined) : "6 3"}
+                  />
+                  {simCont &&
+                    (() => {
+                      const b = formatStressBadge(simCont, theme);
+                      const bw = Math.max(54, Math.round(b.text.length * 5.8 + 12));
+                      return (
+                        <g pointerEvents="none">
+                          <rect
+                            x={dc.x + dc.w - bw - 26}
+                            y={dc.y - 9}
+                            width={bw}
+                            height={17}
+                            rx={5}
+                            fill={b.bg}
+                            stroke={b.border}
+                            strokeWidth={1}
+                          />
+                          <text
+                            x={dc.x + dc.w - bw / 2 - 26}
+                            y={dc.y - 0.5}
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fontSize="9"
+                            fontWeight="700"
+                            fontFamily="var(--font-mono)"
+                            fill={b.fg}
+                          >
+                            {b.text}
+                          </text>
+                        </g>
+                      );
+                    })()}
+                  <text
+                    x={dc.x + 14}
+                    y={dc.y + 24}
+                    fontSize="12.5"
+                    fontWeight="700"
+                    fill={style.title}
+                    pointerEvents="none"
+                  >
+                    {truncateText(dc.name, maxContChars)}
+                  </text>
+                  {!readOnly && (
+                    <text
+                      x={dc.x + dc.w - 14}
+                      y={dc.y + 20}
+                      fontSize="14"
+                      fill="#ef4444"
+                      style={{ cursor: "pointer" }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveDraftContainer?.(dc.id);
+                        setSelectedDraft(null);
+                      }}
+                    >
+                      ×
+                    </text>
+                  )}
+                  {!readOnly && (isContHovered || isContSelected || isConnectHover || activeTool === "connect") && (
+                    <g>
+                      {[
+                        { px: dc.x + dc.w / 2, py: dc.y },
+                        { px: dc.x + dc.w / 2, py: dc.y + dc.h },
+                        { px: dc.x, py: dc.y + dc.h / 2 },
+                        { px: dc.x + dc.w, py: dc.y + dc.h / 2 },
+                      ].map((p, idx) => (
+                        <circle
+                          key={idx}
+                          cx={p.px}
+                          cy={p.py}
+                          r={5}
+                          fill={isConnectHover ? "#10b981" : tokens.accent}
+                          stroke={serviceFill}
+                          strokeWidth={2}
+                          style={{ cursor: "crosshair" }}
+                          onPointerDown={(e) => startConnect(e, dc.id, p.px, p.py)}
+                        />
+                      ))}
+                    </g>
+                  )}
+                </g>
+              );
+            })}
+
           {/* 2. Live Topology Edges (badges rendered in overlay layer after custom services) */}
           {edgeRenderState.preparedEdges.map(({ pe, geom, isDiffAdded, removed, highlighted, dimmed, rawBadge, badge, edgeHealth }) => {
             const { edge } = pe;
             const isFindingHighlighted = highlightedEdgeIds?.has(edge.id) ?? false;
             const findingColor = theme === "light" ? "#d97706" : "#fbbf24";
             const liveFlowActive =
-              readOnly &&
+              (readOnly || Boolean(stressReport)) &&
               showEdgeFlow &&
               edgeHealth.isLive &&
               !removed &&
@@ -1708,15 +2321,19 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   const isDiffAdded = itemDiff === "added";
                   const isDiffRemoved = itemDiff === "removed";
                   const isDiffMuted = Boolean(diffNodeStatus) && itemDiff === "unchanged";
+                  const simNode = stressReport?.nodeMetrics[item.id];
+                  const simStroke = stressStrokeColor(simNode?.status);
                   const resStroke = selected || isHovered
                     ? edgeActiveColor
-                    : isDiffAdded
-                      ? "#10b981"
-                      : isDiffRemoved
-                        ? "#ef4444"
-                        : isFindingHit
-                          ? findingColor
-                          : tileStroke;
+                    : simStroke
+                      ? simStroke
+                      : isDiffAdded
+                        ? "#10b981"
+                        : isDiffRemoved
+                          ? "#ef4444"
+                          : isFindingHit
+                            ? findingColor
+                            : tileStroke;
                   return (
                     <g
                       key={item.id}
@@ -1746,9 +2363,42 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                         rx={rx}
                         fill={tileFill}
                         stroke={resStroke}
-                        strokeWidth={selected || isDiffAdded || isDiffRemoved ? 2.2 : isHovered || isFindingHit ? 2 : 1.2}
-                        strokeDasharray={item.kind === "folded" || isDiffRemoved ? "5 3" : isFindingHit ? "6 3" : undefined}
+                        strokeWidth={selected || isDiffAdded || isDiffRemoved || simStroke ? 2.2 : isHovered || isFindingHit ? 2 : 1.2}
+                        strokeDasharray={item.kind === "folded" || isDiffRemoved || simNode?.status === "killed" ? "5 3" : isFindingHit ? "6 3" : undefined}
                       />
+                      {simNode && (
+                        (() => {
+                          const b = formatStressBadge(simNode, theme);
+                          const bw = Math.max(46, Math.round(b.text.length * 5.6 + 10));
+                          const diffOffset = isDiffAdded || isDiffRemoved ? 22 : 4;
+                          return (
+                            <g pointerEvents="none">
+                              <rect
+                                x={item.rect.x + item.rect.w - bw - diffOffset}
+                                y={item.rect.y - 8}
+                                width={bw}
+                                height={15}
+                                rx={4}
+                                fill={b.bg}
+                                stroke={b.border}
+                                strokeWidth={1}
+                              />
+                              <text
+                                x={item.rect.x + item.rect.w - bw / 2 - diffOffset}
+                                y={item.rect.y - 0.5}
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fontSize="8.5"
+                                fontWeight="700"
+                                fontFamily="var(--font-mono)"
+                                fill={b.fg}
+                              >
+                                {b.text}
+                              </text>
+                            </g>
+                          );
+                        })()
+                      )}
                       {(isDiffAdded || isDiffRemoved) && (
                         <g pointerEvents="none">
                           <circle
@@ -1817,15 +2467,19 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
             const isDiffMuted = Boolean(diffNodeStatus) && svcDiff === "unchanged";
             const isStaleGhost = staleServiceIds?.has(service.id) ?? false;
             const isDomainGroup = isCollapsedDomainNodeId(service.id);
+            const simNode = stressReport?.nodeMetrics[service.id];
+            const simStroke = stressStrokeColor(simNode?.status);
             const svcStroke = selected || isHovered
               ? edgeActiveColor
-              : isDiffAdded
-                ? "#10b981"
-                : isDiffRemoved
-                  ? "#ef4444"
-                  : isFindingHit
-                    ? findingColor
-                    : serviceStroke;
+              : simStroke
+                ? simStroke
+                : isDiffAdded
+                  ? "#10b981"
+                  : isDiffRemoved
+                    ? "#ef4444"
+                    : isFindingHit
+                      ? findingColor
+                      : serviceStroke;
 
             return (
               <g
@@ -1874,11 +2528,44 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   rx={tokens.radii.service}
                   fill={serviceFill}
                   stroke={svcStroke}
-                  strokeWidth={selected || isDiffAdded || isDiffRemoved ? 2.2 : isHovered || isFindingHit ? 2 : 1.2}
+                  strokeWidth={selected || isDiffAdded || isDiffRemoved || simStroke ? 2.2 : isHovered || isFindingHit ? 2 : 1.2}
                   strokeDasharray={
-                    isDiffRemoved || isFindingHit ? "6 3" : isStaleGhost || isDomainGroup ? "4 3" : undefined
+                    isDiffRemoved || isFindingHit || simNode?.status === "killed" ? "6 3" : isStaleGhost || isDomainGroup ? "4 3" : undefined
                   }
                 />
+                {simNode && (
+                  (() => {
+                    const b = formatStressBadge(simNode, theme);
+                    const bw = Math.max(54, Math.round(b.text.length * 5.8 + 12));
+                    const rightOffset = isDiffAdded || isDiffRemoved ? 26 : 8;
+                    return (
+                      <g pointerEvents="none">
+                        <rect
+                          x={rect.x + rect.w - bw - rightOffset}
+                          y={rect.y - 9}
+                          width={bw}
+                          height={17}
+                          rx={5}
+                          fill={b.bg}
+                          stroke={b.border}
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={rect.x + rect.w - bw / 2 - rightOffset}
+                          y={rect.y - 0.5}
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fontSize="9"
+                          fontWeight="700"
+                          fontFamily="var(--font-mono)"
+                          fill={b.fg}
+                        >
+                          {b.text}
+                        </text>
+                      </g>
+                    );
+                  })()
+                )}
                 {(isDiffAdded || isDiffRemoved) && (
                   <g pointerEvents="none">
                     <circle
@@ -2144,77 +2831,39 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
             })}
           </g>
 
-          {/* 4.5. Board Added Containers (PostgreSQL / Kafka / Redis / RabbitMQ / Domain) */}
-          {renderDraftLayer &&
-            (draft.addedContainers ?? []).map((dc: DraftContainer) => {
-              const isContSelected = selectedDraft?.kind === "container" && selectedDraft.id === dc.id;
-              const style =
-                dc.kind === "domain"
-                  ? { fill: theme === "light" ? "rgba(37,99,235,0.05)" : "rgba(59,130,246,0.08)", stroke: tokens.accent, title: tokens.accent }
-                  : palette[dc.kind] ?? palette.postgres;
-              return (
-                <g
-                  key={dc.id}
-                  style={{ cursor: readOnly ? "default" : "grab" }}
-                  onPointerDown={readOnly ? undefined : (e) => startDrag(e, "draftContainer", dc.id, dc.x, dc.y)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (!readOnly) setSelectedDraft({ kind: "container", id: dc.id });
-                  }}
-                  onDoubleClick={(e) => {
-                    e.stopPropagation();
-                    if (!readOnly) {
-                      setInlineEdit({ kind: "container", id: dc.id, value: dc.name, x: dc.x + 12, y: dc.y + 8, w: 150 });
-                    }
-                  }}
-                >
-                  <rect
-                    x={dc.x}
-                    y={dc.y}
-                    width={dc.w}
-                    height={dc.h}
-                    rx={14}
-                    fill={style.fill}
-                    stroke={isContSelected ? tokens.accent : style.stroke}
-                    strokeWidth={isContSelected ? 2.2 : 1.5}
-                    strokeDasharray="6 3"
-                  />
-                  <text
-                    x={dc.x + 14}
-                    y={dc.y + 24}
-                    fontSize="12.5"
-                    fontWeight="700"
-                    fill={style.title}
-                    pointerEvents="none"
-                  >
-                    {dc.name}
-                  </text>
-                  {!readOnly && (
-                    <text
-                      x={dc.x + dc.w - 14}
-                      y={dc.y + 20}
-                      fontSize="14"
-                      fill="#ef4444"
-                      style={{ cursor: "pointer" }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRemoveDraftContainer?.(dc.id);
-                      }}
-                    >
-                      ×
-                    </text>
-                  )}
-                </g>
-              );
-            })}
-
           {/* 4.8. Board Added Edge Paths (below draft nodes so strokes never cover card text) */}
           {renderDraftLayer &&
-            draftEdgeLayout.routedDraftEdges.map(({ edge: de, geom, isEdgeSel }) => {
+            draftEdgeLayout.routedDraftEdges.map(({ edge: de, geom, isEdgeSel, simEdge }) => {
               const badgePos = draftEdgeLayout.resolvedDraftBadges.get(de.id) ?? {
                 x: geom.labelX,
                 y: geom.labelY,
               };
+              const simEdgeColor = simEdge
+                ? simEdge.status === "critical"
+                  ? tokens.edgeHealth.critical
+                  : simEdge.status === "degraded"
+                    ? tokens.edgeHealth.degraded
+                    : tokens.edgeHealth.healthy
+                : isStandaloneDesignBoard
+                  ? edgeColor
+                  : "#10b981";
+              const edgeStrokeWidth = isEdgeSel ? 2.8 : simEdge?.status === "critical" ? 2.3 : isStandaloneDesignBoard ? 1.7 : 2;
+              const simFlowClass =
+                simEdge && showEdgeFlow && !lowDetail && (simEdge.rps > 0 || simEdge.status !== "healthy")
+                  ? `edge-flow-${simEdge.status}`
+                  : undefined;
+              const marker =
+                simEdge?.status === "critical"
+                  ? "url(#arrow-critical-end)"
+                  : simEdge?.status === "degraded"
+                    ? "url(#arrow-degraded-end)"
+                    : simEdge?.status === "healthy"
+                      ? "url(#arrow-healthy-end)"
+                      : isEdgeSel
+                        ? "url(#arrow-active-end)"
+                        : isStandaloneDesignBoard
+                          ? "url(#arrow-end)"
+                          : "url(#arrow-added)";
               return (
                 <g
                   key={de.id}
@@ -2239,15 +2888,35 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                 >
                   {/* Wide transparent hit area for easy edge clicking */}
                   <path d={geom.d} fill="none" stroke="transparent" strokeWidth={14} />
+                  {/* Canvas background halo separates crossing edges cleanly */}
                   <path
                     d={geom.d}
                     fill="none"
-                    stroke={isEdgeSel ? tokens.accent : "#10b981"}
-                    strokeWidth={isEdgeSel ? 2.8 : 2}
+                    stroke={tokens.canvasBg}
+                    strokeWidth={edgeStrokeWidth + 3.4}
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    strokeDasharray="6 4"
-                    markerEnd="url(#arrow-added)"
+                    opacity={0.88}
+                    pointerEvents="none"
+                  />
+                  <path
+                    d={geom.d}
+                    className={simFlowClass}
+                    fill="none"
+                    stroke={isEdgeSel ? tokens.accent : simEdgeColor}
+                    strokeWidth={edgeStrokeWidth}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeDasharray={
+                      isStandaloneDesignBoard
+                        ? de.sync === false
+                          ? "5 4"
+                          : undefined
+                        : de.sync === false
+                          ? "3 5"
+                          : "6 4"
+                    }
+                    markerEnd={marker}
                   />
                 </g>
               );
@@ -2259,6 +2928,36 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
               const isNodeSelected = selectedDraft?.kind === "node" && selectedDraft.id === dn.id;
               const isConnectHover = connectPreview?.hoverTargetId === dn.id;
               const isNodeHovered = hoveredNodeId === dn.id;
+              const simNode = stressReport?.nodeMetrics[dn.id];
+              const simStroke = stressStrokeColor(simNode?.status);
+              const parentCont = dn.containerId
+                ? (draft.addedContainers ?? []).find((c) => c.id === dn.containerId)
+                : undefined;
+              const parentPalette = parentCont
+                ? parentCont.kind === "domain"
+                  ? undefined
+                  : palette[parentCont.kind] ?? palette.other
+                : undefined;
+              const nodeStyle = (() => {
+                if (dn.kind === "service") {
+                  return { fill: serviceFill, stroke: serviceStroke, eyebrow: mutedColor, rx: tokens.radii.service };
+                }
+                const kindPalette =
+                  parentPalette ??
+                  (dn.kind === "table" || dn.kind === "database"
+                    ? palette.postgres
+                    : dn.kind === "cache"
+                      ? palette.redis
+                      : dn.kind === "topic" || dn.kind === "queue"
+                        ? palette.kafka
+                        : palette.http ?? palette.other);
+                return {
+                  fill: tileFill,
+                  stroke: kindPalette.stroke,
+                  eyebrow: kindPalette.title,
+                  rx: dn.kind === "topic" ? tokens.radii.topic : tokens.radii.resource,
+                };
+              })();
               return (
                 <g
                   key={dn.id}
@@ -2278,24 +2977,85 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                     }
                   }}
                 >
+                  <title>{dn.name}</title>
                   <rect
                     x={dn.x}
                     y={dn.y}
                     width={164}
                     height={56}
-                    rx={10}
-                    fill={theme === "light" ? "#ecfdf5" : "#0f2e24"}
-                    stroke={isConnectHover ? tokens.accent : isNodeSelected ? tokens.accent : "#10b981"}
-                    strokeWidth={isNodeSelected || isConnectHover ? 2.4 : 1.8}
-                    strokeDasharray={dn.kind === "service" ? undefined : "6 3"}
+                    rx={nodeStyle.rx}
+                    fill={
+                      simNode?.status === "killed"
+                        ? theme === "light"
+                          ? "#fef2f2"
+                          : "#2f1111"
+                        : nodeStyle.fill
+                    }
+                    stroke={
+                      isConnectHover || isNodeSelected
+                        ? tokens.accent
+                        : simStroke
+                          ? simStroke
+                          : isStandaloneDesignBoard
+                            ? nodeStyle.stroke
+                            : "#10b981"
+                    }
+                    strokeWidth={isNodeSelected || isConnectHover || simStroke ? 2.2 : isStandaloneDesignBoard ? 1.3 : 1.7}
+                    strokeDasharray={simNode?.status === "killed" ? "4 3" : isStandaloneDesignBoard ? undefined : "5 3"}
                   />
+                  {!isStandaloneDesignBoard && (
+                    <g pointerEvents="none">
+                      <circle cx={dn.x + 4} cy={dn.y + 4} r={7} fill="#10b981" />
+                      <text
+                        x={dn.x + 4}
+                        y={dn.y + 7.5}
+                        textAnchor="middle"
+                        fontSize="11"
+                        fontWeight="700"
+                        fill="#ffffff"
+                      >
+                        +
+                      </text>
+                    </g>
+                  )}
+                  {simNode &&
+                    (() => {
+                      const b = formatStressBadge(simNode, theme);
+                      const bw = Math.max(52, Math.round(b.text.length * 5.8 + 10));
+                      return (
+                        <g pointerEvents="none">
+                          <rect
+                            x={dn.x + 6}
+                            y={dn.y - 10}
+                            width={bw}
+                            height={16}
+                            rx={5}
+                            fill={b.bg}
+                            stroke={b.border}
+                            strokeWidth={1}
+                          />
+                          <text
+                            x={dn.x + 6 + bw / 2}
+                            y={dn.y - 2}
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fontSize="8.8"
+                            fontWeight="700"
+                            fontFamily="var(--font-mono)"
+                            fill={b.fg}
+                          >
+                            {b.text}
+                          </text>
+                        </g>
+                      );
+                    })()}
                   <text
                     x={dn.x + 82}
                     y={dn.y + 21}
                     textAnchor="middle"
                     fontSize="10"
                     fontWeight="700"
-                    fill="#10b981"
+                    fill={nodeStyle.eyebrow}
                     pointerEvents="none"
                   >
                     {dn.kind.toUpperCase()}
@@ -2309,7 +3069,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                     fill={textColor}
                     pointerEvents="none"
                   >
-                    {dn.name}
+                    {truncateText(dn.name, 18)}
                   </text>
                   {!readOnly && (
                     <text
@@ -2321,6 +3081,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                       onClick={(e) => {
                         e.stopPropagation();
                         onRemoveDraftNode(dn.id);
+                        setSelectedDraft(null);
                       }}
                     >
                       ×
@@ -2354,12 +3115,38 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
 
           {/* 6. Board Added Edge Labels */}
           {renderDraftLayer &&
-            draftEdgeLayout.routedDraftEdges.map(({ edge: de, geom, isEdgeSel, showPill, pillLabel, pillW }) => {
+            draftEdgeLayout.routedDraftEdges.map(({ edge: de, geom, isEdgeSel, showPill, pillLabel, pillW, simEdge }) => {
               if (!showPill) return null;
               const badgePos = draftEdgeLayout.resolvedDraftBadges.get(de.id) ?? {
                 x: geom.labelX,
                 y: geom.labelY,
               };
+              const pillStrokeCol = isEdgeSel
+                ? tokens.accent
+                : simEdge?.status === "critical"
+                  ? "#ef4444"
+                  : simEdge?.status === "degraded"
+                    ? "#f59e0b"
+                    : simEdge?.status === "healthy"
+                      ? "#10b981"
+                      : isStandaloneDesignBoard
+                        ? pillStroke
+                        : "#10b981";
+              const pillTextCol = isEdgeSel
+                ? tokens.accent
+                : simEdge?.status === "critical"
+                  ? "#ef4444"
+                  : simEdge?.status === "degraded"
+                    ? "#d97706"
+                    : simEdge?.status === "healthy"
+                      ? theme === "light"
+                        ? "#047857"
+                        : "#10b981"
+                      : isStandaloneDesignBoard
+                        ? mutedColor
+                        : theme === "light"
+                          ? "#047857"
+                          : "#10b981";
               return (
                 <g
                   key={`draft-badge-${de.id}`}
@@ -2390,7 +3177,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                       height={18}
                       rx={6}
                       fill={pillFill}
-                      stroke={isEdgeSel ? tokens.accent : "#10b981"}
+                      stroke={pillStrokeCol}
                       strokeWidth={1}
                       filter="url(#pill-shadow)"
                     />
@@ -2401,7 +3188,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                       dominantBaseline="central"
                       fontSize="10.5"
                       fontWeight="600"
-                      fill={isEdgeSel ? tokens.accent : theme === "light" ? "#047857" : "#10b981"}
+                      fill={pillTextCol}
                     >
                       {pillLabel}
                     </text>
@@ -2429,6 +3216,112 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                       </text>
                     </g>
                   )}
+                </g>
+              );
+            })}
+
+          {/* 6.35. Team Topologies Zone Header Pills (above nodes, positioned to avoid node labels) */}
+          {teamsOverlay &&
+            (() => {
+              const obstacles: Rect[] = [
+                ...Array.from(layout.nodeRects.values()),
+                ...(draft.addedNodes ?? []).map((dn) => ({ x: dn.x, y: dn.y, w: 164, h: 56 })),
+                ...(draft.addedContainers ?? []).map((dc) => ({ x: dc.x, y: dc.y, w: dc.w, h: dc.h })),
+              ];
+              const placedPills: Rect[] = [];
+              const hitsObstacle = (x: number, y: number, w: number, h: number) =>
+                obstacles.some(
+                  (o) => x < o.x + o.w + 4 && x + w > o.x - 4 && y < o.y + o.h + 4 && y + h > o.y - 4
+                ) ||
+                placedPills.some(
+                  (p) => x < p.x + p.w + 4 && x + w > p.x - 4 && y < p.y + p.h + 4 && y + h > p.y - 4
+                );
+              return teamsOverlay.zones.map(({ team, rect, color, label }) => {
+                const rawPillW = Math.max(84, label.length * 6.8 + 18);
+                const pillW = Math.min(rawPillW, Math.max(60, rect.w - 20));
+                const maxLabelChars = Math.max(6, Math.floor((pillW - 14) / 6.5));
+                const clippedLabel = truncateText(label, maxLabelChars);
+                const candidates: Array<{ x: number; y: number }> = [
+                  { x: rect.x + 10, y: rect.y + 8 },
+                  { x: rect.x + rect.w - pillW - 10, y: rect.y + 8 },
+                  { x: rect.x + (rect.w - pillW) / 2, y: rect.y + 8 },
+                  { x: rect.x + 10, y: rect.y - 12 },
+                  { x: rect.x + rect.w - pillW - 10, y: rect.y - 12 },
+                  { x: rect.x + 10, y: rect.y + rect.h - 26 },
+                ];
+                const chosen =
+                  candidates.find((c) => !hitsObstacle(c.x, c.y, pillW, 20)) ?? candidates[0];
+                placedPills.push({ x: chosen.x, y: chosen.y, w: pillW, h: 20 });
+                return (
+                  <g key={`team-zone-pill-${team.id}`} pointerEvents="none">
+                    <rect
+                      x={chosen.x}
+                      y={chosen.y}
+                      width={pillW}
+                      height={20}
+                      rx={10}
+                      fill={color}
+                    />
+                    <text
+                      x={chosen.x + pillW / 2}
+                      y={chosen.y + 10}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fontSize="10.5"
+                      fontWeight="700"
+                      fill="#ffffff"
+                    >
+                      {clippedLabel}
+                    </text>
+                  </g>
+                );
+              });
+            })()}
+
+          {/* 6.4. Team Topologies Interaction Connectors */}
+          {teamsOverlay &&
+            teamsOverlay.links.map(({ interaction, d, midX, midY, color, textColor: linkTextColor, dashArray, label, markerId }) => {
+              const pillW = Math.max(52, label.length * 6.8 + 16);
+              return (
+                <g key={`team-link-${interaction.id}`} pointerEvents="none">
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke={tokens.canvasBg}
+                    strokeWidth={5.2}
+                    strokeLinecap="round"
+                    opacity={0.85}
+                  />
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke={color}
+                    strokeWidth={2.2}
+                    strokeDasharray={dashArray}
+                    opacity={0.92}
+                    markerEnd={`url(#${markerId})`}
+                  />
+                  <rect
+                    x={midX - pillW / 2}
+                    y={midY - 10}
+                    width={pillW}
+                    height={20}
+                    rx={10}
+                    fill={theme === "dark" ? "#0f172a" : "#ffffff"}
+                    stroke={color}
+                    strokeWidth={1.4}
+                  />
+                  <text
+                    x={midX}
+                    y={midY}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize="10"
+                    fontWeight="700"
+                    fill={linkTextColor}
+                  >
+                    {label}
+                  </text>
                 </g>
               );
             })}
@@ -2538,6 +3431,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                       onClick={(e) => {
                         e.stopPropagation();
                         onRemoveDraftNote(note.id);
+                        setSelectedDraft(null);
                       }}
                     >
                       ×

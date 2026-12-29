@@ -1,7 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildMergedDiffView } from "./diff.ts";
-import type { Topology, TopologyDiff } from "./types.ts";
+import { buildMergedDiffView, computeHeuristicsDelta, computeTopologyDiff } from "./diff.ts";
+import { boardToTopology } from "./boardTopology.ts";
+import type { DraftOverlay, Topology, TopologyDiff } from "./types.ts";
 
 describe("buildMergedDiffView", () => {
   it("merges added, removed, and unchanged entities with accurate diff statuses", () => {
@@ -88,5 +89,86 @@ describe("buildMergedDiffView", () => {
     assert.equal(merged.edgeStatus["e1"], "unchanged");
     assert.equal(merged.edgeStatus["e3"], "added");
     assert.equal(merged.edgeStatus["removed:e2"], "removed");
+  });
+});
+
+describe("computeTopologyDiff and computeHeuristicsDelta", () => {
+  it("computes structural diff between Board A and Board B and feeds buildMergedDiffView", () => {
+    const boardA: DraftOverlay = {
+      id: "a",
+      name: "As-Is",
+      mode: "blank",
+      removedEdges: [],
+      addedContainers: [
+        { id: "c:pg", name: "PG", kind: "postgres", x: 0, y: 0, w: 200, h: 100 },
+      ],
+      addedNodes: [
+        { id: "s:orders", name: "Orders", kind: "service", x: 0, y: 0 },
+        { id: "s:billing", name: "Billing", kind: "service", x: 0, y: 0 },
+        { id: "t:orders", name: "orders", kind: "table", containerId: "c:pg", x: 0, y: 0 },
+      ],
+      addedEdges: [
+        { id: "e1", from: "s:orders", to: "t:orders", label: "INSERT", direction: "out" },
+        { id: "e2", from: "s:billing", to: "t:orders", label: "UPDATE", direction: "out" },
+        { id: "e3", from: "s:orders", to: "s:billing", label: "POST", direction: "out" },
+        { id: "e4", from: "s:billing", to: "s:orders", label: "GET", direction: "out" },
+      ],
+      notes: [],
+    };
+
+    const boardB: DraftOverlay = {
+      id: "b",
+      name: "To-Be",
+      mode: "blank",
+      removedEdges: [],
+      addedContainers: [
+        { id: "c:pg", name: "PG", kind: "postgres", x: 0, y: 0, w: 200, h: 100 },
+        { id: "c:kafka", name: "Kafka", kind: "kafka", x: 0, y: 0, w: 200, h: 100 },
+      ],
+      addedNodes: [
+        { id: "s:orders", name: "Orders", kind: "service", x: 0, y: 0 },
+        { id: "s:billing", name: "Billing", kind: "service", x: 0, y: 0 },
+        { id: "t:orders", name: "orders", kind: "table", containerId: "c:pg", x: 0, y: 0 },
+        { id: "q:events", name: "orders.events", kind: "topic", containerId: "c:kafka", x: 0, y: 0 },
+      ],
+      addedEdges: [
+        { id: "e1", from: "s:orders", to: "t:orders", label: "INSERT", direction: "out" },
+        { id: "e5", from: "s:orders", to: "q:events", label: "publish", direction: "out" },
+        { id: "e6", from: "q:events", to: "s:billing", label: "consume", direction: "out" },
+      ],
+      notes: [],
+    };
+
+    const baseTopo = boardToTopology(boardA);
+    const targetTopo = boardToTopology(boardB);
+
+    const diff = computeTopologyDiff(
+      { id: "board:a", label: "As-Is" },
+      { id: "board:b", label: "To-Be" },
+      baseTopo,
+      targetTopo
+    );
+
+    assert.equal(diff.summary.addedServices, 0);
+    assert.equal(diff.summary.removedServices, 0);
+    assert.equal(diff.summary.addedContainers, 1);
+    assert.equal(diff.summary.addedResources, 1);
+    assert.equal(diff.summary.addedEdges, 2);
+    assert.equal(diff.summary.removedEdges, 3);
+
+    const merged = buildMergedDiffView(diff);
+    assert.equal(merged.nodeStatus["c:kafka"], "added");
+    assert.equal(merged.nodeStatus["q:events"], "added");
+    assert.equal(merged.edgeStatus["e5"], "added");
+    assert.equal(merged.edgeStatus["removed:e2"], "removed");
+
+    const delta = computeHeuristicsDelta(baseTopo, targetTopo);
+    assert.equal(delta.sharedDbTables.before, 1);
+    assert.equal(delta.sharedDbTables.after, 0);
+    assert.equal(delta.sharedDbTables.delta, -1);
+    assert.equal(delta.distributedCycles.before, 1);
+    assert.equal(delta.distributedCycles.after, 0);
+    assert.equal(delta.distributedCycles.delta, -1);
+    assert.equal(delta.orphanResources.after, 0);
   });
 });

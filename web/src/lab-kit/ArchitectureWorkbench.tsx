@@ -1,0 +1,1537 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AtlasCanvas } from "../components/AtlasCanvas";
+import { StressTestPanel, type StressNodeOption, type StressRunMode } from "../components/StressTestPanel";
+import { TeamTopologiesPanel } from "../components/TeamTopologiesPanel";
+import {
+  createBoardHistory,
+  pushBoardHistory,
+  redoBoardHistory,
+  undoBoardHistory,
+} from "../domain/boardHistory";
+import { parseBoardFromJson, serializeBoardToJson } from "../domain/boardStorage";
+import {
+  autoLayoutDraftOverlay,
+  BOARD_TEMPLATES,
+  findTemplateInsertOrigin,
+  inferDraftEdgeMeta,
+} from "../domain/boardTemplates";
+import { boardToTopology } from "../domain/boardTopology";
+import { evaluateArchitectureChallenge } from "../domain/challengeEvaluator";
+import {
+  buildMergedDiffView,
+  computeHeuristicsDelta,
+  computeTopologyDiff,
+} from "../domain/diff";
+import {
+  computeBreakingPointRps,
+  extractBoardEdgeMeta,
+  extractBoardSimProfiles,
+  findStressBreakingPoint,
+  formatStressBriefForAI,
+  generateStressScenarios,
+  runStressRampUp,
+  runStressTest,
+} from "../domain/stressSimulator";
+import {
+  applyTeamTemplateToBoard,
+  captureObjectTemplateFromBoard,
+  captureTeamTemplateFromBoard,
+  deleteUserObjectTemplate,
+  deleteUserTeamTemplate,
+  instantiateObjectTemplate,
+  loadUserObjectTemplates,
+  loadUserTeamTemplates,
+  saveUserObjectTemplate,
+  saveUserTeamTemplate,
+  type UserObjectTemplate,
+  type UserTeamTemplate,
+} from "../domain/userTemplates";
+import {
+  analyzeTeamTopologies,
+  deriveTeamsFromServiceOwners,
+  formatTeamTopologiesBriefForAI,
+} from "../domain/teamTopologies";
+import type {
+  ArchitectureChallenge,
+  ChallengeResult,
+  DraftContainer,
+  DraftContainerKind,
+  DraftEdge,
+  DraftNode,
+  DraftOverlay,
+  EdgeKind,
+  NodePosition,
+  NodeSimProfile,
+  SelectedDraft,
+  StressScenario,
+  Topology,
+} from "../domain/types";
+import { computeStyle2Layout } from "../layout/style2Layout";
+
+export type WorkbenchMode = "edit" | "diff" | "stress" | "teams";
+
+export const LAB_EMPTY_TOPOLOGY: Topology = {
+  schemaVersion: "1.0.0",
+  services: [],
+  containers: [],
+  edges: [],
+};
+
+export interface ArchitectureWorkbenchProps {
+  board?: DraftOverlay;
+  initialBoard?: DraftOverlay;
+  liveBase?: Topology;
+  challenge?: ArchitectureChallenge;
+  allowedPalette?: Array<DraftNode["kind"] | DraftContainerKind>;
+  mode?: WorkbenchMode;
+  initialMode?: WorkbenchMode;
+  onModeChange?: (mode: WorkbenchMode) => void;
+  compareBaseBoard?: DraftOverlay;
+  theme?: "light" | "dark";
+  readOnly?: boolean;
+  onBoardChange?: (board: DraftOverlay) => void;
+  onEvaluate?: (result: ChallengeResult) => void;
+  className?: string;
+  style?: React.CSSProperties;
+}
+
+function makeFreshBlankBoard(): DraftOverlay {
+  return {
+    id: `lab-board-${Date.now()}`,
+    name: "Architecture Lab Board",
+    mode: "standalone",
+    removedEdges: [],
+    addedContainers: [],
+    addedNodes: [],
+    addedEdges: [],
+    notes: [],
+    positions: {},
+  };
+}
+
+function cloneBoard(b: DraftOverlay): DraftOverlay {
+  return {
+    ...b,
+    removedEdges: [...(b.removedEdges ?? [])],
+    addedContainers: (b.addedContainers ?? []).map((c) => ({
+      ...c,
+      simProfile: c.simProfile ? { ...c.simProfile } : undefined,
+    })),
+    addedNodes: (b.addedNodes ?? []).map((n) => ({
+      ...n,
+      simProfile: n.simProfile ? { ...n.simProfile } : undefined,
+    })),
+    addedEdges: (b.addedEdges ?? []).map((e) => ({ ...e })),
+    notes: (b.notes ?? []).map((n) => ({ ...n })),
+    positions: { ...(b.positions ?? {}) },
+    ...(b.teams
+      ? {
+          teams: b.teams.map((t) => ({
+            ...t,
+            serviceIds: [...(t.serviceIds ?? [])],
+            ...(t.resourceIds ? { resourceIds: [...t.resourceIds] } : {}),
+          })),
+        }
+      : {}),
+    ...(b.teamInteractions
+      ? { teamInteractions: b.teamInteractions.map((ti) => ({ ...ti })) }
+      : {}),
+  };
+}
+
+function nextId(prefix: string): string {
+  return `${prefix}:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
+  board: controlledBoard,
+  initialBoard,
+  liveBase = LAB_EMPTY_TOPOLOGY,
+  challenge,
+  allowedPalette,
+  mode: controlledMode,
+  initialMode = "edit",
+  onModeChange,
+  compareBaseBoard,
+  theme = "light",
+  readOnly = false,
+  onBoardChange,
+  onEvaluate,
+  className,
+  style,
+}) => {
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const seedKey = `${challenge?.id ?? ""}|${initialBoard?.id ?? ""}`;
+  const prevSeedKeyRef = useRef(seedKey);
+  const seedBoard = useMemo(
+    () => cloneBoard(initialBoard ?? challenge?.initialBoard ?? makeFreshBlankBoard()),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [seedKey]
+  );
+
+  const [history, setHistory] = useState(() => createBoardHistory(seedBoard));
+  const [localMode, setLocalMode] = useState<WorkbenchMode>(initialMode);
+  const [selectedDraft, setSelectedDraft] = useState<SelectedDraft>(null);
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
+  const [evalResult, setEvalResult] = useState<ChallengeResult | null>(null);
+  const [userObjectTemplates, setUserObjectTemplates] = useState<UserObjectTemplate[]>(() =>
+    loadUserObjectTemplates()
+  );
+  const [userTeamTemplates, setUserTeamTemplates] = useState<UserTeamTemplate[]>(() =>
+    loadUserTeamTemplates()
+  );
+  const [showChecks, setShowChecks] = useState(false);
+  const [centerNodeRequest, setCenterNodeRequest] = useState<{ id: string; seq: number } | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [notice, setNotice] = useState<{ kind: "info" | "error"; text: string } | null>(null);
+  const dragStartBoardRef = useRef<DraftOverlay | null>(null);
+
+  const showNotice = useCallback((text: string, kind: "info" | "error" = "info") => {
+    setNotice({ kind, text });
+  }, []);
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(null), 3200);
+    return () => window.clearTimeout(t);
+  }, [notice]);
+
+  useEffect(() => {
+    if (!confirmReset) return;
+    const t = window.setTimeout(() => setConfirmReset(false), 3200);
+    return () => window.clearTimeout(t);
+  }, [confirmReset]);
+
+  useEffect(() => {
+    if (prevSeedKeyRef.current === seedKey) return;
+    prevSeedKeyRef.current = seedKey;
+    if (controlledBoard === undefined) {
+      setHistory(createBoardHistory(cloneBoard(seedBoard)));
+    }
+    dragStartBoardRef.current = null;
+    setEvalResult(null);
+    setShowChecks(false);
+    setSelectedDraft(null);
+    setConfirmReset(false);
+    setSelectedScenarioId("");
+  }, [seedKey, seedBoard, controlledBoard]);
+
+  const activeBoard = controlledBoard ?? history.present;
+  const activeMode = controlledMode ?? localMode;
+  const baseBoardForCompare = compareBaseBoard ?? challenge?.initialBoard ?? seedBoard;
+  const effectiveAllowedPalette = allowedPalette ?? challenge?.allowedPalette;
+
+  const setMode = useCallback(
+    (next: WorkbenchMode) => {
+      if (controlledMode === undefined) setLocalMode(next);
+      onModeChange?.(next);
+    },
+    [controlledMode, onModeChange]
+  );
+
+  const commitBoard = useCallback(
+    (updater: (prev: DraftOverlay) => DraftOverlay, recordHistory = true) => {
+      const next = updater(activeBoard);
+      if (controlledBoard === undefined) {
+        setHistory((h) => (recordHistory ? pushBoardHistory(h, next) : { ...h, present: next }));
+      }
+      onBoardChange?.(next);
+    },
+    [activeBoard, controlledBoard, onBoardChange]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (controlledBoard !== undefined) return;
+    setHistory((h) => {
+      const next = undoBoardHistory(h);
+      if (next.present !== h.present) onBoardChange?.(next.present);
+      return next;
+    });
+  }, [controlledBoard, onBoardChange]);
+
+  const handleRedo = useCallback(() => {
+    if (controlledBoard !== undefined) return;
+    setHistory((h) => {
+      const next = redoBoardHistory(h);
+      if (next.present !== h.present) onBoardChange?.(next.present);
+      return next;
+    });
+  }, [controlledBoard, onBoardChange]);
+
+  // Topologies for layout, diff, and stress simulation
+  const currentTopo = useMemo(
+    () => boardToTopology(activeBoard, liveBase),
+    [activeBoard, liveBase]
+  );
+  const baseTopo = useMemo(
+    () => boardToTopology(baseBoardForCompare, liveBase),
+    [baseBoardForCompare, liveBase]
+  );
+
+  const diffComputation = useMemo(() => {
+    if (activeMode !== "diff") return null;
+    const diff = computeTopologyDiff(
+      { id: baseBoardForCompare.id, label: baseBoardForCompare.name || "Before" },
+      { id: activeBoard.id, label: activeBoard.name || "After" },
+      baseTopo,
+      currentTopo
+    );
+    const merged = buildMergedDiffView(diff);
+    const heuristics = computeHeuristicsDelta(baseTopo, currentTopo);
+    const beforeBp = computeBreakingPointRps(baseTopo, baseBoardForCompare);
+    const afterBp = computeBreakingPointRps(currentTopo, activeBoard);
+    return { diff, merged, heuristics, beforeBp, afterBp };
+  }, [activeMode, baseBoardForCompare, activeBoard, baseTopo, currentTopo]);
+
+  const layoutTopo = diffComputation ? diffComputation.merged.topology : liveBase;
+  const layout = useMemo(
+    () => computeStyle2Layout(layoutTopo, activeBoard.positions ?? {}, expandedGroups),
+    [layoutTopo, activeBoard.positions, expandedGroups]
+  );
+
+  // Stress-Test state
+  const scenarios = useMemo<StressScenario[]>(() => {
+    const custom = challenge?.stressScenarios ?? [];
+    const generated = generateStressScenarios(currentTopo, activeBoard);
+    return [...custom, ...generated];
+  }, [challenge?.stressScenarios, currentTopo, activeBoard]);
+
+  const [stressRunMode, setStressRunMode] = useState<StressRunMode>("instant");
+  const [selectedScenarioId, setSelectedScenarioId] = useState("");
+  const [targetRps, setTargetRps] = useState(400);
+  const [readWriteRatio, setReadWriteRatio] = useState(0.8);
+  const [coldStart, setColdStart] = useState(false);
+  const [retryStormEnabled, setRetryStormEnabled] = useState(true);
+  const [killedNodeId, setKilledNodeId] = useState("");
+  const [latencySpikeNodeId, setLatencySpikeNodeId] = useState("");
+  const [latencySpikeMs, setLatencySpikeMs] = useState(200);
+  const [rampUpPlaying, setRampUpPlaying] = useState(false);
+  const [rampUpFrameIndex, setRampUpFrameIndex] = useState(0);
+  const bottomPanelWrapRef = useRef<HTMLDivElement | null>(null);
+  const [bottomPanelHeight, setBottomPanelHeight] = useState(0);
+
+  const selectedScenario = useMemo(() => {
+    return scenarios.find((s) => s.id === selectedScenarioId) ?? scenarios[0] ?? null;
+  }, [scenarios, selectedScenarioId]);
+
+  useEffect(() => {
+    if (selectedScenario && !selectedScenarioId) {
+      setSelectedScenarioId(selectedScenario.id);
+      setTargetRps(selectedScenario.targetRps);
+      setReadWriteRatio(selectedScenario.readWriteRatio);
+      setColdStart(selectedScenario.coldStart);
+      setRetryStormEnabled(selectedScenario.retryStormEnabled);
+      setKilledNodeId(selectedScenario.chaos.killedNodeIds[0] ?? "");
+    }
+  }, [selectedScenario, selectedScenarioId]);
+
+  const handleSelectScenario = useCallback(
+    (id: string) => {
+      setSelectedScenarioId(id);
+      const found = scenarios.find((s) => s.id === id);
+      if (found) {
+        setTargetRps(found.targetRps);
+        setReadWriteRatio(found.readWriteRatio);
+        setColdStart(found.coldStart);
+        setRetryStormEnabled(found.retryStormEnabled);
+        setKilledNodeId(found.chaos.killedNodeIds[0] ?? "");
+        const firstSpike = Object.entries(found.chaos.latencySpikeNodeIds)[0];
+        setLatencySpikeNodeId(firstSpike?.[0] ?? "");
+        setLatencySpikeMs(firstSpike?.[1] ?? 200);
+      }
+      setRampUpFrameIndex(0);
+      setRampUpPlaying(false);
+    },
+    [scenarios]
+  );
+
+  const effectiveScenario = useMemo<StressScenario>(() => {
+    const base: StressScenario = selectedScenario ?? {
+      id: "lab-custom",
+      name: "Custom Load",
+      description: "",
+      kind: "custom",
+      entryNodeIds: [],
+      targetRps,
+      readWriteRatio,
+      coldStart,
+      retryStormEnabled,
+      chaos: { killedNodeIds: [], latencySpikeNodeIds: {} },
+    };
+    const spikeMap: Record<string, number> = {};
+    if (latencySpikeNodeId && latencySpikeMs > 0) {
+      spikeMap[latencySpikeNodeId] = latencySpikeMs;
+    }
+    return {
+      ...base,
+      targetRps,
+      readWriteRatio,
+      coldStart,
+      retryStormEnabled,
+      chaos: {
+        killedNodeIds: killedNodeId ? [killedNodeId] : [],
+        latencySpikeNodeIds: spikeMap,
+      },
+      profileOverrides: {
+        ...extractBoardSimProfiles(activeBoard),
+        ...(base.profileOverrides ?? {}),
+      },
+      edgeMetaOverrides: {
+        ...extractBoardEdgeMeta(activeBoard),
+        ...(base.edgeMetaOverrides ?? {}),
+      },
+    };
+  }, [
+    selectedScenario,
+    targetRps,
+    readWriteRatio,
+    coldStart,
+    retryStormEnabled,
+    killedNodeId,
+    latencySpikeNodeId,
+    latencySpikeMs,
+    activeBoard,
+  ]);
+
+  const stressInstantReport = useMemo(() => {
+    if (activeMode !== "stress") return null;
+    return runStressTest(currentTopo, effectiveScenario);
+  }, [activeMode, currentTopo, effectiveScenario]);
+
+  const stressRampUpResult = useMemo(() => {
+    if (activeMode !== "stress" || stressRunMode !== "rampup") return null;
+    return runStressRampUp(currentTopo, effectiveScenario, { frames: 12 });
+  }, [activeMode, stressRunMode, currentTopo, effectiveScenario]);
+
+  const stressBreakingPoint = useMemo(() => {
+    if (activeMode !== "stress") return null;
+    return findStressBreakingPoint(currentTopo, effectiveScenario);
+  }, [activeMode, currentTopo, effectiveScenario]);
+
+  useEffect(() => {
+    if (!rampUpPlaying || !stressRampUpResult) return;
+    const totalFrames = stressRampUpResult.frames.length;
+    if (totalFrames <= 1) {
+      setRampUpPlaying(false);
+      return;
+    }
+    const intervalMs = Math.min(1100, Math.floor(14000 / totalFrames));
+    const timer = window.setInterval(() => {
+      setRampUpFrameIndex((prev) => {
+        if (prev >= totalFrames - 1) {
+          setRampUpPlaying(false);
+          return prev;
+        }
+        return prev + 1;
+      });
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [rampUpPlaying, stressRampUpResult]);
+
+  const teamFindings = useMemo(
+    () =>
+      activeMode === "teams"
+        ? analyzeTeamTopologies(
+            currentTopo,
+            activeBoard.teams ?? [],
+            activeBoard.teamInteractions ?? [],
+            activeBoard
+          )
+        : null,
+    [activeMode, currentTopo, activeBoard]
+  );
+
+  const teamServiceOptions = useMemo(
+    () =>
+      currentTopo.services.map((s) => ({
+        id: s.id,
+        name: s.name,
+        owner: s.owner,
+      })),
+    [currentTopo.services]
+  );
+
+  const teamResourceOptions = useMemo(
+    () =>
+      currentTopo.containers.flatMap((c) =>
+        c.resources.length > 0
+          ? c.resources.map((r) => ({
+              id: r.id,
+              name: r.name,
+              containerName: c.name,
+            }))
+          : [
+              {
+                id: c.id,
+                name: c.name,
+                containerName: c.kind,
+              },
+            ]
+      ),
+    [currentTopo.containers]
+  );
+
+  const activeStressReport =
+    activeMode !== "stress"
+      ? null
+      : stressRunMode === "rampup" && stressRampUpResult
+        ? (stressRampUpResult.frames[
+            Math.min(rampUpFrameIndex, Math.max(0, stressRampUpResult.frames.length - 1))
+          ]?.report ?? stressInstantReport)
+        : stressInstantReport;
+
+  const stressNodeOptions = useMemo<StressNodeOption[]>(() => {
+    const opts: StressNodeOption[] = [];
+    for (const s of currentTopo.services) {
+      opts.push({ id: s.id, label: s.name, kind: "service" });
+    }
+    for (const c of currentTopo.containers) {
+      if (c.resources.length === 0) {
+        opts.push({ id: c.id, label: c.name, kind: c.kind });
+      }
+      for (const r of c.resources) {
+        opts.push({ id: r.id, label: `${c.name}/${r.name}`, kind: r.kind });
+      }
+    }
+    return opts;
+  }, [currentTopo]);
+
+  // CRUD handlers passed to AtlasCanvas
+  const handleAddDraftNodeAt = useCallback(
+    (name: string, kind: DraftNode["kind"], x: number, y: number, containerId?: string) => {
+      commitBoard((prev) => ({
+        ...prev,
+        addedNodes: [
+          ...prev.addedNodes,
+          { id: nextId(kind === "service" ? "svc" : "res"), name, kind, x, y, containerId },
+        ],
+      }));
+    },
+    [commitBoard]
+  );
+
+  const handleAddDraftContainerAt = useCallback(
+    (name: string, kind: DraftContainerKind, x: number, y: number) => {
+      commitBoard((prev) => ({
+        ...prev,
+        addedContainers: [
+          ...(prev.addedContainers ?? []),
+          { id: nextId("cont"), name, kind, x, y, w: 220, h: 140 },
+        ],
+      }));
+    },
+    [commitBoard]
+  );
+
+  const handleAddDraftNoteAt = useCallback(
+    (text: string, x: number, y: number) => {
+      commitBoard((prev) => ({
+        ...prev,
+        notes: [...prev.notes, { id: nextId("note"), text, x, y }],
+      }));
+    },
+    [commitBoard]
+  );
+
+  const handleAddDraftEdge = useCallback(
+    (from: string, to: string, label: string) => {
+      commitBoard((prev) => {
+        const inferred = inferDraftEdgeMeta(from, to, prev, baseTopo);
+        const trimmed = label.trim();
+        return {
+          ...prev,
+          addedEdges: [
+            ...prev.addedEdges,
+            {
+              id: nextId("edge"),
+              from,
+              to,
+              label: trimmed || inferred.label,
+              protocol: inferred.protocol,
+              direction: "out",
+              sync: inferred.sync,
+            },
+          ],
+        };
+      });
+    },
+    [baseTopo, commitBoard]
+  );
+
+  const handleMoveDraftNode = useCallback(
+    (id: string, pos: NodePosition) => {
+      if (!dragStartBoardRef.current) dragStartBoardRef.current = activeBoard;
+      commitBoard(
+        (prev) => ({
+          ...prev,
+          addedNodes: prev.addedNodes.map((n) => (n.id === id ? { ...n, x: pos.x, y: pos.y } : n)),
+        }),
+        false
+      );
+    },
+    [activeBoard, commitBoard]
+  );
+
+  const handleMoveDraftContainer = useCallback(
+    (id: string, pos: NodePosition) => {
+      if (!dragStartBoardRef.current) dragStartBoardRef.current = activeBoard;
+      commitBoard((prev) => {
+        const current = (prev.addedContainers ?? []).find((c) => c.id === id);
+        if (!current) return prev;
+        const dx = pos.x - current.x;
+        const dy = pos.y - current.y;
+        return {
+          ...prev,
+          addedContainers: (prev.addedContainers ?? []).map((c) =>
+            c.id === id ? { ...c, x: pos.x, y: pos.y } : c
+          ),
+          addedNodes: prev.addedNodes.map((n) =>
+            n.containerId === id ? { ...n, x: n.x + dx, y: n.y + dy } : n
+          ),
+        };
+      }, false);
+    },
+    [activeBoard, commitBoard]
+  );
+
+  const handleMoveDraftNote = useCallback(
+    (id: string, pos: NodePosition) => {
+      if (!dragStartBoardRef.current) dragStartBoardRef.current = activeBoard;
+      commitBoard(
+        (prev) => ({
+          ...prev,
+          notes: prev.notes.map((n) => (n.id === id ? { ...n, x: pos.x, y: pos.y } : n)),
+        }),
+        false
+      );
+    },
+    [activeBoard, commitBoard]
+  );
+
+  const handleMoveNode = useCallback(
+    (id: string, pos: NodePosition) => {
+      if (!dragStartBoardRef.current) dragStartBoardRef.current = activeBoard;
+      commitBoard(
+        (prev) => ({ ...prev, positions: { ...(prev.positions ?? {}), [id]: pos } }),
+        false
+      );
+    },
+    [activeBoard, commitBoard]
+  );
+
+  const handleCommitMove = useCallback(() => {
+    const start = dragStartBoardRef.current;
+    dragStartBoardRef.current = null;
+    if (!start || controlledBoard !== undefined) return;
+    setHistory((h) => ({
+      past: [...h.past.slice(-49), start],
+      present: h.present,
+      future: [],
+    }));
+  }, [controlledBoard]);
+
+  const handleRemoveDraftNode = useCallback(
+    (id: string) => {
+      commitBoard((prev) => ({
+        ...prev,
+        addedNodes: prev.addedNodes.filter((n) => n.id !== id),
+        addedEdges: prev.addedEdges.filter((e) => e.from !== id && e.to !== id),
+      }));
+      setSelectedDraft((s) => (s?.kind === "node" && s.id === id ? null : s));
+    },
+    [commitBoard]
+  );
+
+  const handleRemoveDraftContainer = useCallback(
+    (id: string) => {
+      commitBoard((prev) => ({
+        ...prev,
+        addedContainers: (prev.addedContainers ?? []).filter((c) => c.id !== id),
+        addedNodes: prev.addedNodes.map((n) =>
+          n.containerId === id ? { ...n, containerId: undefined } : n
+        ),
+        addedEdges: prev.addedEdges.filter((e) => e.from !== id && e.to !== id),
+      }));
+      setSelectedDraft((s) => (s?.kind === "container" && s.id === id ? null : s));
+    },
+    [commitBoard]
+  );
+
+  const handleRemoveDraftEdge = useCallback(
+    (id: string) => {
+      commitBoard((prev) => ({
+        ...prev,
+        addedEdges: prev.addedEdges.filter((e) => e.id !== id),
+      }));
+      setSelectedDraft((s) => (s?.kind === "edge" && s.id === id ? null : s));
+    },
+    [commitBoard]
+  );
+
+  const handleRemoveDraftNote = useCallback(
+    (id: string) => {
+      commitBoard((prev) => ({
+        ...prev,
+        notes: prev.notes.filter((n) => n.id !== id),
+      }));
+      setSelectedDraft((s) => (s?.kind === "note" && s.id === id ? null : s));
+    },
+    [commitBoard]
+  );
+
+  const handleInsertTemplate = useCallback(
+    (templateId: string) => {
+      const tpl = BOARD_TEMPLATES.find((t) => t.id === templateId);
+      if (!tpl) return;
+      const origin = findTemplateInsertOrigin(activeBoard);
+      const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const frag = tpl.build(origin.x, origin.y, suffix);
+      commitBoard((prev) => ({
+        ...prev,
+        addedContainers: [...(prev.addedContainers ?? []), ...(frag.containers ?? [])],
+        addedNodes: [...prev.addedNodes, ...(frag.nodes ?? [])],
+        addedEdges: [...prev.addedEdges, ...(frag.edges ?? [])],
+      }));
+    },
+    [activeBoard, commitBoard]
+  );
+
+  const handleExportJson = useCallback(() => {
+    const json = serializeBoardToJson(activeBoard);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${activeBoard.id || "board"}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [activeBoard]);
+
+  const handleImportJson = useCallback(
+    (raw: string) => {
+      if (readOnly) return;
+      try {
+        const parsed = parseBoardFromJson(raw);
+        commitBoard(() => parsed);
+        showNotice(`Imported "${parsed.name}"`);
+      } catch (err) {
+        showNotice(`Import failed: ${(err as Error).message}`, "error");
+      }
+    },
+    [commitBoard, readOnly, showNotice]
+  );
+
+  useEffect(() => {
+    if (readOnly) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) {
+        return;
+      }
+      if (e.key === "Escape") {
+        setSelectedDraft(null);
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const lower = e.key.toLowerCase();
+      if (lower === "z" && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if ((lower === "z" && e.shiftKey) || lower === "y") {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [readOnly, handleUndo, handleRedo]);
+
+  useEffect(() => {
+    if (activeMode !== "stress" && activeMode !== "teams") {
+      setBottomPanelHeight(0);
+      return;
+    }
+    const target = bottomPanelWrapRef.current?.firstElementChild as HTMLElement | null;
+    if (!target) {
+      setBottomPanelHeight(0);
+      return;
+    }
+    const measure = () => {
+      const h = Math.round(target.getBoundingClientRect().height);
+      setBottomPanelHeight((prev) => (Math.abs(prev - h) > 2 ? h : prev));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(target);
+    return () => ro.disconnect();
+  }, [activeMode, Boolean(activeStressReport), Boolean(teamFindings)]);
+
+  const handleCheckSolution = useCallback(() => {
+    if (!challenge) return;
+    const result = evaluateArchitectureChallenge(activeBoard, challenge, liveBase);
+    setEvalResult(result);
+    setShowChecks(true);
+    onEvaluate?.(result);
+  }, [activeBoard, challenge, liveBase, onEvaluate]);
+
+  const selectedNode: DraftNode | undefined =
+    selectedDraft?.kind === "node"
+      ? activeBoard.addedNodes.find((n) => n.id === selectedDraft.id)
+      : undefined;
+  const selectedContainer: DraftContainer | undefined =
+    selectedDraft?.kind === "container"
+      ? (activeBoard.addedContainers ?? []).find((c) => c.id === selectedDraft.id)
+      : undefined;
+  const selectedEdge: DraftEdge | undefined =
+    selectedDraft?.kind === "edge"
+      ? activeBoard.addedEdges.find((e) => e.id === selectedDraft.id)
+      : undefined;
+
+  const updateSimProfile = (
+    targetKind: "node" | "container",
+    id: string,
+    patch: Partial<NodeSimProfile>
+  ) => {
+    const clamped: Partial<NodeSimProfile> = { ...patch };
+    if (clamped.capacityRps !== undefined && Number.isFinite(clamped.capacityRps)) {
+      clamped.capacityRps = Math.max(10, Math.min(20_000, clamped.capacityRps));
+    }
+    if (clamped.baseLatencyMs !== undefined && Number.isFinite(clamped.baseLatencyMs)) {
+      clamped.baseLatencyMs = Math.max(1, Math.min(10_000, clamped.baseLatencyMs));
+    }
+    if (clamped.replicas !== undefined && Number.isFinite(clamped.replicas)) {
+      clamped.replicas = Math.max(1, Math.min(32, Math.round(clamped.replicas)));
+    }
+    if (clamped.cacheHitRate !== undefined && Number.isFinite(clamped.cacheHitRate)) {
+      clamped.cacheHitRate = Math.max(0, Math.min(0.99, clamped.cacheHitRate));
+    }
+    commitBoard((prev) => {
+      if (targetKind === "node") {
+        return {
+          ...prev,
+          addedNodes: prev.addedNodes.map((n) =>
+            n.id === id ? { ...n, simProfile: { ...(n.simProfile ?? {}), ...clamped } } : n
+          ),
+        };
+      }
+      return {
+        ...prev,
+        addedContainers: (prev.addedContainers ?? []).map((c) =>
+          c.id === id ? { ...c, simProfile: { ...(c.simProfile ?? {}), ...clamped } } : c
+        ),
+      };
+    });
+  };
+
+  return (
+    <div
+      className={className ? `aine-lab-root ${className}` : "aine-lab-root"}
+      data-theme={theme}
+      style={style}
+    >
+      <div className="aine-lab-header">
+        <div className="aine-lab-header-group">
+          <span className="aine-lab-title">
+            {challenge?.title ?? activeBoard.name}
+          </span>
+          <div className="aine-lab-mode-tabs" role="tablist" aria-label="Workbench mode">
+            {(["edit", "diff", "stress", "teams"] as const).map((m) => (
+              <button
+                key={m}
+                role="tab"
+                aria-selected={activeMode === m}
+                className={`aine-lab-mode-btn ${activeMode === m ? "is-active" : ""}`}
+                onClick={() => setMode(m)}
+              >
+                {m === "edit" ? "Edit" : m === "diff" ? "Diff" : m === "stress" ? "Stress" : "Teams"}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="aine-lab-header-group">
+          {!readOnly && (activeMode === "edit" || activeMode === "teams") && (
+            <>
+              <button
+                className="btn btn-sm"
+                onClick={handleUndo}
+                disabled={history.past.length === 0}
+                title="Undo"
+              >
+                Undo
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={handleRedo}
+                disabled={history.future.length === 0}
+                title="Redo"
+              >
+                Redo
+              </button>
+              <button
+                className="btn btn-sm btn-subtle"
+                style={confirmReset ? { color: "var(--aine-danger-text)", fontWeight: 700 } : undefined}
+                onClick={() => {
+                  if (!confirmReset) {
+                    setConfirmReset(true);
+                    return;
+                  }
+                  setConfirmReset(false);
+                  commitBoard(() => cloneBoard(baseBoardForCompare));
+                  showNotice("Board reset to initial state");
+                }}
+                onBlur={() => setConfirmReset(false)}
+                title="Reset board to initial state"
+              >
+                {confirmReset ? "Confirm Reset?" : "Reset"}
+              </button>
+            </>
+          )}
+          {challenge && (
+            <button className="btn btn-sm btn-accent" onClick={handleCheckSolution}>
+              Check Solution
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="aine-lab-canvas-wrap">
+        {notice && (
+          <div
+            role="status"
+            className={notice.kind === "error" ? "error-banner" : "aine-lab-diff-bar"}
+            style={{
+              position: "absolute",
+              top: 12,
+              left: "50%",
+              transform: "translateX(-50%)",
+              zIndex: 40,
+            }}
+          >
+            {notice.text}
+          </div>
+        )}
+        <AtlasCanvas
+          svgRef={svgRef}
+          layout={layout}
+          layoutResetKey={activeBoard.id}
+          theme={theme}
+          search=""
+          selection={null}
+          readOnly={readOnly || activeMode !== "edit"}
+          showDraftOverlay={activeMode !== "diff"}
+          draft={activeBoard}
+          savingBoard={false}
+          onAddDraftEdge={handleAddDraftEdge}
+          onSaveBoard={() => {
+            onBoardChange?.(activeBoard);
+            showNotice("Board saved");
+          }}
+          onClearBoard={() =>
+            commitBoard((prev) => ({
+              ...prev,
+              addedContainers: [],
+              addedNodes: [],
+              addedEdges: [],
+              notes: [],
+              teams: [],
+              teamInteractions: [],
+            }))
+          }
+          onResetBoardPositions={() =>
+            commitBoard((prev) => ({ ...prev, positions: {} }))
+          }
+          onExportBoardJson={handleExportJson}
+          onImportBoardJson={handleImportJson}
+          onBackgroundClick={() => setSelectedDraft(null)}
+          onSelect={() => undefined}
+          onToggleExpandGroup={(gid) =>
+            setExpandedGroups((prev) => {
+              const next = new Set(prev);
+              if (next.has(gid)) next.delete(gid);
+              else next.add(gid);
+              return next;
+            })
+          }
+          onOpenDrilldown={() => undefined}
+          onMoveNode={handleMoveNode}
+          onMoveDraftNode={handleMoveDraftNode}
+          onMoveDraftContainer={handleMoveDraftContainer}
+          onMoveDraftNote={handleMoveDraftNote}
+          onCommitMove={handleCommitMove}
+          onAddDraftNodeAt={handleAddDraftNodeAt}
+          onAddDraftContainerAt={handleAddDraftContainerAt}
+          onAddDraftNoteAt={handleAddDraftNoteAt}
+          onRenameDraftNode={(id, name) =>
+            commitBoard((prev) => ({
+              ...prev,
+              addedNodes: prev.addedNodes.map((n) => (n.id === id ? { ...n, name } : n)),
+            }))
+          }
+          onRenameDraftContainer={(id, name) =>
+            commitBoard((prev) => ({
+              ...prev,
+              addedContainers: (prev.addedContainers ?? []).map((c) =>
+                c.id === id ? { ...c, name } : c
+              ),
+            }))
+          }
+          onRenameDraftNote={(id, text) =>
+            commitBoard((prev) => ({
+              ...prev,
+              notes: prev.notes.map((n) => (n.id === id ? { ...n, text } : n)),
+            }))
+          }
+          onRenameDraftEdge={(id, label) =>
+            commitBoard((prev) => ({
+              ...prev,
+              addedEdges: prev.addedEdges.map((e) => (e.id === id ? { ...e, label } : e)),
+            }))
+          }
+          onRemoveDraftNode={handleRemoveDraftNode}
+          onRemoveDraftContainer={handleRemoveDraftContainer}
+          onRemoveDraftNote={handleRemoveDraftNote}
+          onRemoveDraftEdge={handleRemoveDraftEdge}
+          canUndo={history.past.length > 0}
+          canRedo={history.future.length > 0}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onAutoLayoutBoard={() => commitBoard((prev) => autoLayoutDraftOverlay(prev))}
+          onInsertTemplate={handleInsertTemplate}
+          userTemplates={userObjectTemplates}
+          onInsertUserTemplate={(tpl) => {
+            const origin = findTemplateInsertOrigin(activeBoard);
+            const suffix = String(Date.now()).slice(-5);
+            const built = instantiateObjectTemplate(tpl, origin.x, origin.y, suffix);
+            commitBoard((prev) => ({
+              ...prev,
+              addedContainers: [...(prev.addedContainers ?? []), ...built.containers],
+              addedNodes: [...prev.addedNodes, ...built.nodes],
+              addedEdges: [...prev.addedEdges, ...built.edges],
+            }));
+            showNotice(`Inserted template: ${tpl.name}`);
+          }}
+          onSaveAsTemplate={(name) => {
+            const tpl = captureObjectTemplateFromBoard(activeBoard, name);
+            if (!tpl) {
+              showNotice("Add at least one object before saving a template", "error");
+              return;
+            }
+            setUserObjectTemplates(saveUserObjectTemplate(tpl));
+            showNotice(`Saved template "${tpl.name}"`);
+          }}
+          onDeleteUserTemplate={(id) => {
+            setUserObjectTemplates(deleteUserObjectTemplate(id));
+            showNotice("Deleted template");
+          }}
+          diffNodeStatus={diffComputation?.merged.nodeStatus}
+          diffEdgeStatus={diffComputation?.merged.edgeStatus}
+          showEdgeFlow={activeMode === "stress"}
+          stressReport={activeStressReport}
+          teamsEnabled={activeMode === "teams"}
+          teams={activeBoard.teams}
+          teamInteractions={activeBoard.teamInteractions}
+          onSelectDraft={setSelectedDraft}
+          externalSelectedDraft={selectedDraft}
+          centerNodeRequest={centerNodeRequest}
+          allowedPalette={effectiveAllowedPalette}
+          safeInsets={{
+            top: activeMode === "diff" ? 60 : 24,
+            right: !readOnly && (activeMode === "edit" || activeMode === "stress") && (selectedNode || selectedContainer || selectedEdge) ? 280 : 24,
+            bottom:
+              activeMode === "stress" || activeMode === "teams"
+                ? bottomPanelHeight > 0
+                  ? bottomPanelHeight + 58 + 16
+                  : 250
+                : 72,
+            left: readOnly || activeMode !== "edit" ? 24 : 74,
+          }}
+        />
+
+        {activeMode === "diff" && diffComputation && (
+          <div className="aine-lab-diff-bar" role="status">
+            <strong>Diff:</strong>
+            <span>
+              +{diffComputation.diff.summary.addedServices + diffComputation.diff.summary.addedResources} / −
+              {diffComputation.diff.summary.removedServices + diffComputation.diff.summary.removedResources} nodes
+            </span>
+            <span>
+              Shared DB: {diffComputation.heuristics.sharedDbTables.before} →{" "}
+              {diffComputation.heuristics.sharedDbTables.after}
+            </span>
+            <span>
+              Cycles: {diffComputation.heuristics.distributedCycles.before} →{" "}
+              {diffComputation.heuristics.distributedCycles.after}
+            </span>
+            <span>
+              Orphans: {diffComputation.heuristics.orphanResources.before} →{" "}
+              {diffComputation.heuristics.orphanResources.after}
+            </span>
+            <span>
+              BP RPS: {diffComputation.beforeBp ?? "—"} → {diffComputation.afterBp ?? "—"}
+            </span>
+          </div>
+        )}
+
+        <div ref={bottomPanelWrapRef}>
+        {activeMode === "stress" && activeStressReport && (
+          <StressTestPanel
+            mode={stressRunMode}
+            onModeChange={(m) => {
+              setStressRunMode(m);
+              setRampUpPlaying(false);
+            }}
+            scenarios={scenarios}
+            selectedScenarioId={effectiveScenario.id}
+            onSelectScenario={handleSelectScenario}
+            targetRps={targetRps}
+            onTargetRpsChange={setTargetRps}
+            readWriteRatio={readWriteRatio}
+            onReadWriteRatioChange={setReadWriteRatio}
+            coldStart={coldStart}
+            onColdStartChange={setColdStart}
+            retryStormEnabled={retryStormEnabled}
+            onRetryStormChange={setRetryStormEnabled}
+            killedNodeId={killedNodeId}
+            onKilledNodeChange={setKilledNodeId}
+            latencySpikeNodeId={latencySpikeNodeId}
+            onLatencySpikeNodeChange={setLatencySpikeNodeId}
+            latencySpikeMs={latencySpikeMs}
+            onLatencySpikeMsChange={setLatencySpikeMs}
+            nodeOptions={stressNodeOptions}
+            report={activeStressReport}
+            rampUpResult={stressRampUpResult}
+            rampUpPlaying={rampUpPlaying}
+            onToggleRampUpPlay={() => {
+              if (!rampUpPlaying && stressRampUpResult && rampUpFrameIndex >= stressRampUpResult.frames.length - 1) {
+                setRampUpFrameIndex(0);
+              }
+              setRampUpPlaying((p) => !p);
+            }}
+            rampUpFrameIndex={rampUpFrameIndex}
+            onRampUpFrameChange={setRampUpFrameIndex}
+            onFocusNode={(nodeId) => setCenterNodeRequest({ id: nodeId, seq: Date.now() })}
+            onCopyAiBrief={() => {
+              const brief = formatStressBriefForAI(
+                activeStressReport,
+                effectiveScenario,
+                stressRampUpResult
+              );
+              void navigator.clipboard?.writeText(brief).then(
+                () => showNotice("Copied compact AI/MCP Stress Brief"),
+                () => showNotice("Failed to copy brief", "error")
+              );
+            }}
+            breakingPoint={stressBreakingPoint}
+            onClose={() => setMode("edit")}
+          />
+        )}
+
+        {activeMode === "teams" && teamFindings && (
+          <TeamTopologiesPanel
+            teams={activeBoard.teams ?? []}
+            interactions={activeBoard.teamInteractions ?? []}
+            findings={teamFindings}
+            serviceOptions={teamServiceOptions}
+            resourceOptions={teamResourceOptions}
+            theme={theme}
+            readOnly={readOnly}
+            onUpsertTeam={(team) =>
+              commitBoard((prev) => {
+                const existing = prev.teams ?? [];
+                const found = existing.some((t) => t.id === team.id);
+                return {
+                  ...prev,
+                  teams: found
+                    ? existing.map((t) => (t.id === team.id ? team : t))
+                    : [...existing, team],
+                };
+              })
+            }
+            onDeleteTeam={(teamId) =>
+              commitBoard((prev) => ({
+                ...prev,
+                teams: (prev.teams ?? []).filter((t) => t.id !== teamId),
+                teamInteractions: (prev.teamInteractions ?? []).filter(
+                  (ti) => ti.fromTeamId !== teamId && ti.toTeamId !== teamId
+                ),
+              }))
+            }
+            onAddInteraction={(interaction) =>
+              commitBoard((prev) => {
+                const existing = prev.teamInteractions ?? [];
+                const dup = existing.some(
+                  (ti) =>
+                    ti.fromTeamId === interaction.fromTeamId &&
+                    ti.toTeamId === interaction.toTeamId &&
+                    ti.kind === interaction.kind
+                );
+                if (dup) return prev;
+                return {
+                  ...prev,
+                  teamInteractions: [...existing, interaction],
+                };
+              })
+            }
+            onDeleteInteraction={(interactionId) =>
+              commitBoard((prev) => ({
+                ...prev,
+                teamInteractions: (prev.teamInteractions ?? []).filter(
+                  (ti) => ti.id !== interactionId
+                ),
+              }))
+            }
+            onSyncFromOwners={() =>
+              commitBoard((prev) => ({
+                ...prev,
+                teams: deriveTeamsFromServiceOwners(currentTopo, prev.teams ?? []),
+              }))
+            }
+            onFocusNode={(nodeId) => setCenterNodeRequest({ id: nodeId, seq: Date.now() })}
+            onCopyAiBrief={() => {
+              const brief = formatTeamTopologiesBriefForAI(teamFindings);
+              void navigator.clipboard?.writeText(brief).then(
+                () => showNotice("Copied compact AI/MCP Teams Brief"),
+                () => showNotice("Failed to copy brief", "error")
+              );
+            }}
+            teamTemplates={userTeamTemplates}
+            onSaveTeamTemplate={(name) => {
+              const tpl = captureTeamTemplateFromBoard(
+                activeBoard.teams ?? [],
+                activeBoard.teamInteractions ?? [],
+                currentTopo,
+                name
+              );
+              if (!tpl) {
+                showNotice("Create at least one team before saving a preset", "error");
+                return;
+              }
+              setUserTeamTemplates(saveUserTeamTemplate(tpl));
+              showNotice(`Saved team preset "${tpl.name}"`);
+            }}
+            onApplyTeamTemplate={(tpl) => {
+              const res = applyTeamTemplateToBoard(
+                tpl,
+                activeBoard.teams ?? [],
+                activeBoard.teamInteractions ?? [],
+                currentTopo
+              );
+              commitBoard((prev) => ({
+                ...prev,
+                teams: res.teams,
+                teamInteractions: res.interactions,
+              }));
+              showNotice(
+                `Applied "${tpl.name}": +${res.addedTeams} teams, ${res.matchedMembers} matched nodes`
+              );
+            }}
+            onDeleteTeamTemplate={(id) => {
+              setUserTeamTemplates(deleteUserTeamTemplate(id));
+              showNotice("Deleted team preset");
+            }}
+            onClose={() => setMode("edit")}
+          />
+        )}
+        </div>
+
+        {showChecks && evalResult && (
+          <div className="aine-lab-checks" role="dialog" aria-label="Challenge Evaluation Results">
+            <div className="aine-lab-inspector-title">
+              <span className={evalResult.passed ? "aine-lab-badge-pass" : "aine-lab-badge-fail"}>
+                {evalResult.passed ? "Challenge Passed" : "Checks Failed"}
+              </span>
+              <button className="btn-icon" onClick={() => setShowChecks(false)} title="Close">
+                ×
+              </button>
+            </div>
+            {evalResult.checks.map((c) => (
+              <div
+                key={c.id}
+                className={`aine-lab-check-row ${c.passed ? "is-pass" : "is-fail"}`}
+              >
+                <span>{c.label}</span>
+                <span className={c.passed ? "aine-lab-badge-pass" : "aine-lab-badge-fail"}>
+                  {String(c.actual)} ({String(c.expected)})
+                </span>
+              </div>
+            ))}
+            {!evalResult.passed && challenge?.hints && challenge.hints.length > 0 && (
+              <div className="muted" style={{ fontSize: 11.5 }}>
+                Hint: {challenge.hints[0]}
+              </div>
+            )}
+          </div>
+        )}
+
+        {!readOnly && (activeMode === "edit" || activeMode === "stress") && (selectedNode || selectedContainer || selectedEdge) && (
+          <aside className="aine-lab-inspector" aria-label="Selected element inspector">
+            <div className="aine-lab-inspector-title">
+              <span>
+                {selectedNode
+                  ? `Node (${selectedNode.kind})`
+                  : selectedContainer
+                    ? `Container (${selectedContainer.kind})`
+                    : "Edge"}
+              </span>
+              <button className="btn-icon" onClick={() => setSelectedDraft(null)} title="Close">
+                ×
+              </button>
+            </div>
+
+            {selectedNode && (
+              <>
+                <label className="aine-lab-field">
+                  <span>Name</span>
+                  <input
+                    className="aine-lab-input"
+                    value={selectedNode.name}
+                    onChange={(e) =>
+                      commitBoard((prev) => ({
+                        ...prev,
+                        addedNodes: prev.addedNodes.map((n) =>
+                          n.id === selectedNode.id ? { ...n, name: e.target.value } : n
+                        ),
+                      }))
+                    }
+                  />
+                </label>
+                <label className="aine-lab-field">
+                  <span>Capacity RPS</span>
+                  <input
+                    type="number"
+                    className="aine-lab-input"
+                    value={selectedNode.simProfile?.capacityRps ?? ""}
+                    placeholder="default"
+                    onChange={(e) =>
+                      updateSimProfile("node", selectedNode.id, {
+                        capacityRps: e.target.value ? Number(e.target.value) : undefined,
+                      })
+                    }
+                  />
+                </label>
+                <label className="aine-lab-field">
+                  <span>Base Latency (ms)</span>
+                  <input
+                    type="number"
+                    className="aine-lab-input"
+                    value={selectedNode.simProfile?.baseLatencyMs ?? ""}
+                    placeholder="default"
+                    onChange={(e) =>
+                      updateSimProfile("node", selectedNode.id, {
+                        baseLatencyMs: e.target.value ? Number(e.target.value) : undefined,
+                      })
+                    }
+                  />
+                </label>
+                <label className="aine-lab-field">
+                  <span>Replicas</span>
+                  <input
+                    type="number"
+                    min={1}
+                    className="aine-lab-input"
+                    value={selectedNode.simProfile?.replicas ?? ""}
+                    placeholder="default"
+                    onChange={(e) =>
+                      updateSimProfile("node", selectedNode.id, {
+                        replicas: e.target.value ? Number(e.target.value) : undefined,
+                      })
+                    }
+                  />
+                </label>
+                {selectedNode.kind === "cache" && (
+                  <label className="aine-lab-field">
+                    <span>Cache Hit Rate (0..1)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      className="aine-lab-input"
+                      value={selectedNode.simProfile?.cacheHitRate ?? ""}
+                      placeholder="0.8"
+                      onChange={(e) =>
+                        updateSimProfile("node", selectedNode.id, {
+                          cacheHitRate: e.target.value ? Number(e.target.value) : undefined,
+                        })
+                      }
+                    />
+                  </label>
+                )}
+                <button
+                  className="btn btn-sm btn-danger"
+                  onClick={() => handleRemoveDraftNode(selectedNode.id)}
+                >
+                  Delete Node
+                </button>
+              </>
+            )}
+
+            {selectedContainer && (
+              <>
+                <label className="aine-lab-field">
+                  <span>Name</span>
+                  <input
+                    className="aine-lab-input"
+                    value={selectedContainer.name}
+                    onChange={(e) =>
+                      commitBoard((prev) => ({
+                        ...prev,
+                        addedContainers: (prev.addedContainers ?? []).map((c) =>
+                          c.id === selectedContainer.id ? { ...c, name: e.target.value } : c
+                        ),
+                      }))
+                    }
+                  />
+                </label>
+                <label className="aine-lab-field">
+                  <span>Capacity RPS</span>
+                  <input
+                    type="number"
+                    className="aine-lab-input"
+                    value={selectedContainer.simProfile?.capacityRps ?? ""}
+                    placeholder="default"
+                    onChange={(e) =>
+                      updateSimProfile("container", selectedContainer.id, {
+                        capacityRps: e.target.value ? Number(e.target.value) : undefined,
+                      })
+                    }
+                  />
+                </label>
+                <label className="aine-lab-field">
+                  <span>Replicas</span>
+                  <input
+                    type="number"
+                    min={1}
+                    className="aine-lab-input"
+                    value={selectedContainer.simProfile?.replicas ?? ""}
+                    placeholder="default"
+                    onChange={(e) =>
+                      updateSimProfile("container", selectedContainer.id, {
+                        replicas: e.target.value ? Number(e.target.value) : undefined,
+                      })
+                    }
+                  />
+                </label>
+                {selectedContainer.kind === "redis" && (
+                  <label className="aine-lab-field">
+                    <span>Cache Hit Rate (0..1)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      className="aine-lab-input"
+                      value={selectedContainer.simProfile?.cacheHitRate ?? ""}
+                      placeholder="0.8"
+                      onChange={(e) =>
+                        updateSimProfile("container", selectedContainer.id, {
+                          cacheHitRate: e.target.value ? Number(e.target.value) : undefined,
+                        })
+                      }
+                    />
+                  </label>
+                )}
+                <button
+                  className="btn btn-sm btn-danger"
+                  onClick={() => handleRemoveDraftContainer(selectedContainer.id)}
+                >
+                  Delete Container
+                </button>
+              </>
+            )}
+
+            {selectedEdge && (
+              <>
+                <label className="aine-lab-field">
+                  <span>Label / Operation</span>
+                  <input
+                    className="aine-lab-input"
+                    value={selectedEdge.label ?? ""}
+                    onChange={(e) =>
+                      commitBoard((prev) => ({
+                        ...prev,
+                        addedEdges: prev.addedEdges.map((ed) =>
+                          ed.id === selectedEdge.id ? { ...ed, label: e.target.value } : ed
+                        ),
+                      }))
+                    }
+                  />
+                </label>
+                <label className="aine-lab-field">
+                  <span>Kind</span>
+                  <select
+                    className="aine-lab-input"
+                    value={selectedEdge.kind ?? "http"}
+                    onChange={(e) =>
+                      commitBoard((prev) => ({
+                        ...prev,
+                        addedEdges: prev.addedEdges.map((ed) =>
+                          ed.id === selectedEdge.id
+                            ? { ...ed, kind: e.target.value as EdgeKind }
+                            : ed
+                        ),
+                      }))
+                    }
+                  >
+                    <option value="http">HTTP</option>
+                    <option value="db">DB</option>
+                    <option value="cache">Cache</option>
+                    <option value="queue">Queue</option>
+                    <option value="depends_on">Depends On</option>
+                  </select>
+                </label>
+                <label className="aine-lab-field" style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={selectedEdge.sync !== false}
+                    onChange={(e) =>
+                      commitBoard((prev) => ({
+                        ...prev,
+                        addedEdges: prev.addedEdges.map((ed) =>
+                          ed.id === selectedEdge.id ? { ...ed, sync: e.target.checked } : ed
+                        ),
+                      }))
+                    }
+                  />
+                  <span>Synchronous call</span>
+                </label>
+                <label className="aine-lab-field">
+                  <span>Timeout (ms)</span>
+                  <input
+                    type="number"
+                    className="aine-lab-input"
+                    value={selectedEdge.timeoutMs ?? ""}
+                    placeholder="none"
+                    onChange={(e) =>
+                      commitBoard((prev) => ({
+                        ...prev,
+                        addedEdges: prev.addedEdges.map((ed) =>
+                          ed.id === selectedEdge.id
+                            ? {
+                                ...ed,
+                                timeoutMs: e.target.value ? Number(e.target.value) : undefined,
+                              }
+                            : ed
+                        ),
+                      }))
+                    }
+                  />
+                </label>
+                <button
+                  className="btn btn-sm btn-danger"
+                  onClick={() => handleRemoveDraftEdge(selectedEdge.id)}
+                >
+                  Delete Edge
+                </button>
+              </>
+            )}
+          </aside>
+        )}
+      </div>
+    </div>
+  );
+};

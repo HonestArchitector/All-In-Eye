@@ -92,7 +92,16 @@ export interface NodePosition {
   y: number;
 }
 
+export interface NodeSimProfile {
+  capacityRps?: number;
+  baseLatencyMs?: number;
+  replicas?: number;
+  cacheHitRate?: number; // 0..1 (relevant for cache/redis nodes)
+}
+
 export type DraftContainerKind = ContainerKind | "domain";
+
+export type DraftNodeKind = "service" | ResourceKind;
 
 export interface DraftContainer {
   id: string;
@@ -102,25 +111,37 @@ export interface DraftContainer {
   y: number;
   w: number;
   h: number;
+  simProfile?: NodeSimProfile;
 }
 
 export interface DraftNode {
   id: string;
   name: string;
-  kind: "service" | "topic" | "table" | "cache";
+  kind: DraftNodeKind;
   containerId?: string;
   x: number;
   y: number;
+  simProfile?: NodeSimProfile;
 }
 
 export interface DraftEdge {
   id: string;
   from: string;
   to: string;
+  kind?: EdgeKind;
   label?: string;
   protocol?: string;
   direction?: EdgeDirection;
+  sync?: boolean;
+  timeoutMs?: number;
 }
+
+export type SelectedDraft =
+  | { kind: "node"; id: string }
+  | { kind: "container"; id: string }
+  | { kind: "edge"; id: string }
+  | { kind: "note"; id: string }
+  | null;
 
 export interface DraftNote {
   id: string;
@@ -145,7 +166,7 @@ export interface BoardComment {
 export interface DraftOverlay {
   id: string;
   name: string;
-  mode?: "fork" | "blank";
+  mode?: "fork" | "blank" | "overlay" | "standalone";
   status?: BoardStatus;
   revision?: number;
   isShared?: boolean;
@@ -158,6 +179,8 @@ export interface DraftOverlay {
   notes: DraftNote[];
   comments?: BoardComment[];
   positions?: Record<string, NodePosition>;
+  teams?: Team[];
+  teamInteractions?: TeamInteraction[];
   updatedAt?: string;
 }
 
@@ -314,7 +337,9 @@ export type HeuristicKind =
   | "orphan_resource"
   | "distributed_cycle"
   | "high_blast_radius"
-  | "unowned_service";
+  | "unowned_service"
+  | "cross_team_shared_db"
+  | "high_cross_team_coupling";
 
 export type ConfidenceLevel = "high" | "medium" | "low";
 
@@ -626,4 +651,259 @@ export interface ConnectAttachResponse {
   target: ConnectTarget;
   topology: Topology;
   probeError?: string;
+}
+
+// ============================================================================
+// Phase 2: Deterministic Stress-Test & Chaos Engine (Zero-AI, AI/MCP-Ready)
+// ============================================================================
+
+export type StressScenarioKind =
+  | "entry_spike"
+  | "shared_db_contention"
+  | "deep_sync_chain"
+  | "spof_chaos"
+  | "custom";
+
+export interface StressChaosConfig {
+  killedNodeIds: string[];
+  latencySpikeNodeIds: Record<string, number>;
+  latencySpikeEdgeIds?: Record<string, number>;
+}
+
+export interface StressEdgeMeta {
+  sync?: boolean;
+  timeoutMs?: number;
+}
+
+export interface StressScenario {
+  id: string;
+  name: string;
+  description: string;
+  kind: StressScenarioKind;
+  entryNodeIds: string[];
+  targetRps: number;
+  readWriteRatio: number; // 0..1 fraction of reads (e.g. 0.8 = 80% read / 20% write)
+  coldStart: boolean;
+  retryStormEnabled: boolean;
+  chaos: StressChaosConfig;
+  profileOverrides?: Record<string, NodeSimProfile>;
+  edgeMetaOverrides?: Record<string, StressEdgeMeta>;
+}
+
+export type StressNodeStatus = "healthy" | "degraded" | "critical" | "killed";
+
+export interface StressNodeMetrics {
+  nodeId: string;
+  name: string;
+  kind: string;
+  effectiveCapacityRps: number;
+  incomingRps: number;
+  readRps: number;
+  writeRps: number;
+  utilization: number;
+  p95LatencyMs: number;
+  errorRate: number; // 0..100
+  queueLagRps: number;
+  status: StressNodeStatus;
+  reasons: string[];
+}
+
+export interface StressEdgeMetrics {
+  edgeId: string;
+  from: string;
+  to: string;
+  kind: EdgeKind;
+  sync: boolean;
+  rps: number;
+  p95LatencyMs: number;
+  errorRate: number; // 0..100
+  timeoutBreached: boolean;
+  timeoutMs?: number;
+  status: "healthy" | "degraded" | "critical";
+}
+
+export type StressBottleneckCause =
+  | "killed"
+  | "write_heavy"
+  | "cold_start"
+  | "retry_storm"
+  | "consumer_lag"
+  | "timeout_breach"
+  | "saturation";
+
+export interface StressBottleneck {
+  nodeId: string;
+  nodeName: string;
+  kind: string;
+  causeCode: StressBottleneckCause;
+  primaryCause: string;
+  utilization: number;
+  p95LatencyMs: number;
+  errorRate: number;
+  queueLagRps: number;
+  cascadeNodeIds: string[];
+}
+
+export interface StressReport {
+  scenarioId: string;
+  targetRps: number;
+  overallStatus: "healthy" | "degraded" | "critical";
+  maxErrorRate: number;
+  maxP95LatencyMs: number;
+  nodeMetrics: Record<string, StressNodeMetrics>;
+  edgeMetrics: Record<string, StressEdgeMetrics>;
+  firstBottleneck: StressBottleneck | null;
+  bottlenecks: StressBottleneck[];
+  summary: string;
+  educationalDisclaimer: string;
+}
+
+export interface StressRampUpFrame {
+  stepIndex: number;
+  targetRps: number;
+  report: StressReport;
+}
+
+export interface StressRampUpResult {
+  scenarioId: string;
+  frames: StressRampUpFrame[];
+  breakingPointRps: number | null;
+  firstBottleneckAtBreak: StressBottleneck | null;
+}
+
+// ============================================================================
+// Phase 3: Ecosystem Lab-Kit & Architecture Challenge Contracts
+// ============================================================================
+
+export interface AineFacts {
+  schemaVersion: "1.0.0" | string;
+  language?: string;
+  modules: FactModule[];
+  edges?: FactEdge[];
+  types?: FactType[];
+  typeEdges?: FactEdge[];
+  resourceBindings?: ResourceBinding[];
+}
+
+export type ArchitectureChallengeMode = "refactor" | "design" | "stress-fix";
+
+export interface ArchitectureAcceptanceCriteria {
+  maxSharedDbTables?: number;
+  maxCycles?: number;
+  maxOrphanResources?: number;
+  maxBlastRadius?: number;
+  requiredNodes?: Array<{ kind: string; minCount: number }>;
+  stressTestPass?: {
+    scenarioId: string;
+    minBreakingPointRps?: number;
+    maxErrorRatePercent?: number;
+    maxP95LatencyMs?: number;
+    mustSurviveChaosNodeIds?: string[];
+  };
+  // Phase 4 (Team Topologies)
+  maxCrossTeamSharedDb?: number;
+  maxCrossTeamCoupling?: number;
+}
+
+export interface ArchitectureChallenge {
+  id: string;
+  title: string;
+  description: string;
+  mode: ArchitectureChallengeMode;
+  initialBoard: DraftOverlay;
+  allowedPalette?: Array<DraftNode["kind"] | DraftContainerKind>;
+  stressScenarios?: StressScenario[];
+  acceptanceCriteria: ArchitectureAcceptanceCriteria;
+  hints: string[];
+}
+
+export interface ChallengeCheckResult {
+  id: string;
+  label: string;
+  passed: boolean;
+  actual: string | number;
+  expected: string | number;
+}
+
+export interface ChallengeResult {
+  passed: boolean;
+  checks: ChallengeCheckResult[];
+  findingsDelta?: Record<string, { before: number; after: number }>;
+  breakingPointRps?: { before?: number; after?: number };
+}
+
+// ============================================================================
+// Phase 4: Team Topologies & Conway's Law Contracts
+// ============================================================================
+
+export type TeamKind =
+  | "stream-aligned"
+  | "platform"
+  | "enabling"
+  | "complicated-subsystem";
+
+export interface Team {
+  id: string;
+  name: string;
+  description?: string;
+  kind: TeamKind;
+  colorToken?: string;
+  serviceIds: string[];
+  resourceIds?: string[];
+}
+
+export type TeamInteractionKind =
+  | "collaboration"
+  | "x-as-a-service"
+  | "facilitating";
+
+export interface TeamInteraction {
+  id: string;
+  fromTeamId: string;
+  toTeamId: string;
+  kind: TeamInteractionKind;
+  notes?: string;
+}
+
+export interface TeamCognitiveLoad {
+  teamId: string;
+  teamName: string;
+  kind: TeamKind;
+  serviceCount: number;
+  resourceCount: number;
+  outgoingCrossTeamDeps: number;
+  incomingCrossTeamDeps: number;
+  activeCrossTeamDeps: number;
+  interactingTeamIds: string[];
+}
+
+export interface CrossTeamSharedDbFinding {
+  resourceId: string;
+  resourceName: string;
+  containerName: string;
+  teamIds: string[];
+  teamNames: string[];
+  serviceIds: string[];
+  serviceNames: string[];
+  edgeIds: string[];
+}
+
+export interface CrossTeamCouplingFinding {
+  fromTeamId: string;
+  toTeamId: string;
+  fromTeamName: string;
+  toTeamName: string;
+  syncEdgeCount: number;
+  totalEdgeCount: number;
+  declaredInteraction?: TeamInteractionKind;
+  mismatchReason?: string;
+  edgeIds: string[];
+}
+
+export interface TeamTopologiesFindings {
+  crossTeamSharedDbs: CrossTeamSharedDbFinding[];
+  highCrossTeamCoupling: CrossTeamCouplingFinding[];
+  cognitiveLoad: TeamCognitiveLoad[];
+  heuristicFindings: HeuristicFinding[];
+  summary: string;
 }

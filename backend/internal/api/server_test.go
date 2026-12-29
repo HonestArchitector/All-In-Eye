@@ -457,3 +457,36 @@ spec:
 		t.Fatalf("expected 200 for editor PATCH owner, got %d (%s)", editorRec.Code, editorRec.Body.String())
 	}
 }
+
+func TestSaveDraftValidation(t *testing.T) {
+	srv, cleanup := newTestServer(t)
+	defer cleanup()
+
+	badColor := []byte(`{"name":"Evil","teams":[{"id":"t1","name":"Team","kind":"stream-aligned","colorToken":"url(https://evil.example/beacon)","serviceIds":[]}]}`)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/drafts/bad-color", bytes.NewReader(badColor)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsafe colorToken, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	badKind := []byte(`{"name":"BadKind","teams":[{"id":"t1","name":"Team","kind":"squad","serviceIds":[]}]}`)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/drafts/bad-kind", bytes.NewReader(badKind)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid team kind, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	badSim := []byte(`{"name":"BadSim","addedNodes":[{"id":"n1","name":"API","kind":"service","x":0,"y":0,"simProfile":{"capacityRps":99999999}}]}`)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/drafts/bad-sim", bytes.NewReader(badSim)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for out-of-range simProfile, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	valid := []byte(`{"name":"Valid","mode":"blank","teams":[{"id":"t1","name":"Core","kind":"platform","colorToken":"#10b981","serviceIds":["svc:a"]}]}`)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/drafts/valid-1", bytes.NewReader(valid)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid draft, got %d (%s)", rec.Code, rec.Body.String())
+	}
+}

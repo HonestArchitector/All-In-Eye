@@ -12,12 +12,17 @@ import { FlowPlayerBar } from "./components/FlowPlayerBar";
 import { InspectorPanel, type Selection } from "./components/InspectorPanel";
 import { PlaygroundBar } from "./components/PlaygroundBar";
 import { ServiceDrilldown } from "./components/ServiceDrilldown";
+import { StressTestPanel, type StressNodeOption, type StressRunMode } from "./components/StressTestPanel";
 import { TeamSettingsModal } from "./components/TeamSettingsModal";
+import { TeamTopologiesPanel } from "./components/TeamTopologiesPanel";
 import { TelemetryDrawer } from "./components/TelemetryDrawer";
 import { TopBar } from "./components/TopBar";
 import type { CommandPaletteItem } from "./domain/commandPalette";
+import { loadLocalBoards, normalizeTeamInteractions, normalizeTeams } from "./domain/boardStorage";
+import { boardToTopology, isBlankBoardMode } from "./domain/boardTopology";
+import { analyzeClientHeuristics } from "./domain/clientHeuristics";
 import { buildDeepLink, parseDeepLink } from "./domain/deeplink";
-import { buildMergedDiffView } from "./domain/diff";
+import { buildMergedDiffView, computeHeuristicsDelta, computeTopologyDiff } from "./domain/diff";
 import {
   applyDomainView,
   extractDomains,
@@ -28,6 +33,34 @@ import { exportFlowToMarkdown, getFlowHighlightSets } from "./domain/flows";
 import { filterTopologyByFocus, type FocusTarget } from "./domain/focus";
 import { getFindingHighlightSets } from "./domain/heuristics";
 import { exportToMermaid } from "./domain/mermaid";
+import {
+  computeBreakingPointRps,
+  extractBoardEdgeMeta,
+  extractBoardSimProfiles,
+  findStressBreakingPoint,
+  formatStressBriefForAI,
+  generateStressScenarios,
+  runStressRampUp,
+  runStressTest,
+} from "./domain/stressSimulator";
+import {
+  applyTeamTemplateToBoard,
+  captureObjectTemplateFromBoard,
+  captureTeamTemplateFromBoard,
+  deleteUserObjectTemplate,
+  deleteUserTeamTemplate,
+  loadUserObjectTemplates,
+  loadUserTeamTemplates,
+  saveUserObjectTemplate,
+  saveUserTeamTemplate,
+  type UserObjectTemplate,
+  type UserTeamTemplate,
+} from "./domain/userTemplates";
+import {
+  analyzeTeamTopologies,
+  deriveTeamsFromServiceOwners,
+  formatTeamTopologiesBriefForAI,
+} from "./domain/teamTopologies";
 import {
   PLAYGROUND_DEFAULT_WORKSPACE,
   shouldRedirectToPlaygroundDefault,
@@ -40,9 +73,13 @@ import type {
   LocalUser,
   ResourceBinding,
   ScrapeTargetStatus,
+  SelectedDraft,
   Service,
   ServiceSnapshotResponse,
   SharedDraftView,
+  StressScenario,
+  Team,
+  TeamInteraction,
   TelemetrySummary,
   Topology,
   TopologyDiff,
@@ -121,6 +158,7 @@ export const App: React.FC = () => {
   const [topology, setTopology] = useState<Topology>(EMPTY_TOPOLOGY);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [selection, setSelection] = useState<Selection>(null);
+  const [selectedDraft, setSelectedDraft] = useState<SelectedDraft>(null);
 
   const [search, setSearch] = useState("");
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -177,6 +215,29 @@ export const App: React.FC = () => {
   const [flows, setFlows] = useState<UserFlow[]>([]);
   const [activeFlowId, setActiveFlowId] = useState<string | null>(null);
   const [flowStepIndex, setFlowStepIndex] = useState(0);
+  const [stressEnabled, setStressEnabled] = useState(false);
+  const [stressMode, setStressMode] = useState<StressRunMode>("instant");
+  const [stressScenarioId, setStressScenarioId] = useState<string>("auto:entry-spike");
+  const [stressTargetRps, setStressTargetRps] = useState<number>(800);
+  const [stressReadWriteRatio, setStressReadWriteRatio] = useState<number>(0.8);
+  const [stressColdStart, setStressColdStart] = useState<boolean>(false);
+  const [stressRetryStorm, setStressRetryStorm] = useState<boolean>(true);
+  const [stressKilledNodeId, setStressKilledNodeId] = useState<string>("");
+  const [stressLatencySpikeNodeId, setStressLatencySpikeNodeId] = useState<string>("");
+  const [stressLatencySpikeMs, setStressLatencySpikeMs] = useState<number>(0);
+  const [rampUpPlaying, setRampUpPlaying] = useState<boolean>(false);
+  const [rampUpFrameIndex, setRampUpFrameIndex] = useState<number>(0);
+  const [userObjectTemplates, setUserObjectTemplates] = useState<UserObjectTemplate[]>(() =>
+    loadUserObjectTemplates()
+  );
+  const [userTeamTemplates, setUserTeamTemplates] = useState<UserTeamTemplate[]>(() =>
+    loadUserTeamTemplates()
+  );
+  const [teamsEnabled, setTeamsEnabled] = useState<boolean>(false);
+  const [liveTeamsState, setLiveTeamsState] = useState<{
+    teams: Team[];
+    teamInteractions: TeamInteraction[];
+  }>({ teams: [], teamInteractions: [] });
   const embedMode = useMemo(() => Boolean(parseDeepLink(window.location.search).embed), []);
   const dropzoneDisabled = isDropzoneDisabled(window.location.search);
   const [dropzoneMode, setDropzoneMode] = useState<boolean>(() => {
@@ -200,6 +261,8 @@ export const App: React.FC = () => {
   const [centerNodeRequest, setCenterNodeRequest] = useState<{ id: string; seq: number } | null>(null);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const bottomPanelWrapRef = useRef<HTMLDivElement | null>(null);
+  const [bottomPanelHeight, setBottomPanelHeight] = useState(0);
   const onboardingComposeRef = useRef<HTMLInputElement | null>(null);
   const onboardingK8sRef = useRef<HTMLInputElement | null>(null);
   const loadGenRef = useRef(0);
@@ -417,7 +480,13 @@ export const App: React.FC = () => {
         }
       }
       setTopology(topo);
-      board.setBoards(drafts);
+      const localBoards = loadLocalBoards();
+      const serverIds = new Set(drafts.map((d) => d.id));
+      const mergedBoards = [
+        ...drafts,
+        ...localBoards.filter((lb) => !serverIds.has(lb.id)),
+      ];
+      board.setBoards(mergedBoards);
       setFindings(heuristics);
       setBindings(codeBindings);
       setScrapeStatuses(scrapers);
@@ -534,6 +603,15 @@ export const App: React.FC = () => {
         handleExitDiff();
         return;
       }
+      if (stressEnabled) {
+        setRampUpPlaying(false);
+        setStressEnabled(false);
+        return;
+      }
+      if (teamsEnabled) {
+        setTeamsEnabled(false);
+        return;
+      }
       if (focusTarget) {
         setFocusTarget(null);
         return;
@@ -543,6 +621,10 @@ export const App: React.FC = () => {
         if (!heuristicsEnabled) {
           setInspectorOpen(false);
         }
+        return;
+      }
+      if (selectedDraft) {
+        setSelectedDraft(null);
       }
     },
     canEditBoard: !isReadOnly,
@@ -561,12 +643,299 @@ export const App: React.FC = () => {
     [activeDiff]
   );
 
-  const effectiveTopology =
-    currentDraft.mode === "blank"
+  const diffHeuristicsDelta = useMemo(
+    () => (activeDiff ? computeHeuristicsDelta(activeDiff.base, activeDiff.target) : null),
+    [activeDiff]
+  );
+
+  const diffBreakingPointDelta = useMemo(() => {
+    if (!activeDiff) return null;
+    const findBoardForRef = (refId: string): DraftOverlay | null => {
+      if (!refId.startsWith("board:")) return null;
+      const bid = refId.slice("board:".length);
+      return board.boards.find((b) => b.id === bid) ?? null;
+    };
+    const baseBoard = findBoardForRef(activeDiff.from.id);
+    const targetBoard = findBoardForRef(activeDiff.to.id);
+    const before = computeBreakingPointRps(activeDiff.base, baseBoard);
+    const after = computeBreakingPointRps(activeDiff.target, targetBoard);
+    if (before === null && after === null) return null;
+    return { before, after };
+  }, [activeDiff, board.boards]);
+
+  const effectiveTopology = mergedDiffView
+    ? mergedDiffView.topology
+    : isBlankBoardMode(currentDraft)
       ? EMPTY_TOPOLOGY
-      : mergedDiffView
-        ? mergedDiffView.topology
-        : topology;
+      : topology;
+
+  const stressTopology = useMemo(
+    () => (board.activeBoard && !activeDiff ? boardToTopology(board.activeBoard, topology) : effectiveTopology),
+    [activeDiff, board.activeBoard, effectiveTopology, topology]
+  );
+
+  const overviewTopology = board.activeBoard && !activeDiff ? stressTopology : effectiveTopology;
+
+  const generatedStressScenarios = useMemo(
+    () => generateStressScenarios(stressTopology, activeDiff ? null : board.activeBoard),
+    [activeDiff, board.activeBoard, stressTopology]
+  );
+
+  const stressNodeOptions = useMemo<StressNodeOption[]>(() => {
+    const opts: StressNodeOption[] = [];
+    for (const s of stressTopology.services) {
+      opts.push({ id: s.id, label: s.name, kind: "service" });
+    }
+    for (const c of stressTopology.containers) {
+      if (c.resources.length === 0) {
+        opts.push({ id: c.id, label: c.name, kind: c.kind });
+      }
+      for (const r of c.resources) {
+        opts.push({ id: r.id, label: r.name, kind: r.kind });
+      }
+    }
+    return opts;
+  }, [stressTopology]);
+
+  const applyStressScenarioPreset = useCallback((sc: StressScenario) => {
+    setStressScenarioId(sc.id);
+    setStressTargetRps(sc.targetRps);
+    setStressReadWriteRatio(sc.readWriteRatio);
+    setStressColdStart(sc.coldStart);
+    setStressRetryStorm(sc.retryStormEnabled);
+    setStressKilledNodeId(sc.chaos.killedNodeIds[0] ?? "");
+    const firstSpike = Object.entries(sc.chaos.latencySpikeNodeIds).find(([, ms]) => ms > 0);
+    setStressLatencySpikeNodeId(firstSpike?.[0] ?? "");
+    setStressLatencySpikeMs(firstSpike?.[1] ?? 0);
+    setRampUpFrameIndex(0);
+    setRampUpPlaying(false);
+  }, []);
+
+  const activeStressScenario = useMemo<StressScenario>(() => {
+    const basePreset = generatedStressScenarios.find((s) => s.id === stressScenarioId);
+    const spikes: Record<string, number> = {};
+    if (stressLatencySpikeNodeId && stressLatencySpikeMs > 0) {
+      spikes[stressLatencySpikeNodeId] = stressLatencySpikeMs;
+    }
+    return {
+      id: basePreset?.id ?? "custom",
+      name: basePreset?.name ?? "Custom Stress Scenario",
+      description: basePreset?.description ?? "Пользовательский сценарий нагрузки",
+      kind: basePreset?.kind ?? "custom",
+      entryNodeIds: basePreset?.entryNodeIds ?? [],
+      targetRps: stressTargetRps,
+      readWriteRatio: stressReadWriteRatio,
+      coldStart: stressColdStart,
+      retryStormEnabled: stressRetryStorm,
+      chaos: {
+        killedNodeIds: stressKilledNodeId ? [stressKilledNodeId] : [],
+        latencySpikeNodeIds: spikes,
+      },
+      profileOverrides: extractBoardSimProfiles(activeDiff ? null : board.activeBoard),
+      edgeMetaOverrides: extractBoardEdgeMeta(activeDiff ? null : board.activeBoard),
+    };
+  }, [
+    activeDiff,
+    board.activeBoard,
+    generatedStressScenarios,
+    stressColdStart,
+    stressKilledNodeId,
+    stressLatencySpikeMs,
+    stressLatencySpikeNodeId,
+    stressReadWriteRatio,
+    stressRetryStorm,
+    stressScenarioId,
+    stressTargetRps,
+  ]);
+
+  const activeRampUpResult = useMemo(() => {
+    if (!stressEnabled || stressMode !== "rampup") return null;
+    return runStressRampUp(stressTopology, activeStressScenario, { frames: 12 });
+  }, [activeStressScenario, stressEnabled, stressMode, stressTopology]);
+
+  const activeStressReport = useMemo(() => {
+    if (!stressEnabled) return null;
+    if (stressMode === "rampup" && activeRampUpResult && activeRampUpResult.frames.length > 0) {
+      const idx = Math.min(rampUpFrameIndex, activeRampUpResult.frames.length - 1);
+      return activeRampUpResult.frames[idx].report;
+    }
+    return runStressTest(stressTopology, activeStressScenario);
+  }, [activeRampUpResult, activeStressScenario, rampUpFrameIndex, stressEnabled, stressMode, stressTopology]);
+
+  const activeStressBreakingPoint = useMemo(() => {
+    if (!stressEnabled) return null;
+    return findStressBreakingPoint(stressTopology, activeStressScenario);
+  }, [activeStressScenario, stressEnabled, stressTopology]);
+
+  // Accelerated Ramp-Up playback guaranteed <= 14s real time
+  useEffect(() => {
+    if (!stressEnabled || stressMode !== "rampup" || !rampUpPlaying || !activeRampUpResult) return;
+    const totalFrames = activeRampUpResult.frames.length;
+    if (totalFrames <= 1) {
+      setRampUpPlaying(false);
+      return;
+    }
+    const stepMs = Math.min(1000, Math.max(250, Math.floor(14000 / totalFrames)));
+    const timer = window.setInterval(() => {
+      setRampUpFrameIndex((prev) => {
+        if (prev + 1 >= totalFrames) {
+          setRampUpPlaying(false);
+          return totalFrames - 1;
+        }
+        return prev + 1;
+      });
+    }, stepMs);
+    return () => window.clearInterval(timer);
+  }, [activeRampUpResult, rampUpPlaying, stressEnabled, stressMode]);
+
+  const handleToggleStress = useCallback(() => {
+    setStressEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        const first = generatedStressScenarios[0];
+        if (first) applyStressScenarioPreset(first);
+        setActiveFlowId(null);
+        setActiveDiff(null);
+        setTeamsEnabled(false);
+      } else {
+        setRampUpPlaying(false);
+      }
+      return next;
+    });
+  }, [applyStressScenarioPreset, generatedStressScenarios]);
+
+  useEffect(() => {
+    const key = `aine.liveTeams.v1:${activeWorkspaceId}`;
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { teams?: unknown; teamInteractions?: unknown };
+        setLiveTeamsState({
+          teams: normalizeTeams(parsed.teams),
+          teamInteractions: normalizeTeamInteractions(parsed.teamInteractions),
+        });
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    setLiveTeamsState({ teams: [], teamInteractions: [] });
+  }, [activeWorkspaceId]);
+
+  const persistLiveTeams = useCallback(
+    (next: { teams: Team[]; teamInteractions: TeamInteraction[] }) => {
+      setLiveTeamsState(next);
+      try {
+        window.localStorage.setItem(
+          `aine.liveTeams.v1:${activeWorkspaceId}`,
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [activeWorkspaceId]
+  );
+
+  const activeTeams = board.activeBoard ? (board.activeBoard.teams ?? []) : liveTeamsState.teams;
+  const activeTeamInteractions = board.activeBoard
+    ? (board.activeBoard.teamInteractions ?? [])
+    : liveTeamsState.teamInteractions;
+
+  const setActiveTeamsAndInteractions = useCallback(
+    (nextTeams: Team[], nextInteractions: TeamInteraction[]) => {
+      if (board.activeBoard) {
+        board.updateBoardTeams(nextTeams, nextInteractions);
+      } else {
+        persistLiveTeams({ teams: nextTeams, teamInteractions: nextInteractions });
+      }
+    },
+    [board, persistLiveTeams]
+  );
+
+  const teamTopologiesFindings = useMemo(
+    () =>
+      teamsEnabled
+        ? analyzeTeamTopologies(
+            stressTopology,
+            activeTeams,
+            activeTeamInteractions,
+            board.activeBoard ?? undefined
+          )
+        : null,
+    [activeTeamInteractions, activeTeams, board.activeBoard, stressTopology, teamsEnabled]
+  );
+
+  const teamServiceOptions = useMemo(
+    () =>
+      stressTopology.services.map((s) => ({
+        id: s.id,
+        name: s.name,
+        owner: s.owner,
+      })),
+    [stressTopology.services]
+  );
+
+  const teamResourceOptions = useMemo(
+    () =>
+      stressTopology.containers.flatMap((c) =>
+        c.resources.length > 0
+          ? c.resources.map((r) => ({
+              id: r.id,
+              name: r.name,
+              containerName: c.name,
+            }))
+          : [
+              {
+                id: c.id,
+                name: c.name,
+                containerName: c.kind,
+              },
+            ]
+      ),
+    [stressTopology.containers]
+  );
+
+  const handleToggleTeams = useCallback(() => {
+    setTeamsEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        setRampUpPlaying(false);
+        setStressEnabled(false);
+        setActiveDiff(null);
+        setActiveFlowId(null);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCopyTeamsAiBrief = useCallback(() => {
+    if (!teamTopologiesFindings) return;
+    const brief = formatTeamTopologiesBriefForAI(teamTopologiesFindings);
+    void navigator.clipboard?.writeText(brief).then(
+      () => showToast("Copied compact AI/MCP Teams Brief"),
+      () => showToast("Failed to copy brief")
+    );
+  }, [showToast, teamTopologiesFindings]);
+
+  const handleCopyStressAiBrief = useCallback(() => {
+    if (!activeStressReport) return;
+    const brief = formatStressBriefForAI(activeStressReport, activeStressScenario, activeRampUpResult);
+    void navigator.clipboard?.writeText(brief).then(
+      () => showToast("Copied compact AI/MCP Stress Brief"),
+      () => showToast("Failed to copy brief")
+    );
+  }, [activeRampUpResult, activeStressReport, activeStressScenario, showToast]);
+
+  const activeFindings = useMemo(() => {
+    if (board.activeBoard && !activeDiff) {
+      return analyzeClientHeuristics(boardToTopology(board.activeBoard, topology));
+    }
+    if (activeDiff) {
+      return analyzeClientHeuristics(activeDiff.target);
+    }
+    return findings;
+  }, [activeDiff, board.activeBoard, findings, topology]);
 
   const domainSummaries = useMemo(
     () => extractDomains(effectiveTopology.services),
@@ -621,8 +990,8 @@ export const App: React.FC = () => {
   );
 
   const findingHighlights = useMemo(
-    () => getFindingHighlightSets(findings, heuristicsEnabled, activeFindingId),
-    [findings, heuristicsEnabled, activeFindingId]
+    () => getFindingHighlightSets(activeFindings, heuristicsEnabled, activeFindingId),
+    [activeFindings, heuristicsEnabled, activeFindingId]
   );
 
   const flowHighlights = useMemo(
@@ -666,6 +1035,10 @@ export const App: React.FC = () => {
   }, []);
 
   const handleSeedDemo = useCallback(async () => {
+    if (isStaticPlaygroundMode()) {
+      showToast("Demo seed requires a live backend or built playground bundle. Try + Blank Board or Local Dropzone.");
+      return;
+    }
     if (
       (topology.services.length > 0 || topology.containers.length > 0) &&
       !window.confirm(
@@ -839,6 +1212,13 @@ export const App: React.FC = () => {
     setDigestModalOpen(false);
     setFocusTarget(null);
     setSelection(null);
+    setSelectedDraft(null);
+    setStressEnabled(false);
+    setRampUpPlaying(false);
+    setStressKilledNodeId("");
+    setStressLatencySpikeNodeId("");
+    setStressLatencySpikeMs(0);
+    setTeamsEnabled(false);
     telemetry.setTelemetrySummary(null);
     await loadAll();
     showToast(`Switched workspace: ${workspaceId}`);
@@ -1064,6 +1444,15 @@ export const App: React.FC = () => {
   const handleSelect = useCallback((sel: Selection) => {
     setSelection(sel);
     if (sel) {
+      setSelectedDraft(null);
+      setInspectorOpen(true);
+    }
+  }, []);
+
+  const handleSelectDraft = useCallback((draftSel: SelectedDraft) => {
+    setSelectedDraft(draftSel);
+    if (draftSel) {
+      setSelection(null);
       setInspectorOpen(true);
     }
   }, []);
@@ -1087,6 +1476,9 @@ export const App: React.FC = () => {
     setHeuristicsEnabled(false);
     setActiveFindingId(null);
     setActiveFlowId(null);
+    setRampUpPlaying(false);
+    setStressEnabled(false);
+    setTeamsEnabled(false);
     handleExitDiff();
     if (!selection) {
       setInspectorOpen(false);
@@ -1152,7 +1544,13 @@ export const App: React.FC = () => {
         const diff = await atlasApi.getTopologyDiff(fromId, toId);
         if (gen !== loadGenRef.current || wsId !== activeWorkspaceIdRef.current) return;
         setActiveDiff(diff);
+        setStressEnabled(false);
+        setRampUpPlaying(false);
+        setTeamsEnabled(false);
         board.setActiveBoardId(null);
+        setSelection(null);
+        setSelectedDraft(null);
+        setInspectorOpen(true);
         showToast(`Comparing ${diff.from.label} → ${diff.to.label}`);
       } catch (err) {
         if (gen !== loadGenRef.current || wsId !== activeWorkspaceIdRef.current) return;
@@ -1162,6 +1560,50 @@ export const App: React.FC = () => {
       }
     },
     [board, showToast]
+  );
+
+  const handleComparePair = useCallback(
+    (fromKey: string, toKey: string) => {
+      if (fromKey === toKey) return;
+      if (board.activeBoardId !== null && !board.confirmLeaveDirtyBoard()) return;
+
+      const resolveSource = (key: string): { id: string; label: string; topo: Topology } | null => {
+        if (key === "live") {
+          return { id: "live", label: "Live", topo: topology };
+        }
+        if (key.startsWith("board:")) {
+          const id = key.slice("board:".length);
+          const b = board.boards.find((x) => x.id === id);
+          if (!b) return null;
+          return { id: key, label: b.name, topo: boardToTopology(b, topology) };
+        }
+        return null;
+      };
+
+      const from = resolveSource(fromKey);
+      const to = resolveSource(toKey);
+      if (!from || !to) {
+        showToast("Selected comparison source is unavailable");
+        return;
+      }
+
+      const diff = computeTopologyDiff(
+        { id: from.id, label: from.label },
+        { id: to.id, label: to.label },
+        from.topo,
+        to.topo
+      );
+      setActiveDiff(diff);
+      setStressEnabled(false);
+      setRampUpPlaying(false);
+      setTeamsEnabled(false);
+      board.setActiveBoardId(null);
+      setSelection(null);
+      setSelectedDraft(null);
+      setInspectorOpen(true);
+      showToast(`Comparing ${from.label} → ${to.label}`);
+    },
+    [board, showToast, topology]
   );
 
   const handleDeleteReleaseSnapshot = async (snapshotId: string) => {
@@ -1254,12 +1696,37 @@ export const App: React.FC = () => {
     topology,
   ]);
 
-  const isEmpty =
-    currentDraft.mode !== "blank" &&
-    topology.services.length === 0 &&
-    topology.containers.length === 0;
+  const isLiveEmpty = topology.services.length === 0 && topology.containers.length === 0;
+  const isBlankBoard = isBlankBoardMode(currentDraft);
+  const showStressOverlay = Boolean(
+    stressEnabled && activeStressReport && !drilldownService && !embedMode && !dropzoneMode
+  );
+  const showTeamsOverlay = Boolean(
+    teamsEnabled && teamTopologiesFindings && !drilldownService && !embedMode && !dropzoneMode
+  );
 
-  const isBlankBoard = currentDraft.mode === "blank";
+  useEffect(() => {
+    if (!showStressOverlay && !showTeamsOverlay) {
+      setBottomPanelHeight(0);
+      return;
+    }
+    const target = bottomPanelWrapRef.current?.firstElementChild as HTMLElement | null;
+    if (!target) {
+      setBottomPanelHeight(0);
+      return;
+    }
+    const measure = () => {
+      const h = Math.round(target.getBoundingClientRect().height);
+      setBottomPanelHeight((prev) => (Math.abs(prev - h) > 2 ? h : prev));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(target);
+    return () => ro.disconnect();
+  }, [showStressOverlay, showTeamsOverlay]);
+
+  const isEmpty = !isBlankBoard && !activeDiff && isLiveEmpty;
 
   const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
     const items: CommandPaletteItem[] = [];
@@ -1682,21 +2149,32 @@ export const App: React.FC = () => {
             if (!board.confirmLeaveDirtyBoard()) return;
             void board.handleCreateBlankBoard();
           }}
+          onImportBoardJson={(raw) => {
+            if (!board.confirmLeaveDirtyBoard()) return;
+            void board.handleImportBoardJson(raw);
+          }}
           onDeleteBoard={(id) => void board.handleDeleteBoard(id)}
           isEmpty={isEmpty}
+          isLiveEmpty={isLiveEmpty}
           isBlankBoard={isBlankBoard}
           liveRefresh={liveRefresh}
           onToggleLiveRefresh={() => setLiveRefresh((v) => !v)}
           heuristicsEnabled={heuristicsEnabled}
-          findingsCount={findings.length}
+          findingsCount={activeFindings.length}
           onToggleHeuristics={handleToggleHeuristics}
+          stressEnabled={stressEnabled}
+          onToggleStress={handleToggleStress}
+          teamsEnabled={teamsEnabled}
+          teamsCount={activeTeams.length}
+          onToggleTeams={handleToggleTeams}
           scrapeStatuses={scrapeStatuses}
           onRunScrapers={() => void handleRunScrapers()}
           releaseSnapshots={releaseSnapshots}
-          activeDiffLabel={activeDiff?.from.label ?? null}
+          activeDiffLabel={activeDiff ? `${activeDiff.from.label} → ${activeDiff.to.label}` : null}
           hasLiveDrift={hasLiveDrift}
           onCreateReleaseSnapshot={(label) => void handleCreateReleaseSnapshot(label)}
           onCompareReleaseSnapshot={(id) => void handleCompareReleaseSnapshot(id)}
+          onComparePair={handleComparePair}
           onDeleteReleaseSnapshot={(id) => void handleDeleteReleaseSnapshot(id)}
           onExitDiff={handleExitDiff}
           onOpenChangeFeed={!sharedView && !dropzoneMode && !embedMode ? handleOpenChangeFeed : undefined}
@@ -1774,7 +2252,24 @@ export const App: React.FC = () => {
       )}
 
       {!drilldownService && (activeDomain || sharedView || activeDiff || focusTarget) && (
-        <div className="status-pill-stack">
+        <div
+          className="status-pill-stack"
+          style={
+            inspectorOpen && !embedMode
+              ? {
+                  left: explorerOpen ? 304 : 16,
+                  right: 336,
+                  transform: "none",
+                }
+              : explorerOpen && !embedMode
+                ? {
+                    left: 304,
+                    right: 16,
+                    transform: "none",
+                  }
+                : undefined
+          }
+        >
           {activeDomain && (
             <div className="floating-focus-pill">
               <span className="status-chip">
@@ -1818,6 +2313,20 @@ export const App: React.FC = () => {
                 </strong>{" "}
                 (+{activeDiff.summary.addedServices}s / +{activeDiff.summary.addedResources}r / +{activeDiff.summary.addedEdges}e,{" "}
                 −{activeDiff.summary.removedServices}s / −{activeDiff.summary.removedResources}r / −{activeDiff.summary.removedEdges}e)
+                {diffHeuristicsDelta && (
+                  <>
+                    {diffHeuristicsDelta.sharedDbTables.delta !== 0 &&
+                      ` · Shared DB ${diffHeuristicsDelta.sharedDbTables.before}→${diffHeuristicsDelta.sharedDbTables.after}`}
+                    {diffHeuristicsDelta.distributedCycles.delta !== 0 &&
+                      ` · Cycles ${diffHeuristicsDelta.distributedCycles.before}→${diffHeuristicsDelta.distributedCycles.after}`}
+                    {diffHeuristicsDelta.orphanResources.delta !== 0 &&
+                      ` · Orphans ${diffHeuristicsDelta.orphanResources.before}→${diffHeuristicsDelta.orphanResources.after}`}
+                    {diffHeuristicsDelta.maxBlastRadius.delta !== 0 &&
+                      ` · Blast ${diffHeuristicsDelta.maxBlastRadius.before}→${diffHeuristicsDelta.maxBlastRadius.after}`}
+                  </>
+                )}
+                {diffBreakingPointDelta &&
+                  ` · BP ${diffBreakingPointDelta.before ?? "∞"}→${diffBreakingPointDelta.after ?? "∞"} RPS`}
               </span>
               <button className="btn btn-sm" onClick={handleExitDiff}>
                 Exit Diff (Esc)
@@ -1863,7 +2372,7 @@ export const App: React.FC = () => {
         <main className="workspace workspace-fullbleed">
           {!isEmpty && !embedMode && (
             <ExplorerSidebar
-              topology={effectiveTopology}
+              topology={overviewTopology}
               selection={selection}
               focusTarget={focusTarget}
               errorCountByService={telemetry.telemetrySummary?.errorCountByService}
@@ -2000,6 +2509,8 @@ export const App: React.FC = () => {
               onSaveBoard={() => void board.handleSaveBoard()}
               onClearBoard={board.handleClearBoard}
               onResetBoardPositions={board.handleResetBoardPositions}
+              onExportBoardJson={board.handleExportBoardJson}
+              onImportBoardJson={(raw) => void board.handleImportBoardJson(raw)}
               onShareBoard={() => void board.handleShareBoard()}
               onRevokeShareBoard={() => void board.handleRevokeShareBoard()}
               onBackgroundClick={() => {
@@ -2083,13 +2594,15 @@ export const App: React.FC = () => {
                   addedEdges: prev.addedEdges.filter((e) => e.from !== id && e.to !== id),
                 }))
               }
-              onRemoveDraftContainer={(id) =>
+              onRemoveDraftContainer={(id) => {
                 board.updateActiveBoard((prev) => ({
                   ...prev,
                   addedContainers: (prev.addedContainers ?? []).filter((c) => c.id !== id),
                   addedNodes: prev.addedNodes.map((n) => (n.containerId === id ? { ...n, containerId: undefined } : n)),
-                }))
-              }
+                  addedEdges: prev.addedEdges.filter((e) => e.from !== id && e.to !== id),
+                }));
+                setSelectedDraft((s) => (s?.kind === "container" && s.id === id ? null : s));
+              }}
               onRemoveDraftNote={(id) =>
                 board.updateActiveBoard((prev) => ({
                   ...prev,
@@ -2121,6 +2634,22 @@ export const App: React.FC = () => {
               onRedo={board.handleRedoBoard}
               onAutoLayoutBoard={board.handleAutoLayoutBoard}
               onInsertTemplate={board.handleInsertTemplate}
+              userTemplates={userObjectTemplates}
+              onInsertUserTemplate={board.handleInsertUserTemplate}
+              onSaveAsTemplate={(name) => {
+                if (!board.activeBoard) return;
+                const tpl = captureObjectTemplateFromBoard(board.activeBoard, name);
+                if (!tpl) {
+                  showToast("Add at least one object before saving a template");
+                  return;
+                }
+                setUserObjectTemplates(saveUserObjectTemplate(tpl));
+                showToast(`Saved template "${tpl.name}"`);
+              }}
+              onDeleteUserTemplate={(id) => {
+                setUserObjectTemplates(deleteUserObjectTemplate(id));
+                showToast("Deleted template");
+              }}
               errorCountByService={telemetry.telemetrySummary?.errorCountByService}
               highlightedNodeIds={combinedHighlightedNodes}
               highlightedEdgeIds={combinedHighlightedEdges}
@@ -2128,6 +2657,10 @@ export const App: React.FC = () => {
               diffEdgeStatus={mergedDiffView?.edgeStatus}
               staleServiceIds={staleServiceIds}
               showEdgeFlow={showEdgeFlow}
+              stressReport={stressEnabled ? activeStressReport : null}
+              teamsEnabled={teamsEnabled}
+              teams={activeTeams}
+              teamInteractions={activeTeamInteractions}
               onDrillIntoDomain={(d) => {
                 setActiveDomain(d);
                 showToast(`Drilled into domain: ${d}`);
@@ -2160,7 +2693,11 @@ export const App: React.FC = () => {
                   right: inspectorOpen && !embedMode ? 12 + 312 + PANEL_GAP : 24,
                   bottom: telemetryOpenVisible
                     ? compactTelemetryHeight + DOCK_BOTTOM_GAP + DOCK_H + 44
-                    : 76,
+                    : (showStressOverlay || showTeamsOverlay)
+                      ? bottomPanelHeight > 0
+                        ? bottomPanelHeight + 62 + 16
+                        : 250
+                      : 76,
                   left: embedMode
                     ? 24
                     : explorerOpen && !isReadOnly
@@ -2177,6 +2714,7 @@ export const App: React.FC = () => {
               boardInfoOpen={inspectorOpen && !selection}
               onOpenBoardInfo={() => {
                 setSelection(null);
+                setSelectedDraft(null);
                 setInspectorOpen(true);
               }}
               onCommitMove={board.handleCommitMove}
@@ -2189,6 +2727,8 @@ export const App: React.FC = () => {
               centerNodeRequest={centerNodeRequest}
               shortcutsDisabled={commandPaletteOpen || teamModalOpen || digestModalOpen || showAuthGate}
               onDraftSelectionChange={setHasSelectedDraft}
+              onSelectDraft={handleSelectDraft}
+              externalSelectedDraft={selectedDraft}
               participants={collaborationEnabled ? board.participants : []}
               boardLock={collaborationEnabled ? board.boardLock : null}
               clientId={tabClientId}
@@ -2227,8 +2767,8 @@ export const App: React.FC = () => {
           {inspectorOpen && !embedMode && (
             <InspectorPanel
               selection={selection}
-              topology={effectiveTopology}
-              findings={findings}
+              topology={overviewTopology}
+              findings={activeFindings}
               heuristicsEnabled={heuristicsEnabled}
               activeFindingId={activeFindingId}
               onSelectFinding={setActiveFindingId}
@@ -2265,14 +2805,251 @@ export const App: React.FC = () => {
               onAddBoardComment={(targetId, text) => void board.handleAddBoardComment(targetId, text)}
               onResolveBoardComment={(cid, res) => void board.handleResolveBoardComment(cid, res)}
               onRestoreBoardVersion={(vid) => void board.handleRestoreBoardVersion(vid)}
+              selectedDraft={selectedDraft}
+              activeBoard={board.activeBoard}
+              onUpdateDraftNode={board.handleUpdateDraftNode}
+              onUpdateDraftContainer={board.handleUpdateDraftContainer}
+              onUpdateDraftEdge={board.handleUpdateDraftEdge}
+              onUpdateDraftNote={board.handleUpdateDraftNote}
+              onDuplicateDraftNode={(id) =>
+                board.updateActiveBoard((prev) => {
+                  const src = prev.addedNodes.find((n) => n.id === id);
+                  if (!src) return prev;
+                  return {
+                    ...prev,
+                    addedNodes: [
+                      ...prev.addedNodes,
+                      { ...src, id: `draft:node:${Date.now()}`, name: `${src.name} copy`, x: src.x + 24, y: src.y + 24 },
+                    ],
+                  };
+                })
+              }
+              onDeleteDraftItem={(item) => {
+                if (item.kind === "node") {
+                  board.updateActiveBoard((prev) => ({
+                    ...prev,
+                    addedNodes: prev.addedNodes.filter((n) => n.id !== item.id),
+                    addedEdges: prev.addedEdges.filter((e) => e.from !== item.id && e.to !== item.id),
+                  }));
+                } else if (item.kind === "container") {
+                  board.updateActiveBoard((prev) => ({
+                    ...prev,
+                    addedContainers: (prev.addedContainers ?? []).filter((c) => c.id !== item.id),
+                    addedNodes: prev.addedNodes.map((n) =>
+                      n.containerId === item.id ? { ...n, containerId: undefined } : n
+                    ),
+                  }));
+                } else if (item.kind === "edge") {
+                  board.updateActiveBoard((prev) => ({
+                    ...prev,
+                    addedEdges: prev.addedEdges.filter((e) => e.id !== item.id),
+                  }));
+                } else if (item.kind === "note") {
+                  board.updateActiveBoard((prev) => ({
+                    ...prev,
+                    notes: prev.notes.filter((n) => n.id !== item.id),
+                  }));
+                }
+                setSelectedDraft(null);
+              }}
+              activeDiff={activeDiff}
+              diffHeuristicsDelta={diffHeuristicsDelta}
+              diffBreakingPointDelta={diffBreakingPointDelta}
+              stressEnabled={stressEnabled}
+              killedNodeId={stressKilledNodeId}
+              onToggleKillNode={(nodeId) => {
+                setStressKilledNodeId((prev) => (prev === nodeId ? "" : nodeId));
+              }}
+              latencySpikeNodeId={stressLatencySpikeNodeId}
+              onToggleLatencySpike={(nodeId) => {
+                if (stressLatencySpikeNodeId === nodeId) {
+                  setStressLatencySpikeNodeId("");
+                } else {
+                  setStressLatencySpikeNodeId(nodeId);
+                  setStressLatencySpikeMs(500);
+                }
+              }}
+              onFocusNode={(nodeId) => setCenterNodeRequest({ id: nodeId, seq: Date.now() })}
               onClose={() => {
                 setSelection(null);
+                setSelectedDraft(null);
                 setInspectorOpen(false);
               }}
             />
           )}
         </main>
       )}
+
+      <div ref={bottomPanelWrapRef}>
+      {showStressOverlay && activeStressReport && (
+        <StressTestPanel
+          mode={stressMode}
+          onModeChange={(nextMode) => {
+            setStressMode(nextMode);
+            setRampUpPlaying(false);
+            setRampUpFrameIndex(0);
+          }}
+          scenarios={generatedStressScenarios}
+          selectedScenarioId={stressScenarioId}
+          onSelectScenario={(id) => {
+            const preset = generatedStressScenarios.find((s) => s.id === id);
+            if (preset) applyStressScenarioPreset(preset);
+            else setStressScenarioId("custom");
+          }}
+          targetRps={stressTargetRps}
+          onTargetRpsChange={(rps) => {
+            setStressTargetRps(rps);
+            setStressScenarioId("custom");
+          }}
+          readWriteRatio={stressReadWriteRatio}
+          onReadWriteRatioChange={(ratio) => {
+            setStressReadWriteRatio(ratio);
+            setStressScenarioId("custom");
+            setRampUpFrameIndex(0);
+          }}
+          coldStart={stressColdStart}
+          onColdStartChange={(v) => {
+            setStressColdStart(v);
+            setStressScenarioId("custom");
+          }}
+          retryStormEnabled={stressRetryStorm}
+          onRetryStormChange={(v) => {
+            setStressRetryStorm(v);
+            setStressScenarioId("custom");
+          }}
+          killedNodeId={stressKilledNodeId}
+          onKilledNodeChange={(id) => {
+            setStressKilledNodeId(id);
+            setStressScenarioId("custom");
+          }}
+          latencySpikeNodeId={stressLatencySpikeNodeId}
+          onLatencySpikeNodeChange={(nid) => {
+            setStressLatencySpikeNodeId(nid);
+            setStressScenarioId("custom");
+            if (nid && stressLatencySpikeMs === 0) setStressLatencySpikeMs(500);
+            if (!nid) setStressLatencySpikeMs(0);
+          }}
+          latencySpikeMs={stressLatencySpikeMs}
+          onLatencySpikeMsChange={(ms) => {
+            setStressLatencySpikeMs(ms);
+            setStressScenarioId("custom");
+          }}
+          nodeOptions={stressNodeOptions}
+          report={activeStressReport}
+          rampUpResult={activeRampUpResult}
+          rampUpPlaying={rampUpPlaying}
+          onToggleRampUpPlay={() => {
+            if (!activeRampUpResult) return;
+            if (!rampUpPlaying && rampUpFrameIndex >= activeRampUpResult.frames.length - 1) {
+              setRampUpFrameIndex(0);
+            }
+            setRampUpPlaying((p) => !p);
+          }}
+          rampUpFrameIndex={rampUpFrameIndex}
+          onRampUpFrameChange={(idx) => {
+            setRampUpPlaying(false);
+            setRampUpFrameIndex(idx);
+          }}
+          onFocusNode={(nodeId) => setCenterNodeRequest({ id: nodeId, seq: Date.now() })}
+          onCopyAiBrief={handleCopyStressAiBrief}
+          breakingPoint={activeStressBreakingPoint}
+          onClose={() => {
+            setRampUpPlaying(false);
+            setStressEnabled(false);
+          }}
+        />
+      )}
+
+      {showTeamsOverlay && teamTopologiesFindings && (
+        <TeamTopologiesPanel
+          teams={activeTeams}
+          interactions={activeTeamInteractions}
+          findings={teamTopologiesFindings}
+          serviceOptions={teamServiceOptions}
+          resourceOptions={teamResourceOptions}
+          theme={theme}
+          readOnly={Boolean(board.activeBoard) && isReadOnly}
+          isLocalOnly={!board.activeBoard}
+          onUpsertTeam={(team) => {
+            const exists = activeTeams.some((t) => t.id === team.id);
+            const next = exists
+              ? activeTeams.map((t) => (t.id === team.id ? team : t))
+              : [...activeTeams, team];
+            setActiveTeamsAndInteractions(next, activeTeamInteractions);
+          }}
+          onDeleteTeam={(teamId) => {
+            const nextTeams = activeTeams.filter((t) => t.id !== teamId);
+            const nextInteractions = activeTeamInteractions.filter(
+              (ti) => ti.fromTeamId !== teamId && ti.toTeamId !== teamId
+            );
+            setActiveTeamsAndInteractions(nextTeams, nextInteractions);
+          }}
+          onAddInteraction={(ti) => {
+            const dup = activeTeamInteractions.some(
+              (x) =>
+                x.fromTeamId === ti.fromTeamId &&
+                x.toTeamId === ti.toTeamId &&
+                x.kind === ti.kind
+            );
+            if (dup) {
+              showToast("This team interaction already exists");
+              return;
+            }
+            setActiveTeamsAndInteractions(activeTeams, [...activeTeamInteractions, ti]);
+          }}
+          onDeleteInteraction={(tiId) => {
+            setActiveTeamsAndInteractions(
+              activeTeams,
+              activeTeamInteractions.filter((ti) => ti.id !== tiId)
+            );
+          }}
+          onSyncFromOwners={() => {
+            const merged = deriveTeamsFromServiceOwners(stressTopology, activeTeams);
+            const added = merged.length - activeTeams.length;
+            if (added > 0) {
+              setActiveTeamsAndInteractions(merged, activeTeamInteractions);
+              showToast(`Created ${added} ${added === 1 ? "team" : "teams"} from Service.owner`);
+            } else {
+              showToast("No new teams found in Service.owner");
+            }
+          }}
+          onFocusNode={(nodeId) => setCenterNodeRequest({ id: nodeId, seq: Date.now() })}
+          onCopyAiBrief={handleCopyTeamsAiBrief}
+          teamTemplates={userTeamTemplates}
+          onSaveTeamTemplate={(name) => {
+            const tpl = captureTeamTemplateFromBoard(
+              activeTeams,
+              activeTeamInteractions,
+              stressTopology,
+              name
+            );
+            if (!tpl) {
+              showToast("Create at least one team before saving a preset");
+              return;
+            }
+            setUserTeamTemplates(saveUserTeamTemplate(tpl));
+            showToast(`Saved team preset "${tpl.name}"`);
+          }}
+          onApplyTeamTemplate={(tpl) => {
+            const res = applyTeamTemplateToBoard(
+              tpl,
+              activeTeams,
+              activeTeamInteractions,
+              stressTopology
+            );
+            setActiveTeamsAndInteractions(res.teams, res.interactions);
+            showToast(
+              `Applied "${tpl.name}": +${res.addedTeams} teams, ${res.matchedMembers} matched nodes`
+            );
+          }}
+          onDeleteTeamTemplate={(id) => {
+            setUserTeamTemplates(deleteUserTeamTemplate(id));
+            showToast("Deleted team preset");
+          }}
+          onClose={() => setTeamsEnabled(false)}
+        />
+      )}
+      </div>
 
       {activeFlow && !drilldownService && (
         <FlowPlayerBar

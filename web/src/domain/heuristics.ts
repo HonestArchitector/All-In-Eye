@@ -51,6 +51,10 @@ export function formatHeuristicKindLabel(kind: HeuristicKind): string {
       return "Cross-Service Blast Radius";
     case "unowned_service":
       return "Unowned Services";
+    case "cross_team_shared_db":
+      return "Cross-Team Shared DB";
+    case "high_cross_team_coupling":
+      return "Cross-Team Coupling";
   }
 }
 

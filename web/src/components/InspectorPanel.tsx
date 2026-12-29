@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { computeBlastRadius, inferEdgeProtocol } from "../domain/blastRadius";
+import type { HeuristicsDiffMetric, HeuristicsDiffSummary } from "../domain/diff";
 import { getEdgeHealthStatus } from "../domain/edgeHealth";
 import type { FocusTarget } from "../domain/focus";
 import {
@@ -13,13 +14,24 @@ import { useScrollFades } from "../hooks/useScrollFades";
 import type {
   BoardComment,
   BoardStatus,
+  DraftContainer,
+  DraftContainerKind,
+  DraftEdge,
+  DraftNode,
+  DraftNodeKind,
+  DraftOverlay,
   DraftVersion,
   Edge,
+  EdgeDirection,
+  EdgeKind,
   HeuristicFinding,
+  NodeSimProfile,
   Resource,
   ResourceBinding,
+  SelectedDraft,
   Service,
   Topology,
+  TopologyDiff,
 } from "../domain/types";
 
 export type Selection =
@@ -56,7 +68,62 @@ interface InspectorPanelProps {
   onAddBoardComment?: (targetId: string, text: string) => void;
   onResolveBoardComment?: (commentId: string, resolved: boolean) => void;
   onRestoreBoardVersion?: (versionId: string) => void;
+  selectedDraft?: SelectedDraft;
+  activeBoard?: DraftOverlay | null;
+  onUpdateDraftNode?: (id: string, patch: Partial<Omit<DraftNode, "id">>) => void;
+  onUpdateDraftContainer?: (id: string, patch: Partial<Omit<DraftContainer, "id">>) => void;
+  onUpdateDraftEdge?: (id: string, patch: Partial<Omit<DraftEdge, "id">>) => void;
+  onUpdateDraftNote?: (id: string, text: string) => void;
+  onDeleteDraftItem?: (item: NonNullable<SelectedDraft>) => void;
+  onDuplicateDraftNode?: (id: string) => void;
+  activeDiff?: TopologyDiff | null;
+  diffHeuristicsDelta?: HeuristicsDiffSummary | null;
+  diffBreakingPointDelta?: { before: number | null; after: number | null } | null;
+  stressEnabled?: boolean;
+  killedNodeId?: string;
+  onToggleKillNode?: (nodeId: string) => void;
+  latencySpikeNodeId?: string;
+  onToggleLatencySpike?: (nodeId: string) => void;
+  onFocusNode?: (nodeId: string) => void;
   onClose: () => void;
+}
+
+const DRAFT_NODE_KINDS: DraftNodeKind[] = [
+  "service",
+  "table",
+  "topic",
+  "queue",
+  "cache",
+  "endpoint",
+  "database",
+];
+
+const DRAFT_CONTAINER_KINDS: DraftContainerKind[] = [
+  "postgres",
+  "mysql",
+  "mongodb",
+  "redis",
+  "kafka",
+  "rabbitmq",
+  "http",
+  "domain",
+];
+
+const DRAFT_EDGE_KINDS: EdgeKind[] = ["http", "db", "cache", "queue", "depends_on"];
+
+const DRAFT_EDGE_DIRECTIONS: EdgeDirection[] = ["out", "in", "both"];
+
+function parseOptionalNumber(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function formatDeltaBadge(m: HeuristicsDiffMetric): { text: string; color: string } {
+  if (m.delta < 0) return { text: `${m.delta}`, color: "#10b981" };
+  if (m.delta > 0) return { text: `+${m.delta}`, color: "#ef4444" };
+  return { text: "0", color: "var(--muted)" };
 }
 
 function formatLatency(ms?: number): string {
@@ -92,6 +159,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onAddBoardComment,
   onResolveBoardComment,
   onRestoreBoardVersion,
+  selectedDraft = null,
+  activeBoard = null,
+  onUpdateDraftNode,
+  onUpdateDraftContainer,
+  onUpdateDraftEdge,
+  onUpdateDraftNote,
+  onDeleteDraftItem,
+  onDuplicateDraftNode,
+  activeDiff = null,
+  diffHeuristicsDelta = null,
+  diffBreakingPointDelta = null,
+  stressEnabled = false,
+  killedNodeId = "",
+  onToggleKillNode,
+  latencySpikeNodeId = "",
+  onToggleLatencySpike,
+  onFocusNode,
   onClose,
 }) => {
   const effectiveDraftMode = draftMode && !playgroundMode;
@@ -111,7 +195,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       : selection.type === "resource"
         ? `res:${selection.resource.id}`
         : `edge:${selection.edge.id}`
-    : `empty:${heuristicsEnabled ? 1 : 0}:${findings.length}`;
+    : selectedDraft
+      ? `draft:${selectedDraft.kind}:${selectedDraft.id}`
+      : activeDiff
+        ? `diff:${activeDiff.from.id}:${activeDiff.to.id}`
+        : `empty:${heuristicsEnabled ? 1 : 0}:${findings.length}`;
   const scrollFades = useScrollFades(
     scrollRef,
     `${selectionScrollKey}:${editingOwner ? 1 : 0}:${boardComments?.length ?? 0}:${boardVersions?.length ?? 0}`
@@ -219,8 +307,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             return (
               <li
                 key={f.id}
+                role="button"
+                tabIndex={0}
                 className={`finding-card ${isActive ? "finding-card-active" : ""}`}
                 onClick={() => onSelectFinding(isActive ? null : f.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelectFinding(isActive ? null : f.id);
+                  }
+                }}
               >
                 <div className="edge-item-row">
                   <span className="finding-kind">{formatHeuristicKindLabel(f.kind)}</span>
@@ -242,7 +338,624 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     );
   };
 
+  const renderChaosActions = (nodeId: string) => {
+    if (!stressEnabled || (!onToggleKillNode && !onToggleLatencySpike)) return null;
+    const isKilled = killedNodeId === nodeId;
+    const hasSpike = latencySpikeNodeId === nodeId;
+    return (
+      <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+        <div className="muted" style={{ fontSize: 11, fontWeight: 700, marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+          Chaos Actions
+        </div>
+        <div style={{ display: "flex", gap: 6 }}>
+          {onToggleKillNode && (
+            <button
+              type="button"
+              className={`btn btn-sm ${isKilled ? "btn-accent" : "btn-danger"}`}
+              style={{ flex: 1, justifyContent: "center" }}
+              onClick={() => onToggleKillNode(nodeId)}
+            >
+              {isKilled ? "Restore Node" : "Kill Node"}
+            </button>
+          )}
+          {onToggleLatencySpike && (
+            <button
+              type="button"
+              className={`btn btn-sm ${hasSpike ? "btn-accent" : ""}`}
+              style={{ flex: 1, justifyContent: "center" }}
+              onClick={() => onToggleLatencySpike(nodeId)}
+            >
+              {hasSpike ? "Clear Spike" : "+500ms Spike"}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderSimProfileFields = (
+    profile: NodeSimProfile | undefined,
+    showCacheHitRate: boolean,
+    onChange: (next: NodeSimProfile | undefined) => void
+  ) => {
+    const updateField = (key: keyof NodeSimProfile, raw: string) => {
+      const value = parseOptionalNumber(raw);
+      const next: NodeSimProfile = { ...(profile ?? {}) };
+      if (value === undefined) {
+        delete next[key];
+      } else {
+        const bounds: Record<keyof NodeSimProfile, [number, number]> = {
+          capacityRps: [10, 50_000],
+          baseLatencyMs: [1, 10_000],
+          replicas: [1, 64],
+          cacheHitRate: [0, 0.99],
+        };
+        const [min, max] = bounds[key];
+        const clamped = Math.max(min, Math.min(max, value));
+        next[key] = key === "replicas" ? Math.round(clamped) : clamped;
+      }
+      onChange(Object.keys(next).length > 0 ? next : undefined);
+    };
+    const fieldStyle: React.CSSProperties = {
+      width: "100%",
+      fontSize: 12,
+      padding: "4px 7px",
+      borderRadius: 6,
+      border: "1px solid var(--border)",
+      background: "var(--surface)",
+      color: "var(--text)",
+    };
+    return (
+      <div style={{ marginTop: 12 }}>
+        <h4>Simulation Profile (optional)</h4>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 6 }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11 }}>
+            <span className="muted">Capacity (RPS)</span>
+            <input
+              type="number"
+              min={1}
+              step="any"
+              style={fieldStyle}
+              placeholder="auto"
+              value={profile?.capacityRps ?? ""}
+              onChange={(e) => updateField("capacityRps", e.target.value)}
+            />
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11 }}>
+            <span className="muted">Base Latency (ms)</span>
+            <input
+              type="number"
+              min={0}
+              step="any"
+              style={fieldStyle}
+              placeholder="auto"
+              value={profile?.baseLatencyMs ?? ""}
+              onChange={(e) => updateField("baseLatencyMs", e.target.value)}
+            />
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11 }}>
+            <span className="muted">Replicas</span>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              style={fieldStyle}
+              placeholder="1"
+              value={profile?.replicas ?? ""}
+              onChange={(e) => updateField("replicas", e.target.value)}
+            />
+          </label>
+          {showCacheHitRate && (
+            <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11 }}>
+              <span className="muted">Cache Hit Rate (0..1)</span>
+              <input
+                type="number"
+                min={0}
+                max={1}
+                step={0.05}
+                style={fieldStyle}
+                placeholder="0.8"
+                value={profile?.cacheHitRate ?? ""}
+                onChange={(e) => updateField("cacheHitRate", e.target.value)}
+              />
+            </label>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderDraftInspector = () => {
+    if (!effectiveDraftMode || !selectedDraft || !activeBoard) return null;
+    const inputStyle: React.CSSProperties = {
+      width: "100%",
+      fontSize: 12,
+      padding: "5px 8px",
+      borderRadius: 6,
+      border: "1px solid var(--border)",
+      background: "var(--surface)",
+      color: "var(--text)",
+    };
+
+    if (selectedDraft.kind === "node") {
+      const node = activeBoard.addedNodes.find((n) => n.id === selectedDraft.id);
+      if (!node) return null;
+      return wrapInspector(
+        <div className="inspector-header">
+          <div>
+            <span className="pill">Draft · {node.kind}</span>
+            <h3>{node.name}</h3>
+          </div>
+          <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+            ×
+          </button>
+        </div>,
+        <>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
+              <span className="muted">Name</span>
+              <input
+                type="text"
+                style={inputStyle}
+                value={node.name}
+                onChange={(e) => onUpdateDraftNode?.(node.id, { name: e.target.value })}
+              />
+            </label>
+            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
+              <span className="muted">Kind</span>
+              <select
+                style={inputStyle}
+                value={node.kind}
+                onChange={(e) =>
+                  onUpdateDraftNode?.(node.id, { kind: e.target.value as DraftNodeKind })
+                }
+              >
+                {DRAFT_NODE_KINDS.map((k) => (
+                  <option key={k} value={k}>
+                    {k}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
+              <span className="muted">Parent Container</span>
+              <select
+                style={inputStyle}
+                value={node.containerId ?? ""}
+                onChange={(e) =>
+                  onUpdateDraftNode?.(node.id, {
+                    containerId: e.target.value || undefined,
+                  })
+                }
+              >
+                <option value="">None (top-level)</option>
+                {(activeBoard.addedContainers ?? []).map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.kind})
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {renderSimProfileFields(node.simProfile, node.kind === "cache", (simProfile) =>
+            onUpdateDraftNode?.(node.id, { simProfile })
+          )}
+          {renderChaosActions(node.id)}
+          <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+            {onDuplicateDraftNode && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ flex: 1, justifyContent: "center" }}
+                onClick={() => onDuplicateDraftNode(node.id)}
+              >
+                Duplicate
+              </button>
+            )}
+            {onDeleteDraftItem && (
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                style={{ flex: 1, justifyContent: "center" }}
+                onClick={() => onDeleteDraftItem(selectedDraft)}
+              >
+                Delete
+              </button>
+            )}
+          </div>
+          {renderCollaborationSection(node.id)}
+        </>
+      );
+    }
+
+    if (selectedDraft.kind === "container") {
+      const cont = (activeBoard.addedContainers ?? []).find((c) => c.id === selectedDraft.id);
+      if (!cont) return null;
+      return wrapInspector(
+        <div className="inspector-header">
+          <div>
+            <span className="pill">Draft Container · {cont.kind}</span>
+            <h3>{cont.name}</h3>
+          </div>
+          <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+            ×
+          </button>
+        </div>,
+        <>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
+              <span className="muted">Name</span>
+              <input
+                type="text"
+                style={inputStyle}
+                value={cont.name}
+                onChange={(e) => onUpdateDraftContainer?.(cont.id, { name: e.target.value })}
+              />
+            </label>
+            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
+              <span className="muted">Kind</span>
+              <select
+                style={inputStyle}
+                value={cont.kind}
+                onChange={(e) =>
+                  onUpdateDraftContainer?.(cont.id, {
+                    kind: e.target.value as DraftContainerKind,
+                  })
+                }
+              >
+                {DRAFT_CONTAINER_KINDS.map((k) => (
+                  <option key={k} value={k}>
+                    {k}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {renderSimProfileFields(cont.simProfile, cont.kind === "redis", (simProfile) =>
+            onUpdateDraftContainer?.(cont.id, { simProfile })
+          )}
+          {renderChaosActions(cont.id)}
+          {onDeleteDraftItem && (
+            <button
+              type="button"
+              className="btn btn-sm btn-danger full-width"
+              style={{ marginTop: 14, justifyContent: "center" }}
+              onClick={() => onDeleteDraftItem(selectedDraft)}
+            >
+              Delete Container
+            </button>
+          )}
+          {renderCollaborationSection(cont.id)}
+        </>
+      );
+    }
+
+    if (selectedDraft.kind === "edge") {
+      const edge = activeBoard.addedEdges.find((e) => e.id === selectedDraft.id);
+      if (!edge) return null;
+      const effectiveKind: EdgeKind = edge.kind ?? "http";
+      const effectiveSync = edge.sync ?? effectiveKind !== "queue";
+      return wrapInspector(
+        <div className="inspector-header">
+          <div>
+            <span className="pill">Draft Edge · {effectiveKind}</span>
+            <h3>{edge.label || edge.protocol || "Connection"}</h3>
+          </div>
+          <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+            ×
+          </button>
+        </div>,
+        <>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
+              <span className="muted">Label / Operation</span>
+              <input
+                type="text"
+                style={inputStyle}
+                placeholder="e.g. GET /orders, INSERT, publish"
+                value={edge.label ?? ""}
+                onChange={(e) =>
+                  onUpdateDraftEdge?.(edge.id, { label: e.target.value || undefined })
+                }
+              />
+            </label>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
+                <span className="muted">Kind</span>
+                <select
+                  style={inputStyle}
+                  value={effectiveKind}
+                  onChange={(e) =>
+                    onUpdateDraftEdge?.(edge.id, { kind: e.target.value as EdgeKind })
+                  }
+                >
+                  {DRAFT_EDGE_KINDS.map((k) => (
+                    <option key={k} value={k}>
+                      {k}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
+                <span className="muted">Direction</span>
+                <select
+                  style={inputStyle}
+                  value={edge.direction ?? "out"}
+                  onChange={(e) =>
+                    onUpdateDraftEdge?.(edge.id, { direction: e.target.value as EdgeDirection })
+                  }
+                >
+                  {DRAFT_EDGE_DIRECTIONS.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
+              <span className="muted">Protocol</span>
+              <input
+                type="text"
+                style={inputStyle}
+                placeholder="HTTP, gRPC, PostgreSQL, Redis, Kafka..."
+                value={edge.protocol ?? ""}
+                onChange={(e) =>
+                  onUpdateDraftEdge?.(edge.id, { protocol: e.target.value || undefined })
+                }
+              />
+            </label>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, alignItems: "end" }}>
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 12,
+                  padding: "6px 0",
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={effectiveSync}
+                  onChange={(e) => onUpdateDraftEdge?.(edge.id, { sync: e.target.checked })}
+                />
+                <span>{effectiveSync ? "Synchronous" : "Async"}</span>
+              </label>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
+                <span className="muted">Timeout (ms)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={10}
+                  style={inputStyle}
+                  placeholder="auto"
+                  value={edge.timeoutMs ?? ""}
+                  onChange={(e) =>
+                    onUpdateDraftEdge?.(edge.id, {
+                      timeoutMs: parseOptionalNumber(e.target.value),
+                    })
+                  }
+                />
+              </label>
+            </div>
+          </div>
+          {onDeleteDraftItem && (
+            <button
+              type="button"
+              className="btn btn-sm btn-danger full-width"
+              style={{ marginTop: 14, justifyContent: "center" }}
+              onClick={() => onDeleteDraftItem(selectedDraft)}
+            >
+              Delete Edge
+            </button>
+          )}
+          {renderCollaborationSection(edge.id)}
+        </>
+      );
+    }
+
+    if (selectedDraft.kind === "note") {
+      const note = activeBoard.notes.find((n) => n.id === selectedDraft.id);
+      if (!note) return null;
+      return wrapInspector(
+        <div className="inspector-header">
+          <div>
+            <span className="pill">Draft Note</span>
+            <h3>Architectural Note</h3>
+          </div>
+          <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+            ×
+          </button>
+        </div>,
+        <>
+          <textarea
+            rows={5}
+            style={{ ...inputStyle, resize: "vertical" }}
+            value={note.text}
+            onChange={(e) => onUpdateDraftNote?.(note.id, e.target.value)}
+          />
+          {onDeleteDraftItem && (
+            <button
+              type="button"
+              className="btn btn-sm btn-danger full-width"
+              style={{ marginTop: 12, justifyContent: "center" }}
+              onClick={() => onDeleteDraftItem(selectedDraft)}
+            >
+              Delete Note
+            </button>
+          )}
+        </>
+      );
+    }
+
+    return null;
+  };
+
   if (!selection) {
+    const draftView = renderDraftInspector();
+    if (draftView) return draftView;
+
+    if (activeDiff && diffHeuristicsDelta) {
+      const rows: Array<{ label: string; metric: HeuristicsDiffMetric }> = [
+        { label: "Shared DB Tables", metric: diffHeuristicsDelta.sharedDbTables },
+        { label: "Distributed Cycles", metric: diffHeuristicsDelta.distributedCycles },
+        { label: "Orphan Topics / Queues", metric: diffHeuristicsDelta.orphanResources },
+        { label: "Max Blast Radius", metric: diffHeuristicsDelta.maxBlastRadius },
+        { label: "Total Findings", metric: diffHeuristicsDelta.totalFindings },
+      ];
+      return wrapInspector(
+        <div className="inspector-header">
+          <div>
+            <span className="pill">Diff Comparison</span>
+            <h3>
+              {activeDiff.from.label} → {activeDiff.to.label}
+            </h3>
+          </div>
+          <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+            ×
+          </button>
+        </div>,
+        <>
+          <div className="stats-grid">
+            <div className="stat-card">
+              <span className="stat-val" style={{ color: "#10b981" }}>
+                +{activeDiff.summary.addedServices + activeDiff.summary.addedResources}
+              </span>
+              <span className="stat-lbl">Added Nodes</span>
+            </div>
+            <div className="stat-card">
+              <span className="stat-val" style={{ color: "#ef4444" }}>
+                −{activeDiff.summary.removedServices + activeDiff.summary.removedResources}
+              </span>
+              <span className="stat-lbl">Removed Nodes</span>
+            </div>
+            <div className="stat-card">
+              <span className="stat-val mono">
+                +{activeDiff.summary.addedEdges} / −{activeDiff.summary.removedEdges}
+              </span>
+              <span className="stat-lbl">Edges</span>
+            </div>
+          </div>
+
+          <h4 style={{ marginTop: 14 }}>Architecture Delta (Heuristics)</h4>
+          <ul className="edge-list">
+            {rows.map(({ label, metric }) => {
+              const badge = formatDeltaBadge(metric);
+              return (
+                <li key={label} className="edge-item">
+                  <div className="edge-item-row">
+                    <span>{label}</span>
+                    <span className="mono" style={{ fontWeight: 700, color: badge.color }}>
+                      {metric.before} → {metric.after} ({badge.text})
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+            {diffBreakingPointDelta && (
+              <li className="edge-item">
+                <div className="edge-item-row">
+                  <span>Breaking Point RPS (est.)</span>
+                  {(() => {
+                    const b = diffBreakingPointDelta.before;
+                    const a = diffBreakingPointDelta.after;
+                    const bLabel = b !== null ? `${b}` : "Not reached";
+                    const aLabel = a !== null ? `${a}` : "Not reached";
+                    let color = "var(--muted)";
+                    let deltaText = "0";
+                    if (b !== null && a !== null) {
+                      const d = a - b;
+                      deltaText = d > 0 ? `+${d}` : `${d}`;
+                      if (d > 0) color = "var(--aine-ok-text, #047857)";
+                      else if (d < 0) color = "var(--aine-danger-text, #b91c1c)";
+                    } else if (b !== null && a === null) {
+                      color = "var(--aine-ok-text, #047857)";
+                      deltaText = "↑";
+                    } else if (b === null && a !== null) {
+                      color = "var(--aine-danger-text, #b91c1c)";
+                      deltaText = "↓";
+                    }
+                    return (
+                      <span className="mono" style={{ fontWeight: 700, color }}>
+                        {bLabel} → {aLabel} ({deltaText})
+                      </span>
+                    );
+                  })()}
+                </div>
+              </li>
+            )}
+          </ul>
+          {(activeDiff.addedServices.length > 0 ||
+            activeDiff.removedServices.length > 0 ||
+            activeDiff.addedContainers.length > 0 ||
+            activeDiff.removedContainers.length > 0) && (
+            <>
+              <h4 style={{ marginTop: 14 }}>Changed Elements</h4>
+              <ul className="edge-list">
+                {activeDiff.addedServices.map((s) => (
+                  <li key={`add-s-${s.id}`} className="edge-item">
+                    <button
+                      type="button"
+                      className="btn-link"
+                      style={{ width: "100%", textAlign: "left", display: "flex", justifyContent: "space-between", fontSize: 12, textDecoration: "none", color: "var(--text)" }}
+                      onClick={() => onFocusNode?.(s.id)}
+                    >
+                      <span>{s.name}</span>
+                      <span className="mono" style={{ color: "#10b981", fontWeight: 700 }}>+ svc</span>
+                    </button>
+                  </li>
+                ))}
+                {activeDiff.removedServices.map((s) => (
+                  <li key={`rem-s-${s.id}`} className="edge-item">
+                    <button
+                      type="button"
+                      className="btn-link"
+                      style={{ width: "100%", textAlign: "left", display: "flex", justifyContent: "space-between", fontSize: 12, textDecoration: "none", color: "var(--text)" }}
+                      onClick={() => onFocusNode?.(s.id)}
+                    >
+                      <span>{s.name}</span>
+                      <span className="mono" style={{ color: "#ef4444", fontWeight: 700 }}>− svc</span>
+                    </button>
+                  </li>
+                ))}
+                {activeDiff.addedContainers.map((c) => (
+                  <li key={`add-c-${c.id}`} className="edge-item">
+                    <button
+                      type="button"
+                      className="btn-link"
+                      style={{ width: "100%", textAlign: "left", display: "flex", justifyContent: "space-between", fontSize: 12, textDecoration: "none", color: "var(--text)" }}
+                      onClick={() => onFocusNode?.(c.id)}
+                    >
+                      <span>{c.name}</span>
+                      <span className="mono" style={{ color: "#10b981", fontWeight: 700 }}>+ {c.kind}</span>
+                    </button>
+                  </li>
+                ))}
+                {activeDiff.removedContainers.map((c) => (
+                  <li key={`rem-c-${c.id}`} className="edge-item">
+                    <button
+                      type="button"
+                      className="btn-link"
+                      style={{ width: "100%", textAlign: "left", display: "flex", justifyContent: "space-between", fontSize: 12, textDecoration: "none", color: "var(--text)" }}
+                      onClick={() => onFocusNode?.(c.id)}
+                    >
+                      <span>{c.name}</span>
+                      <span className="mono" style={{ color: "#ef4444", fontWeight: 700 }}>− {c.kind}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          <p className="muted" style={{ marginTop: 10, fontSize: 11.5 }}>
+            Click any highlighted node or edge on the canvas to inspect its details.
+          </p>
+        </>
+      );
+    }
+
     return wrapInspector(
       <div className="inspector-header">
         <h3>{heuristicsEnabled ? "Findings & Overview" : "Overview"}</h3>
