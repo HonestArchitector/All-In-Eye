@@ -9,6 +9,10 @@ import {
   upsertLocalBoard,
 } from "../domain/boardStorage";
 import {
+  applyBulkDeleteToBoard,
+  applyBulkMoveToBoard,
+} from "../domain/boardInteractions";
+import {
   autoLayoutDraftOverlay,
   BOARD_TEMPLATES,
   findTemplateInsertOrigin,
@@ -721,6 +725,104 @@ export function useBoardState({
     [updateActiveBoard]
   );
 
+  const handleSpawnAndConnect = useCallback(
+    (
+      fromId: string,
+      item:
+        | { type: "node"; kind: DraftNode["kind"]; name: string }
+        | { type: "container"; kind: DraftContainerKind; name: string },
+      x: number,
+      y: number
+    ) => {
+      const ts = Date.now();
+      const targetId =
+        item.type === "container"
+          ? `draft:cont:${ts}`
+          : `draft:node:${ts}`;
+      const edgeId = `draft:edge:${ts}`;
+      updateActiveBoard((prev) => {
+        const nextContainers =
+          item.type === "container"
+            ? [
+                ...(prev.addedContainers ?? []),
+                { id: targetId, name: item.name, kind: item.kind, x, y, w: 240, h: 128 },
+              ]
+            : prev.addedContainers;
+        const nextNodes =
+          item.type === "node"
+            ? [...prev.addedNodes, { id: targetId, name: item.name, kind: item.kind, x, y }]
+            : prev.addedNodes;
+        const tempBoard: DraftOverlay = {
+          ...prev,
+          addedContainers: nextContainers,
+          addedNodes: nextNodes,
+        };
+        const inferred = inferDraftEdgeMeta(fromId, targetId, tempBoard);
+        return {
+          ...tempBoard,
+          addedEdges: [
+            ...prev.addedEdges,
+            {
+              id: edgeId,
+              from: fromId,
+              to: targetId,
+              label: inferred.label,
+              protocol: inferred.protocol,
+              sync: inferred.sync,
+            },
+          ],
+        };
+      });
+    },
+    [updateActiveBoard]
+  );
+
+  const handleResizeDraftContainer = useCallback(
+    (id: string, rect: { x: number; y: number; w: number; h: number }) => {
+      updateActiveBoard(
+        (prev) => ({
+          ...prev,
+          addedContainers: (prev.addedContainers ?? []).map((c) =>
+            c.id === id ? { ...c, ...rect } : c
+          ),
+        }),
+        false
+      );
+    },
+    [updateActiveBoard]
+  );
+
+  const handleReparentDraftNode = useCallback(
+    (id: string, containerId: string | undefined, expandedContainer?: DraftContainer) => {
+      updateActiveBoard((prev) => ({
+        ...prev,
+        addedContainers: expandedContainer
+          ? (prev.addedContainers ?? []).map((c) =>
+              c.id === expandedContainer.id ? expandedContainer : c
+            )
+          : prev.addedContainers,
+        addedNodes: prev.addedNodes.map((n) =>
+          n.id === id ? { ...n, containerId } : n
+        ),
+      }));
+    },
+    [updateActiveBoard]
+  );
+
+  const handleBulkMoveDraftItems = useCallback(
+    (selectedIds: Set<string>, dx: number, dy: number) => {
+      updateActiveBoard((prev) => applyBulkMoveToBoard(prev, selectedIds, dx, dy), false);
+    },
+    [updateActiveBoard]
+  );
+
+  const handleBulkDeleteDraftItems = useCallback(
+    (selectedIds: Set<string>) => {
+      updateActiveBoard((prev) => applyBulkDeleteToBoard(prev, selectedIds), true);
+    },
+    [updateActiveBoard]
+  );
+
   const handleAutoLayoutBoard = useCallback(() => {
     updateActiveBoard((prev) => autoLayoutDraftOverlay(prev));
     showToast("Auto-aligned board layout");
@@ -1077,6 +1179,11 @@ export function useBoardState({
     handleAddDraftNodeAt,
     handleAddDraftContainerAt,
     handleAddDraftNoteAt,
+    handleSpawnAndConnect,
+    handleResizeDraftContainer,
+    handleReparentDraftNode,
+    handleBulkMoveDraftItems,
+    handleBulkDeleteDraftItems,
     handleAddDraftEdge,
     handleUpdateDraftNode,
     handleUpdateDraftContainer,

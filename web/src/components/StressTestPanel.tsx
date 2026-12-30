@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import {
+  computeStressBaselineDelta,
   EDUCATIONAL_LOAD_MODEL_DISCLAIMER,
+  type PinnedStressBaseline,
   type StressBreakingPointInfo,
 } from "../domain/stressSimulator";
 import type { StressRampUpResult, StressReport, StressScenario } from "../domain/types";
@@ -46,6 +48,9 @@ interface StressTestPanelProps {
   onFocusNode: (nodeId: string) => void;
   onClose: () => void;
   breakingPoint?: StressBreakingPointInfo | null;
+  pinnedBaseline?: PinnedStressBaseline | null;
+  onPinBaseline?: () => void;
+  onClearBaseline?: () => void;
 }
 
 const RPS_PRESETS = [100, 500, 1000, 2500, 5000];
@@ -87,8 +92,14 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
   onFocusNode,
   onClose,
   breakingPoint = null,
+  pinnedBaseline = null,
+  onPinBaseline,
+  onClearBaseline,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
+  const baselineDelta = pinnedBaseline
+    ? computeStressBaselineDelta(pinnedBaseline, report, breakingPoint?.breakingRps ?? null)
+    : null;
   const statusColor =
     report.overallStatus === "critical"
       ? "var(--aine-danger, #ef4444)"
@@ -177,6 +188,32 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
               Ramp-Up
             </button>
           </div>
+          {onPinBaseline && (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <button
+                type="button"
+                className={`btn btn-sm ${pinnedBaseline ? "btn-accent" : ""}`}
+                onClick={onPinBaseline}
+                title={
+                  pinnedBaseline
+                    ? "Replace pinned baseline with current stress run"
+                    : "Pin current stress run as baseline to compare deltas after refactoring"
+                }
+              >
+                {pinnedBaseline ? "Re-pin" : "Pin Baseline"}
+              </button>
+              {pinnedBaseline && onClearBaseline && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={onClearBaseline}
+                  title="Clear pinned baseline"
+                >
+                  Unpin
+                </button>
+              )}
+            </div>
+          )}
           <button
             type="button"
             className="btn btn-sm"
@@ -422,6 +459,63 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
             {rampUpResult?.breakingPointRps !== null
               ? `Breaking Point: ~${rampUpResult?.breakingPointRps} RPS`
               : "Breaking Point: Not reached"}
+          </span>
+        </div>
+      )}
+
+      {pinnedBaseline && baselineDelta && (
+        <div className="stress-baseline-strip" role="status" aria-label="Pinned baseline comparison">
+          <span className="stress-baseline-label">
+            vs <strong>{pinnedBaseline.label}</strong>
+          </span>
+          <span className="mono stress-baseline-metric">
+            BP:{" "}
+            {baselineDelta.breakingPointBefore ?? "∞"} → {baselineDelta.breakingPointAfter ?? "∞"}{" "}
+            {baselineDelta.breakingPointDelta !== null && baselineDelta.breakingPointDelta !== 0 && (
+              <span
+                className={`stress-delta-badge ${baselineDelta.breakingPointDelta > 0 ? "is-good" : "is-bad"}`}
+              >
+                {baselineDelta.breakingPointDelta > 0 ? "+" : ""}
+                {baselineDelta.breakingPointDelta} RPS
+              </span>
+            )}
+          </span>
+          <span className="mono stress-baseline-metric">
+            P95: {baselineDelta.p95BeforeMs} → {baselineDelta.p95AfterMs}ms{" "}
+            {baselineDelta.p95DeltaMs !== 0 && (
+              <span
+                className={`stress-delta-badge ${baselineDelta.p95DeltaMs < 0 ? "is-good" : "is-bad"}`}
+              >
+                {baselineDelta.p95DeltaMs > 0 ? "+" : ""}
+                {baselineDelta.p95DeltaMs}ms
+              </span>
+            )}
+          </span>
+          <span className="mono stress-baseline-metric">
+            Err: {baselineDelta.errorRateBefore}% → {baselineDelta.errorRateAfter}%{" "}
+            {baselineDelta.errorRateDelta !== 0 && (
+              <span
+                className={`stress-delta-badge ${baselineDelta.errorRateDelta < 0 ? "is-good" : "is-bad"}`}
+              >
+                {baselineDelta.errorRateDelta > 0 ? "+" : ""}
+                {baselineDelta.errorRateDelta}%
+              </span>
+            )}
+          </span>
+          <span
+            className={`stress-delta-badge ${
+              baselineDelta.verdict === "improved"
+                ? "is-good"
+                : baselineDelta.verdict === "regressed"
+                  ? "is-bad"
+                  : "is-neutral"
+            }`}
+          >
+            {baselineDelta.verdict === "improved"
+              ? "Improved"
+              : baselineDelta.verdict === "regressed"
+                ? "Regressed"
+                : "Same"}
           </span>
         </div>
       )}

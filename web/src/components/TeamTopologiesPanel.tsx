@@ -34,6 +34,8 @@ export interface TeamTopologiesPanelProps {
   onSaveTeamTemplate?: (name: string) => void;
   onApplyTeamTemplate?: (tpl: UserTeamTemplate) => void;
   onDeleteTeamTemplate?: (id: string) => void;
+  lassoActive?: boolean;
+  onToggleLasso?: () => void;
 }
 
 type PanelTab = "teams" | "interactions" | "conway";
@@ -75,6 +77,8 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
   onSaveTeamTemplate,
   onApplyTeamTemplate,
   onDeleteTeamTemplate,
+  lassoActive = false,
+  onToggleLasso,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [tab, setTab] = useState<PanelTab>("teams");
@@ -253,6 +257,17 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
         </div>
 
         <div className="stress-panel-actions">
+          {!readOnly && onToggleLasso && (
+            <button
+              type="button"
+              className={`btn btn-sm ${lassoActive ? "btn-accent" : ""}`}
+              aria-pressed={lassoActive}
+              onClick={onToggleLasso}
+              title="Drag a box on the canvas to create a team from enclosed nodes"
+            >
+              {lassoActive ? "Cancel Lasso" : "+ Lasso Team"}
+            </button>
+          )}
           {(onSaveTeamTemplate || onApplyTeamTemplate) && (
             <button
               type="button"

@@ -35,16 +35,19 @@ import { getFindingHighlightSets } from "./domain/heuristics";
 import { exportToMermaid } from "./domain/mermaid";
 import {
   computeBreakingPointRps,
+  createPinnedBaseline,
   extractBoardEdgeMeta,
   extractBoardSimProfiles,
   findStressBreakingPoint,
   generateStressScenarios,
   runStressRampUp,
   runStressTest,
+  type PinnedStressBaseline,
 } from "./domain/stressSimulator";
 import {
   applyTeamTemplateToBoard,
   captureObjectTemplateFromBoard,
+  captureObjectTemplateFromSelection,
   captureTeamTemplateFromBoard,
   deleteUserObjectTemplate,
   deleteUserTeamTemplate,
@@ -226,6 +229,8 @@ export const App: React.FC = () => {
   const [rampUpPlaying, setRampUpPlaying] = useState<boolean>(false);
   const [rampUpFrameIndex, setRampUpFrameIndex] = useState<number>(0);
   const [rampUpSpeed, setRampUpSpeed] = useState<number>(1);
+  const [pinnedStressBaseline, setPinnedStressBaseline] = useState<PinnedStressBaseline | null>(null);
+  const [teamsLassoActive, setTeamsLassoActive] = useState<boolean>(false);
   const [userObjectTemplates, setUserObjectTemplates] = useState<UserObjectTemplate[]>(() =>
     loadUserObjectTemplates()
   );
@@ -765,6 +770,10 @@ export const App: React.FC = () => {
     if (!stressEnabled) return null;
     return findStressBreakingPoint(stressTopology, activeStressScenario);
   }, [activeStressScenario, stressEnabled, stressTopology]);
+
+  useEffect(() => {
+    setPinnedStressBaseline(null);
+  }, [board.activeBoardId]);
 
   // Accelerated Ramp-Up playback guaranteed <= 14s real time
   useEffect(() => {
@@ -2758,6 +2767,59 @@ export const App: React.FC = () => {
                   ? (commentId, resolved) => void board.handleResolveBoardComment(commentId, resolved)
                   : undefined
               }
+              onSpawnAndConnect={board.handleSpawnAndConnect}
+              onResizeDraftContainer={board.handleResizeDraftContainer}
+              onReparentDraftNode={board.handleReparentDraftNode}
+              onBulkMoveDraftItems={board.handleBulkMoveDraftItems}
+              onBulkDeleteDraftItems={board.handleBulkDeleteDraftItems}
+              onSaveSelectionAsTemplate={(name, selectedNodeIds, selectedContainerIds) => {
+                if (!board.activeBoard) return;
+                const tpl = captureObjectTemplateFromSelection(
+                  board.activeBoard,
+                  selectedNodeIds,
+                  selectedContainerIds,
+                  name
+                );
+                if (!tpl) {
+                  showToast("Select at least one service, resource, or container");
+                  return;
+                }
+                setUserObjectTemplates(saveUserObjectTemplate(tpl));
+                showToast(`Saved selection template "${tpl.name}"`);
+              }}
+              teamsEditable={!board.activeBoard || !isReadOnly}
+              teamsLassoActive={teamsLassoActive}
+              onTeamsLassoActiveChange={setTeamsLassoActive}
+              onCreateTeamFromCanvas={(team) => {
+                setActiveTeamsAndInteractions([...activeTeams, team], activeTeamInteractions);
+                showToast(`Created team "${team.name}"`);
+              }}
+              onUpdateTeamMembers={(teamId, serviceIds, resourceIds) => {
+                const next = activeTeams.map((t) =>
+                  t.id === teamId
+                    ? {
+                        ...t,
+                        serviceIds,
+                        resourceIds: resourceIds.length > 0 ? resourceIds : undefined,
+                      }
+                    : t
+                );
+                setActiveTeamsAndInteractions(next, activeTeamInteractions);
+              }}
+              onAssignIdsToTeam={(teamId, serviceIds, resourceIds) => {
+                const next = activeTeams.map((t) => {
+                  if (t.id !== teamId) return t;
+                  const mergedSvc = Array.from(new Set([...(t.serviceIds ?? []), ...serviceIds]));
+                  const mergedRes = Array.from(new Set([...(t.resourceIds ?? []), ...resourceIds]));
+                  return {
+                    ...t,
+                    serviceIds: mergedSvc,
+                    resourceIds: mergedRes.length > 0 ? mergedRes : undefined,
+                  };
+                });
+                setActiveTeamsAndInteractions(next, activeTeamInteractions);
+                showToast("Assigned selection to team");
+              }}
             />
           )}
 
@@ -2951,6 +3013,23 @@ export const App: React.FC = () => {
           onRampUpSpeedChange={setRampUpSpeed}
           onFocusNode={(nodeId) => setCenterNodeRequest({ id: nodeId, seq: Date.now() })}
           breakingPoint={activeStressBreakingPoint}
+          pinnedBaseline={pinnedStressBaseline}
+          onPinBaseline={() => {
+            const label =
+              stressScenarioId === "custom"
+                ? `Custom @ ${stressTargetRps} RPS`
+                : generatedStressScenarios.find((s) => s.id === stressScenarioId)?.name ??
+                  `Baseline @ ${stressTargetRps} RPS`;
+            setPinnedStressBaseline(
+              createPinnedBaseline(
+                label,
+                activeStressReport,
+                activeStressBreakingPoint?.breakingRps ?? null
+              )
+            );
+            showToast(`Pinned stress baseline: ${label}`);
+          }}
+          onClearBaseline={() => setPinnedStressBaseline(null)}
           onClose={() => {
             setRampUpPlaying(false);
             setStressEnabled(false);
@@ -3043,7 +3122,12 @@ export const App: React.FC = () => {
             setUserTeamTemplates(deleteUserTeamTemplate(id));
             showToast("Deleted team preset");
           }}
-          onClose={() => setTeamsEnabled(false)}
+          lassoActive={teamsLassoActive}
+          onToggleLasso={() => setTeamsLassoActive((v) => !v)}
+          onClose={() => {
+            setTeamsLassoActive(false);
+            setTeamsEnabled(false);
+          }}
         />
       )}
       </div>

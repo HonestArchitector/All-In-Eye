@@ -1,5 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { sanitizeColorToken } from "../domain/boardStorage";
+import {
+  computeMinContainerSize,
+  findContainingDraftContainer,
+  findItemsInMarquee,
+  resolveReparentOnDrop,
+  resolveTeamMembersInRect,
+} from "../domain/boardInteractions";
 import { snapToGrid } from "../domain/boardTemplates";
 import { clampPinCoords, isValidPinCoords } from "../domain/collaboration";
 import type { DiffStatus } from "../domain/diff";
@@ -26,6 +33,7 @@ import type {
   StressReport,
   Team,
   TeamInteraction,
+  TeamKind,
 } from "../domain/types";
 import {
   formatEdgeBadge,
@@ -145,6 +153,33 @@ interface AtlasCanvasProps {
   onAddPinComment?: (text: string, x: number, y: number) => void;
   onResolveComment?: (commentId: string, resolved: boolean) => void;
   allowedPalette?: Array<DraftNode["kind"] | DraftContainerKind>;
+  onSpawnAndConnect?: (
+    fromId: string,
+    item:
+      | { type: "node"; kind: DraftNode["kind"]; name: string }
+      | { type: "container"; kind: DraftContainerKind; name: string },
+    x: number,
+    y: number
+  ) => void;
+  onResizeDraftContainer?: (id: string, rect: { x: number; y: number; w: number; h: number }) => void;
+  onReparentDraftNode?: (
+    id: string,
+    containerId: string | undefined,
+    expandedContainer?: DraftContainer
+  ) => void;
+  onBulkMoveDraftItems?: (selectedIds: Set<string>, dx: number, dy: number) => void;
+  onBulkDeleteDraftItems?: (selectedIds: Set<string>) => void;
+  onSaveSelectionAsTemplate?: (
+    name: string,
+    selectedNodeIds: Set<string>,
+    selectedContainerIds: Set<string>
+  ) => void;
+  teamsEditable?: boolean;
+  teamsLassoActive?: boolean;
+  onTeamsLassoActiveChange?: (active: boolean) => void;
+  onCreateTeamFromCanvas?: (team: Team) => void;
+  onUpdateTeamMembers?: (teamId: string, serviceIds: string[], resourceIds: string[]) => void;
+  onAssignIdsToTeam?: (teamId: string, serviceIds: string[], resourceIds: string[]) => void;
 }
 
 function formatStressBadge(
@@ -583,6 +618,18 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   onAddPinComment,
   onResolveComment,
   allowedPalette,
+  onSpawnAndConnect,
+  onResizeDraftContainer,
+  onReparentDraftNode,
+  onBulkMoveDraftItems,
+  onBulkDeleteDraftItems,
+  onSaveSelectionAsTemplate,
+  teamsEditable = false,
+  teamsLassoActive = false,
+  onTeamsLassoActiveChange,
+  onCreateTeamFromCanvas,
+  onUpdateTeamMembers,
+  onAssignIdsToTeam,
 }) => {
   const [viewport, setViewport] = useState<ViewportTransform>({ x: 0, y: 0, zoom: 1 });
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -621,6 +668,36 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     currY: number;
     hoverTargetId: string | null;
   } | null>(null);
+  const [multiSelectedIds, setMultiSelectedIds] = useState<Set<string>>(() => new Set());
+  const [marquee, setMarquee] = useState<{
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+    mode: "select" | "team-lasso";
+  } | null>(null);
+  const [reparentTargetContainerId, setReparentTargetContainerId] = useState<string | null>(null);
+  const [spawnPopover, setSpawnPopover] = useState<{
+    fromId: string;
+    worldX: number;
+    worldY: number;
+    screenX: number;
+    screenY: number;
+  } | null>(null);
+  const [teamLassoPopover, setTeamLassoPopover] = useState<{
+    serviceIds: string[];
+    resourceIds: string[];
+    screenX: number;
+    screenY: number;
+    name: string;
+    kind: TeamKind;
+  } | null>(null);
+  const [teamZoneResizePreview, setTeamZoneResizePreview] = useState<{
+    teamId: string;
+    rect: Rect;
+  } | null>(null);
+  const [bulkTemplateOpen, setBulkTemplateOpen] = useState(false);
+  const [bulkTemplateName, setBulkTemplateName] = useState("");
   const [guides, setGuides] = useState<{ x?: number; y?: number }>({});
   const lowDetail = viewport.zoom < 0.45;
   const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() => {
@@ -653,12 +730,26 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   }, [stressReport, teamsEnabled]);
 
   const dragRef = useRef<{
-    kind: "pan" | "node" | "draftNode" | "draftNote" | "draftContainer" | "connect";
+    kind:
+      | "pan"
+      | "node"
+      | "draftNode"
+      | "draftNote"
+      | "draftContainer"
+      | "connect"
+      | "resizeContainer"
+      | "marquee"
+      | "bulkMove"
+      | "resizeTeamZone";
     id?: string;
     startClientX: number;
     startClientY: number;
     originX: number;
     originY: number;
+    origRect?: Rect;
+    marqueeMode?: "select" | "team-lasso";
+    lastAppliedDx?: number;
+    lastAppliedDy?: number;
     moved: boolean;
   } | null>(null);
 
@@ -670,14 +761,24 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
       setInlineEdit(null);
       setConnectPreview(null);
       setGuides({});
+      setMultiSelectedIds(new Set());
+      setMarquee(null);
+      setSpawnPopover(null);
+      setReparentTargetContainerId(null);
+      setBulkTemplateOpen(false);
     }
   }, [readOnly, canComment]);
 
-  // Clear open pin popovers when switching boards.
+  // Clear open pin popovers & multi-selection when switching boards.
   useEffect(() => {
     setNewPinDraft(null);
     setOpenPinId(null);
     setOpenPinScreen(null);
+    setMultiSelectedIds(new Set());
+    setSpawnPopover(null);
+    setTeamLassoPopover(null);
+    setTeamZoneResizePreview(null);
+    setBulkTemplateOpen(false);
   }, [draft.id]);
 
   // Live countdown ticker for soft edit lock held by another user/tab.
@@ -750,6 +851,12 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
         setConnectPreview(null);
         setNewPinDraft(null);
         setOpenPinId(null);
+        setMultiSelectedIds(new Set());
+        setMarquee(null);
+        setSpawnPopover(null);
+        setTeamLassoPopover(null);
+        setBulkTemplateOpen(false);
+        onTeamsLassoActiveChange?.(false);
         return;
       }
       if (!mod && canComment && e.key.toLowerCase() === "m") {
@@ -763,6 +870,13 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
       if (mod && e.key.toLowerCase() === "d" && selectedDraft?.kind === "node") {
         e.preventDefault();
         onDuplicateDraftNode?.(selectedDraft.id);
+        return;
+      }
+      if ((e.key === "Delete" || e.key === "Backspace") && multiSelectedIds.size > 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        onBulkDeleteDraftItems?.(multiSelectedIds);
+        setMultiSelectedIds(new Set());
+        setSelectedDraft(null);
         return;
       }
       if ((e.key === "Delete" || e.key === "Backspace") && selectedDraft && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -822,6 +936,9 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     onRemoveDraftContainer,
     onRemoveDraftEdge,
     onRemoveDraftNote,
+    multiSelectedIds,
+    onBulkDeleteDraftItems,
+    onTeamsLassoActiveChange,
   ]);
 
   const removedEdges = useMemo(() => new Set(draft.removedEdges), [draft.removedEdges]);
@@ -1774,6 +1891,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
 
   const handlePointerDownBg = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.target !== e.currentTarget) return;
+    setSpawnPopover(null);
+    setTeamLassoPopover(null);
     if (canComment && activeTool === "comment") {
       const world = clientToWorld(e.clientX, e.clientY);
       const clamped = clampPinCoords(world.x, world.y);
@@ -1787,6 +1906,37 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
         text: "",
       });
       setActiveTool("select");
+      return;
+    }
+    if (teamsEnabled && teamsEditable && teamsLassoActive) {
+      const world = clientToWorld(e.clientX, e.clientY);
+      dragRef.current = {
+        kind: "marquee",
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        originX: world.x,
+        originY: world.y,
+        marqueeMode: "team-lasso",
+        moved: false,
+      };
+      setMarquee({ startX: world.x, startY: world.y, currX: world.x, currY: world.y, mode: "team-lasso" });
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (e.shiftKey && (!readOnly || (teamsEnabled && teamsEditable))) {
+      const world = clientToWorld(e.clientX, e.clientY);
+      const mode: "select" | "team-lasso" = teamsEnabled && teamsEditable ? "team-lasso" : "select";
+      dragRef.current = {
+        kind: "marquee",
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        originX: world.x,
+        originY: world.y,
+        marqueeMode: mode,
+        moved: false,
+      };
+      setMarquee({ startX: world.x, startY: world.y, currX: world.x, currY: world.y, mode });
+      e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
     if (!readOnly && activeTool !== "select" && activeTool !== "connect") {
@@ -1822,8 +1972,26 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   ) => {
     if (readOnly) return;
     e.stopPropagation();
+    if (e.shiftKey && kind !== "node") {
+      return;
+    }
     if (activeTool === "connect" && (kind === "node" || kind === "draftNode")) {
       startConnect(e, id, originX + 82, originY + 28);
+      return;
+    }
+    if (kind !== "node" && multiSelectedIds.size > 1 && multiSelectedIds.has(id) && onBulkMoveDraftItems) {
+      dragRef.current = {
+        kind: "bulkMove",
+        id,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        originX,
+        originY,
+        lastAppliedDx: 0,
+        lastAppliedDy: 0,
+        moved: false,
+      };
+      svgRef.current?.setPointerCapture(e.pointerId);
       return;
     }
     dragRef.current = {
@@ -1836,6 +2004,48 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
       moved: false,
     };
     svgRef.current?.setPointerCapture(e.pointerId);
+  };
+
+  const startResizeContainer = (e: React.PointerEvent, cont: DraftContainer) => {
+    if (readOnly) return;
+    e.stopPropagation();
+    dragRef.current = {
+      kind: "resizeContainer",
+      id: cont.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      originX: cont.x,
+      originY: cont.y,
+      origRect: { x: cont.x, y: cont.y, w: cont.w, h: cont.h },
+      moved: false,
+    };
+    svgRef.current?.setPointerCapture(e.pointerId);
+  };
+
+  const startResizeTeamZone = (e: React.PointerEvent, teamId: string, rect: Rect) => {
+    if (!teamsEnabled || !teamsEditable) return;
+    e.stopPropagation();
+    dragRef.current = {
+      kind: "resizeTeamZone",
+      id: teamId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      originX: rect.x,
+      originY: rect.y,
+      origRect: { ...rect },
+      moved: false,
+    };
+    setTeamZoneResizePreview({ teamId, rect: { ...rect } });
+    svgRef.current?.setPointerCapture(e.pointerId);
+  };
+
+  const toggleMultiSelect = (id: string) => {
+    setMultiSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
   const startConnect = (e: React.PointerEvent, fromId: string, fromX: number, fromY: number) => {
@@ -1861,6 +2071,18 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     const rawDy = e.clientY - d.startClientY;
     if (Math.abs(rawDx) > 3 || Math.abs(rawDy) > 3) {
       d.moved = true;
+    }
+
+    if (d.kind === "marquee") {
+      const world = clientToWorld(e.clientX, e.clientY);
+      setMarquee({
+        startX: d.originX,
+        startY: d.originY,
+        currX: world.x,
+        currY: world.y,
+        mode: d.marqueeMode ?? "select",
+      });
+      return;
     }
 
     if (d.kind === "connect" && d.id) {
@@ -1892,6 +2114,40 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     const dx = svgDx / viewport.zoom;
     const dy = svgDy / viewport.zoom;
 
+    if (d.kind === "resizeContainer" && d.id && d.origRect) {
+      const cont = (draft.addedContainers ?? []).find((c) => c.id === d.id);
+      if (cont) {
+        const { minW, minH } = computeMinContainerSize(cont, draft.addedNodes);
+        const w = Math.max(minW, snapToGrid(d.origRect.w + dx, 16));
+        const h = Math.max(minH, snapToGrid(d.origRect.h + dy, 16));
+        onResizeDraftContainer?.(d.id, { x: d.origRect.x, y: d.origRect.y, w, h });
+      }
+      return;
+    }
+
+    if (d.kind === "resizeTeamZone" && d.id && d.origRect) {
+      const w = Math.max(120, Math.round(d.origRect.w + dx));
+      const h = Math.max(80, Math.round(d.origRect.h + dy));
+      setTeamZoneResizePreview({
+        teamId: d.id,
+        rect: { x: d.origRect.x, y: d.origRect.y, w, h },
+      });
+      return;
+    }
+
+    if (d.kind === "bulkMove") {
+      const snappedDx = snapToGrid(dx, 16);
+      const snappedDy = snapToGrid(dy, 16);
+      const stepDx = snappedDx - (d.lastAppliedDx ?? 0);
+      const stepDy = snappedDy - (d.lastAppliedDy ?? 0);
+      if (stepDx !== 0 || stepDy !== 0) {
+        d.lastAppliedDx = snappedDx;
+        d.lastAppliedDy = snappedDy;
+        onBulkMoveDraftItems?.(multiSelectedIds, stepDx, stepDy);
+      }
+      return;
+    }
+
     if (d.kind === "pan") {
       if (d.moved) {
         hasUserPannedRef.current = true;
@@ -1905,6 +2161,17 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
       const snapped = findSnapWithGuides(d.id, d.originX + dx, d.originY + dy);
       setGuides({ x: snapped.guideX, y: snapped.guideY });
       onMoveDraftNode(d.id, { x: snapped.x, y: snapped.y });
+      const movingNode = draft.addedNodes.find((n) => n.id === d.id);
+      if (movingNode && movingNode.kind !== "service") {
+        const hit = findContainingDraftContainer(
+          snapped.x + 82,
+          snapped.y + 28,
+          draft.addedContainers ?? []
+        );
+        setReparentTargetContainerId(hit?.id ?? null);
+      } else {
+        setReparentTargetContainerId(null);
+      }
     } else if (d.kind === "draftContainer" && d.id) {
       const x = snapToGrid(d.originX + dx, 16);
       const y = snapToGrid(d.originY + dy, 16);
@@ -1914,23 +2181,135 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     }
   };
 
-  const handlePointerUp = () => {
+  const collectTeamMemberRects = () => {
+    const serviceRects = new Map<string, Rect>();
+    const resourceRects = new Map<string, Rect>();
+    for (const s of layout.services) {
+      serviceRects.set(s.service.id, s.rect);
+    }
+    for (const c of layout.containers) {
+      for (const item of c.items) {
+        if (item.kind === "resource") resourceRects.set(item.id, item.rect);
+      }
+    }
+    for (const dn of draft.addedNodes ?? []) {
+      const r: Rect = { x: dn.x, y: dn.y, w: 164, h: 56 };
+      if (dn.kind === "service") serviceRects.set(dn.id, r);
+      else resourceRects.set(dn.id, r);
+    }
+    return { serviceRects, resourceRects };
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
     const d = dragRef.current;
-    if (d && d.kind === "connect" && connectPreview?.hoverTargetId) {
-      onAddDraftEdge(connectPreview.fromId, connectPreview.hoverTargetId, "");
-      if (activeTool === "connect") setActiveTool("select");
+    if (d && d.kind === "connect") {
+      if (connectPreview?.hoverTargetId) {
+        onAddDraftEdge(connectPreview.fromId, connectPreview.hoverTargetId, "");
+        if (activeTool === "connect") setActiveTool("select");
+      } else if (
+        connectPreview &&
+        onSpawnAndConnect &&
+        !readOnly &&
+        Math.hypot(connectPreview.currX - connectPreview.fromX, connectPreview.currY - connectPreview.fromY) >= 28
+      ) {
+        const pos = clampPopoverPos(e.clientX, e.clientY, 248, 224);
+        setSpawnPopover({
+          fromId: connectPreview.fromId,
+          worldX: snapToGrid(connectPreview.currX - 82, 16),
+          worldY: snapToGrid(connectPreview.currY - 28, 16),
+          screenX: pos.x,
+          screenY: pos.y,
+        });
+      }
+    } else if (d && d.kind === "marquee" && marquee) {
+      const box = {
+        x: marquee.startX,
+        y: marquee.startY,
+        w: marquee.currX - marquee.startX,
+        h: marquee.currY - marquee.startY,
+      };
+      if (Math.abs(box.w) >= 12 || Math.abs(box.h) >= 12) {
+        if (marquee.mode === "team-lasso") {
+          const { serviceRects, resourceRects } = collectTeamMemberRects();
+          const members = resolveTeamMembersInRect(box, serviceRects, resourceRects);
+          if (members.serviceIds.length > 0 || members.resourceIds.length > 0) {
+            const pos = clampPopoverPos(e.clientX, e.clientY, 260, 210);
+            setTeamLassoPopover({
+              serviceIds: members.serviceIds,
+              resourceIds: members.resourceIds,
+              screenX: pos.x,
+              screenY: pos.y,
+              name: "",
+              kind: "stream-aligned",
+            });
+          }
+          onTeamsLassoActiveChange?.(false);
+        } else {
+          const selectable: Array<{ id: string; rect: Rect }> = [
+            ...(draft.addedContainers ?? []).map((c) => ({
+              id: c.id,
+              rect: { x: c.x, y: c.y, w: c.w, h: c.h },
+            })),
+            ...draft.addedNodes.map((n) => ({
+              id: n.id,
+              rect: { x: n.x, y: n.y, w: 164, h: 56 },
+            })),
+            ...draft.notes.map((n) => {
+              const { width, height } = measureStickyNote(n.text);
+              return { id: n.id, rect: { x: n.x, y: n.y, w: width, h: height } };
+            }),
+          ];
+          const ids = findItemsInMarquee(box, selectable);
+          setMultiSelectedIds(new Set(ids));
+          if (ids.length === 1) {
+            const id = ids[0];
+            if ((draft.addedContainers ?? []).some((c) => c.id === id)) {
+              setSelectedDraft({ kind: "container", id });
+            } else if (draft.addedNodes.some((n) => n.id === id)) {
+              setSelectedDraft({ kind: "node", id });
+            } else if (draft.notes.some((n) => n.id === id)) {
+              setSelectedDraft({ kind: "note", id });
+            }
+          }
+        }
+      }
+      setMarquee(null);
+    } else if (d && d.kind === "resizeTeamZone" && teamZoneResizePreview) {
+      const { serviceRects, resourceRects } = collectTeamMemberRects();
+      const members = resolveTeamMembersInRect(teamZoneResizePreview.rect, serviceRects, resourceRects);
+      if (members.serviceIds.length > 0 || members.resourceIds.length > 0) {
+        onUpdateTeamMembers?.(teamZoneResizePreview.teamId, members.serviceIds, members.resourceIds);
+      }
+      setTeamZoneResizePreview(null);
     } else if (d && d.kind === "pan" && !d.moved) {
       setSelectedDraft(null);
+      setMultiSelectedIds(new Set());
+      setBulkTemplateOpen(false);
       setInlineEdit(null);
       onBackgroundClick();
     } else if (
       d &&
       d.moved &&
-      (d.kind === "node" || d.kind === "draftNode" || d.kind === "draftContainer" || d.kind === "draftNote")
+      (d.kind === "node" ||
+        d.kind === "draftNode" ||
+        d.kind === "draftContainer" ||
+        d.kind === "draftNote" ||
+        d.kind === "resizeContainer" ||
+        d.kind === "bulkMove")
     ) {
+      if (d.kind === "draftNode" && d.id && onReparentDraftNode) {
+        const node = draft.addedNodes.find((n) => n.id === d.id);
+        if (node && node.kind !== "service") {
+          const res = resolveReparentOnDrop(node, draft.addedContainers ?? []);
+          if (res.containerId !== node.containerId || res.expandedContainer) {
+            onReparentDraftNode(node.id, res.containerId, res.expandedContainer);
+          }
+        }
+      }
       onCommitMove?.();
     }
     setConnectPreview(null);
+    setReparentTargetContainerId(null);
     setGuides({});
     dragRef.current = null;
   };
@@ -2299,23 +2678,54 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
           />
           {/* 0.5. Team Topologies Zones Overlay (below containers & edges) */}
           {teamsOverlay &&
-            teamsOverlay.zones.map(({ team, rect, color, bg, label }) => (
-              <g key={`team-zone-${team.id}`} pointerEvents="none">
-                <title>{label}</title>
-                <rect
-                  x={rect.x}
-                  y={rect.y}
-                  width={rect.w}
-                  height={rect.h}
-                  rx={14}
-                  fill={bg}
-                  stroke={color}
-                  strokeWidth={1.8}
-                  strokeDasharray="6 4"
-                  opacity={0.92}
-                />
-              </g>
-            ))}
+            teamsOverlay.zones.map(({ team, rect, color, bg, label }) => {
+              const displayRect =
+                teamZoneResizePreview?.teamId === team.id ? teamZoneResizePreview.rect : rect;
+              return (
+                <g key={`team-zone-${team.id}`}>
+                  <g pointerEvents="none">
+                    <title>{label}</title>
+                    <rect
+                      x={displayRect.x}
+                      y={displayRect.y}
+                      width={displayRect.w}
+                      height={displayRect.h}
+                      rx={14}
+                      fill={bg}
+                      stroke={color}
+                      strokeWidth={teamZoneResizePreview?.teamId === team.id ? 2.4 : 1.8}
+                      strokeDasharray={teamZoneResizePreview?.teamId === team.id ? "4 3" : "6 4"}
+                      opacity={0.92}
+                    />
+                  </g>
+                  {teamsEnabled && teamsEditable && (
+                    <g
+                      className="canvas-resize-handle"
+                      style={{ cursor: "nwse-resize" }}
+                      onPointerDown={(e) => startResizeTeamZone(e, team.id, displayRect)}
+                    >
+                      <title>Drag to resize team boundary and reassign enclosed nodes</title>
+                      <rect
+                        x={displayRect.x + displayRect.w - 14}
+                        y={displayRect.y + displayRect.h - 14}
+                        width={16}
+                        height={16}
+                        rx={4}
+                        fill={serviceFill}
+                        stroke={color}
+                        strokeWidth={1.4}
+                      />
+                      <path
+                        d={`M ${displayRect.x + displayRect.w - 9} ${displayRect.y + displayRect.h - 3} L ${displayRect.x + displayRect.w - 3} ${displayRect.y + displayRect.h - 9}`}
+                        stroke={color}
+                        strokeWidth={1.4}
+                        strokeLinecap="round"
+                      />
+                    </g>
+                  )}
+                </g>
+              );
+            })}
 
           {/* 1. Infrastructure Container Zones */}
           {layout.containers.map(({ container, rect, items }) => {
@@ -2504,7 +2914,14 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   onPointerDown={readOnly ? undefined : (e) => startDrag(e, "draftContainer", dc.id, dc.x, dc.y)}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (!readOnly) setSelectedDraft({ kind: "container", id: dc.id });
+                    if (!readOnly) {
+                      if (e.shiftKey) {
+                        toggleMultiSelect(dc.id);
+                      } else {
+                        setMultiSelectedIds(new Set());
+                        setSelectedDraft({ kind: "container", id: dc.id });
+                      }
+                    }
                   }}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
@@ -2522,10 +2939,40 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                     rx={14}
                     className={simCont ? "stress-card-rect" : undefined}
                     fill={style.fill}
-                    stroke={isContSelected || isConnectHover ? tokens.accent : simContStroke ?? style.stroke}
-                    strokeWidth={isContSelected || isConnectHover || simContStroke ? 2.2 : 1.5}
-                    strokeDasharray={isStandaloneDesignBoard ? (dc.kind === "domain" ? "6 4" : undefined) : "6 3"}
+                    stroke={
+                      isContSelected || isConnectHover || reparentTargetContainerId === dc.id || multiSelectedIds.has(dc.id)
+                        ? tokens.accent
+                        : simContStroke ?? style.stroke
+                    }
+                    strokeWidth={
+                      isContSelected || isConnectHover || reparentTargetContainerId === dc.id || multiSelectedIds.has(dc.id) || simContStroke
+                        ? 2.2
+                        : 1.5
+                    }
+                    strokeDasharray={
+                      reparentTargetContainerId === dc.id
+                        ? "5 3"
+                        : isStandaloneDesignBoard
+                          ? dc.kind === "domain"
+                            ? "6 4"
+                            : undefined
+                          : "6 3"
+                    }
                   />
+                  {multiSelectedIds.has(dc.id) && (
+                    <rect
+                      x={dc.x - 4}
+                      y={dc.y - 4}
+                      width={dc.w + 8}
+                      height={dc.h + 8}
+                      rx={17}
+                      fill="none"
+                      stroke={tokens.accent}
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
+                      pointerEvents="none"
+                    />
+                  )}
                   {simCont &&
                     renderStressNodeDecorations(
                       dc.id,
@@ -2608,6 +3055,31 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                     >
                       ×
                     </text>
+                  )}
+                  {!readOnly && (isContHovered || isContSelected) && onResizeDraftContainer && (
+                    <g
+                      className="canvas-resize-handle"
+                      style={{ cursor: "nwse-resize" }}
+                      onPointerDown={(e) => startResizeContainer(e, dc)}
+                    >
+                      <title>Drag to resize container</title>
+                      <rect
+                        x={dc.x + dc.w - 13}
+                        y={dc.y + dc.h - 13}
+                        width={12}
+                        height={12}
+                        rx={3}
+                        fill={serviceFill}
+                        stroke={tokens.accent}
+                        strokeWidth={1.3}
+                      />
+                      <path
+                        d={`M ${dc.x + dc.w - 9} ${dc.y + dc.h - 4} L ${dc.x + dc.w - 4} ${dc.y + dc.h - 9}`}
+                        stroke={tokens.accent}
+                        strokeWidth={1.3}
+                        strokeLinecap="round"
+                      />
+                    </g>
                   )}
                   {!readOnly && (isContHovered || isContSelected || isConnectHover || activeTool === "connect") && (
                     <g>
@@ -3503,7 +3975,14 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   onPointerDown={readOnly ? undefined : (e) => startDrag(e, "draftNode", dn.id, dn.x, dn.y)}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (!readOnly) setSelectedDraft({ kind: "node", id: dn.id });
+                    if (!readOnly) {
+                      if (e.shiftKey) {
+                        toggleMultiSelect(dn.id);
+                      } else {
+                        setMultiSelectedIds(new Set());
+                        setSelectedDraft({ kind: "node", id: dn.id });
+                      }
+                    }
                   }}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
@@ -3528,7 +4007,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                         : nodeStyle.fill
                     }
                     stroke={
-                      isConnectHover || isNodeSelected
+                      isConnectHover || isNodeSelected || multiSelectedIds.has(dn.id)
                         ? tokens.accent
                         : simStroke
                           ? simStroke
@@ -3536,9 +4015,23 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                             ? nodeStyle.stroke
                             : "#10b981"
                     }
-                    strokeWidth={isNodeSelected || isConnectHover || simStroke ? 2.2 : isStandaloneDesignBoard ? 1.3 : 1.7}
+                    strokeWidth={isNodeSelected || isConnectHover || multiSelectedIds.has(dn.id) || simStroke ? 2.2 : isStandaloneDesignBoard ? 1.3 : 1.7}
                     strokeDasharray={simNode?.status === "killed" ? "4 3" : isStandaloneDesignBoard ? undefined : "5 3"}
                   />
+                  {multiSelectedIds.has(dn.id) && (
+                    <rect
+                      x={dn.x - 4}
+                      y={dn.y - 4}
+                      width={172}
+                      height={64}
+                      rx={nodeStyle.rx + 3}
+                      fill="none"
+                      stroke={tokens.accent}
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
+                      pointerEvents="none"
+                    />
+                  )}
                   {simNode &&
                     renderStressNodeDecorations(
                       dn.id,
@@ -3933,6 +4426,24 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
               pointerEvents="none"
             />
           )}
+          {marquee && (
+            <rect
+              x={Math.min(marquee.startX, marquee.currX)}
+              y={Math.min(marquee.startY, marquee.currY)}
+              width={Math.abs(marquee.currX - marquee.startX)}
+              height={Math.abs(marquee.currY - marquee.startY)}
+              rx={6}
+              fill={
+                marquee.mode === "team-lasso"
+                  ? "rgba(16, 185, 129, 0.12)"
+                  : "rgba(37, 99, 235, 0.10)"
+              }
+              stroke={marquee.mode === "team-lasso" ? "#10b981" : tokens.accent}
+              strokeWidth={1.6}
+              strokeDasharray="6 4"
+              pointerEvents="none"
+            />
+          )}
           {connectPreview && (
             <line
               x1={connectPreview.fromX}
@@ -3959,7 +4470,14 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   onPointerDown={readOnly ? undefined : (e) => startDrag(e, "draftNote", note.id, note.x, note.y)}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (!readOnly) setSelectedDraft({ kind: "note", id: note.id });
+                    if (!readOnly) {
+                      if (e.shiftKey) {
+                        toggleMultiSelect(note.id);
+                      } else {
+                        setMultiSelectedIds(new Set());
+                        setSelectedDraft({ kind: "note", id: note.id });
+                      }
+                    }
                   }}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
@@ -3975,9 +4493,23 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                     height={noteH}
                     rx={10}
                     fill={theme === "light" ? "#fef9c3" : "#3a3212"}
-                    stroke="#eab308"
-                    strokeWidth={1.3}
+                    stroke={multiSelectedIds.has(note.id) ? tokens.accent : "#eab308"}
+                    strokeWidth={multiSelectedIds.has(note.id) ? 2.2 : 1.3}
                   />
+                  {multiSelectedIds.has(note.id) && (
+                    <rect
+                      x={note.x - 4}
+                      y={note.y - 4}
+                      width={noteW + 8}
+                      height={noteH + 8}
+                      rx={13}
+                      fill="none"
+                      stroke={tokens.accent}
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
+                      pointerEvents="none"
+                    />
+                  )}
                   <text
                     x={note.x + 12}
                     y={note.y + 20}
@@ -4123,6 +4655,265 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
           )}
         </g>
       </svg>
+
+      {/* Miro-style quick-spawn popover after dragging a port to empty canvas */}
+      {spawnPopover && onSpawnAndConnect && !readOnly && (
+        <div
+          className="quick-spawn-popover"
+          role="dialog"
+          aria-label="Spawn and connect new object"
+          style={{ left: spawnPopover.screenX, top: spawnPopover.screenY }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="pin-popover-header">
+            <span>Spawn &amp; Connect</span>
+            <button
+              type="button"
+              className="pin-popover-close"
+              onClick={() => setSpawnPopover(null)}
+              aria-label="Close quick spawn"
+            >
+              ×
+            </button>
+          </div>
+          <div className="quick-spawn-grid">
+            {([
+              { type: "node" as const, kind: "service" as const, name: "New Service", label: "Service" },
+              { type: "node" as const, kind: "table" as const, name: "new_table", label: "Table" },
+              { type: "node" as const, kind: "topic" as const, name: "new.topic", label: "Topic" },
+              { type: "node" as const, kind: "queue" as const, name: "new.queue", label: "Queue" },
+              { type: "node" as const, kind: "cache" as const, name: "cache:key", label: "Cache" },
+              { type: "container" as const, kind: "postgres" as const, name: "PostgreSQL", label: "PostgreSQL" },
+              { type: "container" as const, kind: "redis" as const, name: "Redis", label: "Redis" },
+              { type: "container" as const, kind: "kafka" as const, name: "Kafka", label: "Kafka" },
+            ])
+              .filter((item) => !allowedPalette || allowedPalette.includes(item.kind))
+              .map((item) => (
+                <button
+                  key={`${item.type}-${item.kind}`}
+                  type="button"
+                  className="quick-spawn-btn"
+                  onClick={() => {
+                    onSpawnAndConnect(
+                      spawnPopover.fromId,
+                      item.type === "node"
+                        ? { type: "node", kind: item.kind, name: item.name }
+                        : { type: "container", kind: item.kind, name: item.name },
+                      spawnPopover.worldX,
+                      spawnPopover.worldY
+                    );
+                    setSpawnPopover(null);
+                  }}
+                >
+                  {item.label}
+                </button>
+              ))}
+          </div>
+        </div>
+      )}
+
+      {/* Team Topologies lasso popover */}
+      {teamLassoPopover && teamsEnabled && teamsEditable && onCreateTeamFromCanvas && (
+        <div
+          className="team-lasso-popover"
+          role="dialog"
+          aria-label="Create team from canvas selection"
+          style={{ left: teamLassoPopover.screenX, top: teamLassoPopover.screenY }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="pin-popover-header">
+            <span>New Team ({teamLassoPopover.serviceIds.length}s / {teamLassoPopover.resourceIds.length}r)</span>
+            <button
+              type="button"
+              className="pin-popover-close"
+              onClick={() => setTeamLassoPopover(null)}
+              aria-label="Close new team dialog"
+            >
+              ×
+            </button>
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const trimmed = teamLassoPopover.name.trim();
+              if (!trimmed) return;
+              onCreateTeamFromCanvas({
+                id: `team:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                name: trimmed,
+                kind: teamLassoPopover.kind,
+                serviceIds: teamLassoPopover.serviceIds,
+                resourceIds:
+                  teamLassoPopover.resourceIds.length > 0
+                    ? teamLassoPopover.resourceIds
+                    : undefined,
+              });
+              setTeamLassoPopover(null);
+            }}
+            style={{ display: "flex", flexDirection: "column", gap: 8 }}
+          >
+            <input
+              id="aie-lasso-team-name"
+              name="lassoTeamName"
+              autoFocus
+              type="text"
+              className="stress-input"
+              placeholder="Team name (e.g. Orders Squad)"
+              value={teamLassoPopover.name}
+              onChange={(e) => setTeamLassoPopover({ ...teamLassoPopover, name: e.target.value })}
+            />
+            <select
+              id="aie-lasso-team-kind"
+              name="lassoTeamKind"
+              className="stress-input"
+              value={teamLassoPopover.kind}
+              onChange={(e) =>
+                setTeamLassoPopover({ ...teamLassoPopover, kind: e.target.value as TeamKind })
+              }
+            >
+              <option value="stream-aligned">Stream-aligned</option>
+              <option value="platform">Platform</option>
+              <option value="enabling">Enabling</option>
+              <option value="complicated-subsystem">Complicated Subsystem</option>
+            </select>
+            <div className="pin-popover-footer">
+              <button type="button" className="btn btn-sm" onClick={() => setTeamLassoPopover(null)}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="btn btn-sm btn-accent"
+                disabled={!teamLassoPopover.name.trim()}
+              >
+                Create Team
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Multi-select floating bulk action bar */}
+      {!readOnly && multiSelectedIds.size > 1 && (
+        <div
+          className="bulk-action-bar"
+          role="toolbar"
+          aria-label="Bulk selection actions"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <span className="bulk-count">{multiSelectedIds.size} selected</span>
+          {onSaveSelectionAsTemplate && !bulkTemplateOpen && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setBulkTemplateOpen(true)}
+            >
+              Save Template
+            </button>
+          )}
+          {onSaveSelectionAsTemplate && bulkTemplateOpen && (
+            <form
+              style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                const trimmed = bulkTemplateName.trim();
+                if (!trimmed) return;
+                const nodeIds = new Set(
+                  draft.addedNodes.filter((n) => multiSelectedIds.has(n.id)).map((n) => n.id)
+                );
+                const contIds = new Set(
+                  (draft.addedContainers ?? [])
+                    .filter((c) => multiSelectedIds.has(c.id))
+                    .map((c) => c.id)
+                );
+                onSaveSelectionAsTemplate(trimmed, nodeIds, contIds);
+                setBulkTemplateName("");
+                setBulkTemplateOpen(false);
+              }}
+            >
+              <input
+                id="aie-bulk-template-name"
+                name="bulkTemplateName"
+                autoFocus
+                type="text"
+                className="stress-input"
+                placeholder="Template name..."
+                style={{ width: 132, height: 24, fontSize: 11.5 }}
+                value={bulkTemplateName}
+                onChange={(e) => setBulkTemplateName(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="btn btn-sm btn-accent"
+                disabled={!bulkTemplateName.trim()}
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setBulkTemplateOpen(false);
+                  setBulkTemplateName("");
+                }}
+              >
+                ×
+              </button>
+            </form>
+          )}
+          {teams && teams.length > 0 && onAssignIdsToTeam && (
+            <select
+              id="aie-bulk-assign-team"
+              name="bulkAssignTeam"
+              className="stress-input"
+              style={{ height: 24, fontSize: 11.5, width: "auto" }}
+              defaultValue=""
+              onChange={(e) => {
+                const tid = e.target.value;
+                if (!tid) return;
+                const sIds = draft.addedNodes
+                  .filter((n) => multiSelectedIds.has(n.id) && n.kind === "service")
+                  .map((n) => n.id);
+                const rIds = draft.addedNodes
+                  .filter((n) => multiSelectedIds.has(n.id) && n.kind !== "service")
+                  .map((n) => n.id);
+                onAssignIdsToTeam(tid, sIds, rIds);
+                e.target.value = "";
+              }}
+            >
+              <option value="" disabled>
+                Assign to Team…
+              </option>
+              {teams.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          )}
+          {onBulkDeleteDraftItems && (
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              onClick={() => {
+                onBulkDeleteDraftItems(multiSelectedIds);
+                setMultiSelectedIds(new Set());
+                setSelectedDraft(null);
+              }}
+            >
+              Delete
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              setMultiSelectedIds(new Set());
+              setBulkTemplateOpen(false);
+            }}
+          >
+            Clear
+          </button>
+        </div>
+      )}
 
       {/* New comment pin composer popover */}
       {newPinDraft && canComment && (

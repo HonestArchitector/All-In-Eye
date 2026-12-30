@@ -1358,3 +1358,107 @@ export function formatStressBriefForAI(
   );
   return lines.join("\n");
 }
+
+export interface PinnedStressBaseline {
+  id: string;
+  label: string;
+  pinnedAt: string;
+  targetRps: number;
+  overallStatus: "healthy" | "degraded" | "critical";
+  breakingPointRps: number | null;
+  maxP95LatencyMs: number;
+  maxErrorRate: number;
+  firstBottleneckName: string | null;
+}
+
+export interface StressBaselineDelta {
+  breakingPointBefore: number | null;
+  breakingPointAfter: number | null;
+  breakingPointDelta: number | null;
+  p95BeforeMs: number;
+  p95AfterMs: number;
+  p95DeltaMs: number;
+  errorRateBefore: number;
+  errorRateAfter: number;
+  errorRateDelta: number;
+  statusBefore: "healthy" | "degraded" | "critical";
+  statusAfter: "healthy" | "degraded" | "critical";
+  verdict: "improved" | "regressed" | "unchanged";
+}
+
+export function createPinnedBaseline(
+  label: string,
+  report: StressReport,
+  breakingPointRps: number | null
+): PinnedStressBaseline {
+  return {
+    id: `baseline-${Date.now().toString(36)}`,
+    label: label.trim() || `Baseline @ ${report.targetRps} RPS`,
+    pinnedAt: new Date().toISOString(),
+    targetRps: report.targetRps,
+    overallStatus: report.overallStatus,
+    breakingPointRps,
+    maxP95LatencyMs: Math.round(report.maxP95LatencyMs),
+    maxErrorRate: Math.round(report.maxErrorRate * 10) / 10,
+    firstBottleneckName: report.firstBottleneck?.nodeName ?? null,
+  };
+}
+
+export function computeStressBaselineDelta(
+  baseline: PinnedStressBaseline,
+  currentReport: StressReport,
+  currentBreakingPointRps: number | null
+): StressBaselineDelta {
+  const statusRank: Record<"healthy" | "degraded" | "critical", number> = {
+    healthy: 0,
+    degraded: 1,
+    critical: 2,
+  };
+
+  const p95AfterMs = Math.round(currentReport.maxP95LatencyMs);
+  const p95DeltaMs = p95AfterMs - baseline.maxP95LatencyMs;
+  const errorRateAfter = Math.round(currentReport.maxErrorRate * 10) / 10;
+  const errorRateDelta = Math.round((errorRateAfter - baseline.maxErrorRate) * 10) / 10;
+  const breakingPointDelta =
+    baseline.breakingPointRps !== null && currentBreakingPointRps !== null
+      ? currentBreakingPointRps - baseline.breakingPointRps
+      : null;
+
+  const statusDiff =
+    statusRank[currentReport.overallStatus] - statusRank[baseline.overallStatus];
+
+  let verdict: "improved" | "regressed" | "unchanged" = "unchanged";
+  if (
+    (breakingPointDelta !== null && breakingPointDelta > 0) ||
+    statusDiff < 0 ||
+    ((errorRateDelta <= -1 || p95DeltaMs <= -5) &&
+      errorRateDelta < 1 &&
+      p95DeltaMs < 5 &&
+      (breakingPointDelta === null || breakingPointDelta >= 0) &&
+      statusDiff <= 0)
+  ) {
+    verdict = "improved";
+  } else if (
+    (breakingPointDelta !== null && breakingPointDelta < 0) ||
+    statusDiff > 0 ||
+    errorRateDelta >= 1 ||
+    p95DeltaMs >= 5
+  ) {
+    verdict = "regressed";
+  }
+
+  return {
+    breakingPointBefore: baseline.breakingPointRps,
+    breakingPointAfter: currentBreakingPointRps,
+    breakingPointDelta,
+    p95BeforeMs: baseline.maxP95LatencyMs,
+    p95AfterMs,
+    p95DeltaMs,
+    errorRateBefore: baseline.maxErrorRate,
+    errorRateAfter,
+    errorRateDelta,
+    statusBefore: baseline.overallStatus,
+    statusAfter: currentReport.overallStatus,
+    verdict,
+  };
+}

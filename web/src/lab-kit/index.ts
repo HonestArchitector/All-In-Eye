@@ -33,6 +33,8 @@ export { analyzeClientHeuristics } from "../domain/clientHeuristics";
 export { computeBlastRadius } from "../domain/blastRadius";
 export {
   computeBreakingPointRps,
+  computeStressBaselineDelta,
+  createPinnedBaseline,
   DEFAULT_SIM_PROFILES,
   EDUCATIONAL_LOAD_MODEL_DISCLAIMER,
   extractBoardEdgeMeta,
@@ -41,7 +43,12 @@ export {
   generateStressScenarios,
   runStressRampUp,
   runStressTest,
+  type PinnedStressBaseline,
+  type StressBaselineDelta,
 } from "../domain/stressSimulator";
+export {
+  captureObjectTemplateFromSelection,
+} from "../domain/userTemplates";
 export {
   evaluateArchitectureChallenge,
   formatChallengeResultForAI,

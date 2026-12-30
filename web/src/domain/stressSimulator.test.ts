@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  computeStressBaselineDelta,
+  createPinnedBaseline,
   formatStressBriefForAI,
   generateStressScenarios,
   findStressBreakingPoint,
@@ -320,5 +322,38 @@ describe("stressSimulator", () => {
     assert.ok(bp.bottleneckName !== null, "Expected bottleneck node name");
     const check = runStressTest(topo, baseScenario({ targetRps: bp.breakingRps!, readWriteRatio: 0.5 }));
     assert.equal(check.overallStatus, "critical");
+  });
+
+  it("createPinnedBaseline and computeStressBaselineDelta compute verdict accurately", () => {
+    const topo = makeCacheDbTopology();
+    const beforeReport = runStressTest(
+      topo,
+      baseScenario({ targetRps: 700, readWriteRatio: 0.1, coldStart: true })
+    );
+    const baseline = createPinnedBaseline("Before Redis", beforeReport, 350);
+    assert.equal(baseline.label, "Before Redis");
+    assert.equal(baseline.breakingPointRps, 350);
+    assert.equal(baseline.targetRps, 700);
+
+    const sameDelta = computeStressBaselineDelta(baseline, beforeReport, 350);
+    assert.equal(sameDelta.verdict, "unchanged");
+    assert.equal(sameDelta.breakingPointDelta, 0);
+
+    const improvedReport = runStressTest(
+      topo,
+      baseScenario({ targetRps: 700, readWriteRatio: 0.9, coldStart: false })
+    );
+    const improvedDelta = computeStressBaselineDelta(baseline, improvedReport, 900);
+    assert.equal(improvedDelta.verdict, "improved");
+    assert.equal(improvedDelta.breakingPointDelta, 550);
+    assert.ok(improvedDelta.p95DeltaMs < 0);
+
+    const regressedDelta = computeStressBaselineDelta(
+      createPinnedBaseline("Healthy", improvedReport, 900),
+      beforeReport,
+      350
+    );
+    assert.equal(regressedDelta.verdict, "regressed");
+    assert.equal(regressedDelta.breakingPointDelta, -550);
   });
 });

@@ -1680,3 +1680,140 @@
   color: var(--aine-muted);
   text-transform: uppercase;
 }
+
+/* Game Changers Wave: Pin Baseline, Quick Spawn, Bulk Bar, Team Lasso & Resize Handles */
+.aine-lab-root .stress-baseline-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--aine-border);
+  background: var(--aine-surface-alt);
+  font-size: 11px;
+  color: var(--aine-text);
+}
+
+.aine-lab-root .stress-baseline-label {
+  color: var(--aine-muted);
+}
+
+.aine-lab-root .stress-baseline-label strong {
+  color: var(--aine-text);
+}
+
+.aine-lab-root .stress-baseline-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.aine-lab-root .stress-delta-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: var(--font-mono, monospace);
+  line-height: 1.4;
+}
+
+.aine-lab-root .stress-delta-badge.is-good {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.aine-lab-root .stress-delta-badge.is-bad {
+  background: rgba(239, 68, 68, 0.14);
+  color: #b91c1c;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+.aine-lab-root .stress-delta-badge.is-neutral {
+  background: rgba(100, 116, 139, 0.12);
+  color: var(--aine-muted);
+  border: 1px solid var(--aine-border);
+}
+
+.aine-lab-root[data-theme="dark"] .stress-delta-badge.is-good {
+  color: #6ee7b7;
+}
+
+.aine-lab-root[data-theme="dark"] .stress-delta-badge.is-bad {
+  color: #fca5a5;
+}
+
+.aine-lab-root .quick-spawn-popover,
+.aine-lab-root .team-lasso-popover {
+  position: fixed;
+  z-index: 45;
+  width: 248px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--aine-border);
+  background: var(--aine-surface);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
+  color: var(--aine-text);
+}
+
+.aine-lab-root .quick-spawn-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.aine-lab-root .quick-spawn-btn {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--aine-border);
+  background: var(--aine-surface);
+  color: var(--aine-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.aine-lab-root .quick-spawn-btn:hover {
+  border-color: var(--aine-accent);
+  background: var(--aine-surface-alt);
+}
+
+.aine-lab-root .bulk-action-bar {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 28;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--aine-border);
+  background: var(--aine-surface);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+  color: var(--aine-text);
+}
+
+.aine-lab-root .bulk-count {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.aine-lab-root .canvas-resize-handle {
+  opacity: 0.78;
+  transition: opacity 0.12s ease;
+}
+
+.aine-lab-root .canvas-resize-handle:hover {
+  opacity: 1;
+}

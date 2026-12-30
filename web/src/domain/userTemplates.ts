@@ -171,6 +171,81 @@ export function captureObjectTemplateFromBoard(
 }
 
 /**
+ * Captures only the selected draft containers, selected draft nodes (plus any nodes
+ * belonging to selected containers), and internal edges between them, normalized to (0, 0).
+ */
+export function captureObjectTemplateFromSelection(
+  board: DraftOverlay,
+  selectedNodeIds: Set<string>,
+  selectedContainerIds: Set<string>,
+  name: string,
+  description?: string
+): UserObjectTemplate | null {
+  const trimmedName = name.trim();
+  if (!trimmedName || (selectedNodeIds.size === 0 && selectedContainerIds.size === 0)) {
+    return null;
+  }
+
+  const rawContainers = (board.addedContainers ?? []).filter((c) =>
+    selectedContainerIds.has(c.id)
+  );
+  const rawNodes = (board.addedNodes ?? []).filter(
+    (n) =>
+      selectedNodeIds.has(n.id) ||
+      Boolean(n.containerId && selectedContainerIds.has(n.containerId))
+  );
+
+  if (rawContainers.length === 0 && rawNodes.length === 0) {
+    return null;
+  }
+
+  const validIds = new Set<string>([
+    ...rawContainers.map((c) => c.id),
+    ...rawNodes.map((n) => n.id),
+  ]);
+
+  let minX = Infinity;
+  let minY = Infinity;
+  for (const c of rawContainers) {
+    minX = Math.min(minX, c.x);
+    minY = Math.min(minY, c.y);
+  }
+  for (const n of rawNodes) {
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y);
+  }
+  if (!Number.isFinite(minX)) minX = 0;
+  if (!Number.isFinite(minY)) minY = 0;
+
+  const containers: DraftContainer[] = rawContainers.map((c) => ({
+    ...c,
+    x: Math.round(c.x - minX),
+    y: Math.round(c.y - minY),
+  }));
+  const nodes: DraftNode[] = rawNodes.map((n) => ({
+    ...n,
+    containerId: n.containerId && selectedContainerIds.has(n.containerId) ? n.containerId : undefined,
+    x: Math.round(n.x - minX),
+    y: Math.round(n.y - minY),
+  }));
+  const edges: DraftEdge[] = (board.addedEdges ?? [])
+    .filter((e) => validIds.has(e.from) && validIds.has(e.to))
+    .map((e) => ({ ...e }));
+
+  return {
+    id: makeTemplateId("utpl-obj"),
+    name: trimmedName,
+    description:
+      description?.trim() ||
+      `${nodes.length} node${nodes.length === 1 ? "" : "s"}, ${containers.length} container${containers.length === 1 ? "" : "s"}, ${edges.length} edge${edges.length === 1 ? "" : "s"}`,
+    createdAt: new Date().toISOString(),
+    containers,
+    nodes,
+    edges,
+  };
+}
+
+/**
  * Instantiates a saved object template at (originX, originY) with fresh remapped IDs
  * so multiple copies can coexist on the same board without collisions.
  */

@@ -10,6 +10,10 @@ import {
 } from "../domain/boardHistory";
 import { parseBoardFromJson, serializeBoardToJson } from "../domain/boardStorage";
 import {
+  applyBulkDeleteToBoard,
+  applyBulkMoveToBoard,
+} from "../domain/boardInteractions";
+import {
   autoLayoutDraftOverlay,
   BOARD_TEMPLATES,
   findTemplateInsertOrigin,
@@ -24,16 +28,19 @@ import {
 } from "../domain/diff";
 import {
   computeBreakingPointRps,
+  createPinnedBaseline,
   extractBoardEdgeMeta,
   extractBoardSimProfiles,
   findStressBreakingPoint,
   generateStressScenarios,
   runStressRampUp,
   runStressTest,
+  type PinnedStressBaseline,
 } from "../domain/stressSimulator";
 import {
   applyTeamTemplateToBoard,
   captureObjectTemplateFromBoard,
+  captureObjectTemplateFromSelection,
   captureTeamTemplateFromBoard,
   deleteUserObjectTemplate,
   deleteUserTeamTemplate,
@@ -212,6 +219,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
     setSelectedDraft(null);
     setConfirmReset(false);
     setSelectedScenarioId("");
+    setPinnedStressBaseline(null);
+    setTeamsLassoActive(false);
   }, [seedKey, seedBoard, controlledBoard]);
 
   const activeBoard = controlledBoard ?? history.present;
@@ -295,6 +304,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
   }, [challenge?.stressScenarios, currentTopo, activeBoard]);
 
   const [stressRunMode, setStressRunMode] = useState<StressRunMode>("instant");
+  const [pinnedStressBaseline, setPinnedStressBaseline] = useState<PinnedStressBaseline | null>(null);
+  const [teamsLassoActive, setTeamsLassoActive] = useState(false);
   const [selectedScenarioId, setSelectedScenarioId] = useState("");
   const [targetRps, setTargetRps] = useState(400);
   const [readWriteRatio, setReadWriteRatio] = useState(0.8);
@@ -1027,6 +1038,90 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
             setUserObjectTemplates(deleteUserObjectTemplate(id));
             showNotice("Deleted template");
           }}
+          onSpawnAndConnect={(fromId, item, x, y) => {
+            const ts = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+            const targetId = item.type === "container" ? `draft:cont:${ts}` : `draft:node:${ts}`;
+            const edgeId = `draft:edge:${ts}`;
+            commitBoard((prev) => {
+              const nextContainers =
+                item.type === "container"
+                  ? [
+                      ...(prev.addedContainers ?? []),
+                      { id: targetId, name: item.name, kind: item.kind, x, y, w: 240, h: 128 },
+                    ]
+                  : prev.addedContainers;
+              const nextNodes =
+                item.type === "node"
+                  ? [...prev.addedNodes, { id: targetId, name: item.name, kind: item.kind, x, y }]
+                  : prev.addedNodes;
+              const tempBoard: DraftOverlay = {
+                ...prev,
+                addedContainers: nextContainers,
+                addedNodes: nextNodes,
+              };
+              const inferred = inferDraftEdgeMeta(fromId, targetId, tempBoard);
+              return {
+                ...tempBoard,
+                addedEdges: [
+                  ...prev.addedEdges,
+                  {
+                    id: edgeId,
+                    from: fromId,
+                    to: targetId,
+                    label: inferred.label,
+                    protocol: inferred.protocol,
+                    sync: inferred.sync,
+                  },
+                ],
+              };
+            });
+          }}
+          onResizeDraftContainer={(id, rect) => {
+            if (!dragStartBoardRef.current) dragStartBoardRef.current = activeBoard;
+            commitBoard(
+              (prev) => ({
+                ...prev,
+                addedContainers: (prev.addedContainers ?? []).map((c) =>
+                  c.id === id ? { ...c, ...rect } : c
+                ),
+              }),
+              false
+            );
+          }}
+          onReparentDraftNode={(id, containerId, expandedContainer) => {
+            commitBoard((prev) => ({
+              ...prev,
+              addedContainers: expandedContainer
+                ? (prev.addedContainers ?? []).map((c) =>
+                    c.id === expandedContainer.id ? expandedContainer : c
+                  )
+                : prev.addedContainers,
+              addedNodes: prev.addedNodes.map((n) =>
+                n.id === id ? { ...n, containerId } : n
+              ),
+            }));
+          }}
+          onBulkMoveDraftItems={(selectedIds, dx, dy) => {
+            if (!dragStartBoardRef.current) dragStartBoardRef.current = activeBoard;
+            commitBoard((prev) => applyBulkMoveToBoard(prev, selectedIds, dx, dy), false);
+          }}
+          onBulkDeleteDraftItems={(selectedIds) => {
+            commitBoard((prev) => applyBulkDeleteToBoard(prev, selectedIds), true);
+          }}
+          onSaveSelectionAsTemplate={(name, selectedNodeIds, selectedContainerIds) => {
+            const tpl = captureObjectTemplateFromSelection(
+              activeBoard,
+              selectedNodeIds,
+              selectedContainerIds,
+              name
+            );
+            if (!tpl) {
+              showNotice("Select at least one service, resource, or container", "error");
+              return;
+            }
+            setUserObjectTemplates(saveUserObjectTemplate(tpl));
+            showNotice(`Saved selection template "${tpl.name}"`);
+          }}
           diffNodeStatus={diffComputation?.merged.nodeStatus}
           diffEdgeStatus={diffComputation?.merged.edgeStatus}
           showEdgeFlow={activeMode === "stress"}
@@ -1043,6 +1138,46 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
             });
           }}
           teamsEnabled={activeMode === "teams"}
+          teamsEditable={!readOnly && activeMode === "teams"}
+          teamsLassoActive={teamsLassoActive}
+          onTeamsLassoActiveChange={setTeamsLassoActive}
+          onCreateTeamFromCanvas={(team) => {
+            commitBoard((prev) => ({
+              ...prev,
+              teams: [...(prev.teams ?? []), team],
+            }));
+            showNotice(`Created team "${team.name}"`);
+          }}
+          onUpdateTeamMembers={(teamId, serviceIds, resourceIds) => {
+            commitBoard((prev) => ({
+              ...prev,
+              teams: (prev.teams ?? []).map((t) =>
+                t.id === teamId
+                  ? {
+                      ...t,
+                      serviceIds,
+                      resourceIds: resourceIds.length > 0 ? resourceIds : undefined,
+                    }
+                  : t
+              ),
+            }));
+          }}
+          onAssignIdsToTeam={(teamId, serviceIds, resourceIds) => {
+            commitBoard((prev) => ({
+              ...prev,
+              teams: (prev.teams ?? []).map((t) => {
+                if (t.id !== teamId) return t;
+                const mergedSvc = Array.from(new Set([...(t.serviceIds ?? []), ...serviceIds]));
+                const mergedRes = Array.from(new Set([...(t.resourceIds ?? []), ...resourceIds]));
+                return {
+                  ...t,
+                  serviceIds: mergedSvc,
+                  resourceIds: mergedRes.length > 0 ? mergedRes : undefined,
+                };
+              }),
+            }));
+            showNotice("Assigned selection to team");
+          }}
           teams={activeBoard.teams}
           teamInteractions={activeBoard.teamInteractions}
           onSelectDraft={setSelectedDraft}
@@ -1128,6 +1263,19 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
             onRampUpSpeedChange={setRampUpSpeed}
             onFocusNode={(nodeId) => setCenterNodeRequest({ id: nodeId, seq: Date.now() })}
             breakingPoint={stressBreakingPoint}
+            pinnedBaseline={pinnedStressBaseline}
+            onPinBaseline={() => {
+              const label = effectiveScenario.name || `Baseline @ ${targetRps} RPS`;
+              setPinnedStressBaseline(
+                createPinnedBaseline(
+                  label,
+                  activeStressReport,
+                  stressBreakingPoint?.breakingRps ?? null
+                )
+              );
+              showNotice(`Pinned stress baseline: ${label}`);
+            }}
+            onClearBaseline={() => setPinnedStressBaseline(null)}
             onClose={() => setMode("edit")}
           />
         )}
@@ -1228,7 +1376,12 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
               setUserTeamTemplates(deleteUserTeamTemplate(id));
               showNotice("Deleted team preset");
             }}
-            onClose={() => setMode("edit")}
+            lassoActive={teamsLassoActive}
+            onToggleLasso={() => setTeamsLassoActive((v) => !v)}
+            onClose={() => {
+              setTeamsLassoActive(false);
+              setMode("edit");
+            }}
           />
         )}
         </div>

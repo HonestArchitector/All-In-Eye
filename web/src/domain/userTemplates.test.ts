@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   applyTeamTemplateToBoard,
   captureObjectTemplateFromBoard,
+  captureObjectTemplateFromSelection,
   captureTeamTemplateFromBoard,
   instantiateObjectTemplate,
 } from "./userTemplates.ts";
@@ -137,5 +138,44 @@ describe("userTemplates", () => {
     assert.equal(reapplied.addedTeams, 0);
     assert.equal(reapplied.teams.length, 2);
     assert.equal(reapplied.interactions.length, 1);
+  });
+
+  it("captures only selected nodes, containers, their children, and internal edges", () => {
+    const board: DraftOverlay = {
+      positions: {},
+      addedContainers: [
+        { id: "c1", name: "PG", kind: "postgres", x: 300, y: 120, w: 220, h: 112 },
+        { id: "c2", name: "Other", kind: "redis", x: 900, y: 120, w: 220, h: 112 },
+      ],
+      addedNodes: [
+        { id: "n1", name: "Order Service", kind: "service", x: 100, y: 200 },
+        { id: "n2", name: "orders", kind: "table", containerId: "c1", x: 320, y: 160 },
+        { id: "n3", name: "unrelated", kind: "service", x: 700, y: 500 },
+      ],
+      addedEdges: [
+        { id: "e1", from: "n1", to: "n2", label: "SQL" },
+        { id: "e2", from: "n1", to: "n3", label: "HTTP" },
+      ],
+      removedEdges: [],
+      notes: [],
+    };
+
+    const tpl = captureObjectTemplateFromSelection(
+      board,
+      new Set(["n1"]),
+      new Set(["c1"]),
+      "Selected Subgraph"
+    );
+    assert.ok(tpl);
+    assert.equal(tpl.name, "Selected Subgraph");
+    assert.deepEqual(tpl.containers.map((c) => c.id), ["c1"]);
+    // Includes n1 (directly selected) and n2 (child of selected c1), excludes n3
+    assert.deepEqual(tpl.nodes.map((n) => n.id), ["n1", "n2"]);
+    assert.deepEqual(tpl.edges.map((e) => e.id), ["e1"]);
+    assert.equal(tpl.nodes[0].x, 0);
+    assert.equal(tpl.containers[0].y, 0);
+
+    assert.equal(captureObjectTemplateFromSelection(board, new Set(), new Set(), "Empty"), null);
+    assert.equal(captureObjectTemplateFromSelection(board, new Set(["n1"]), new Set(), "   "), null);
   });
 });
