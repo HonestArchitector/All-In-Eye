@@ -1,22 +1,44 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, atlasApi, setApiWorkspace } from "./api/client";
 import { isStaticPlaygroundMode } from "./api/staticPlayground";
 import { AtlasCanvas } from "./components/AtlasCanvas";
-import { AuthGateModal } from "./components/AuthGateModal";
-import { CommandPalette } from "./components/CommandPalette";
-import { ConnectModal } from "./components/ConnectModal";
-import { DigestPreviewModal } from "./components/DigestPreviewModal";
-import { DropzoneView } from "./components/DropzoneView";
 import { ExplorerSidebar } from "./components/ExplorerSidebar";
 import { FlowPlayerBar } from "./components/FlowPlayerBar";
 import { InspectorPanel, type Selection } from "./components/InspectorPanel";
 import { PlaygroundBar } from "./components/PlaygroundBar";
-import { ServiceDrilldown } from "./components/ServiceDrilldown";
-import { StressTestPanel, type StressNodeOption, type StressRunMode } from "./components/StressTestPanel";
-import { TeamSettingsModal } from "./components/TeamSettingsModal";
-import { TeamTopologiesPanel } from "./components/TeamTopologiesPanel";
-import { TelemetryDrawer } from "./components/TelemetryDrawer";
+import type { StressNodeOption, StressRunMode } from "./components/StressTestPanel";
 import { TopBar } from "./components/TopBar";
+
+const AuthGateModal = React.lazy(() =>
+  import("./components/AuthGateModal").then((m) => ({ default: m.AuthGateModal }))
+);
+const CommandPalette = React.lazy(() =>
+  import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette }))
+);
+const ConnectModal = React.lazy(() =>
+  import("./components/ConnectModal").then((m) => ({ default: m.ConnectModal }))
+);
+const DigestPreviewModal = React.lazy(() =>
+  import("./components/DigestPreviewModal").then((m) => ({ default: m.DigestPreviewModal }))
+);
+const DropzoneView = React.lazy(() =>
+  import("./components/DropzoneView").then((m) => ({ default: m.DropzoneView }))
+);
+const ServiceDrilldown = React.lazy(() =>
+  import("./components/ServiceDrilldown").then((m) => ({ default: m.ServiceDrilldown }))
+);
+const StressTestPanel = React.lazy(() =>
+  import("./components/StressTestPanel").then((m) => ({ default: m.StressTestPanel }))
+);
+const TeamSettingsModal = React.lazy(() =>
+  import("./components/TeamSettingsModal").then((m) => ({ default: m.TeamSettingsModal }))
+);
+const TeamTopologiesPanel = React.lazy(() =>
+  import("./components/TeamTopologiesPanel").then((m) => ({ default: m.TeamTopologiesPanel }))
+);
+const TelemetryDrawer = React.lazy(() =>
+  import("./components/TelemetryDrawer").then((m) => ({ default: m.TelemetryDrawer }))
+);
 import type { CommandPaletteItem } from "./domain/commandPalette";
 import { loadLocalBoards, normalizeTeamInteractions, normalizeTeams } from "./domain/boardStorage";
 import { boardToTopology, isBlankBoardMode } from "./domain/boardTopology";
@@ -2080,13 +2102,15 @@ export const App: React.FC = () => {
   if (dropzoneMode) {
     return (
       <>
-        <DropzoneView
-          theme={theme}
-          onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
-          onExitDropzone={exitDropzoneMode}
-          disabled={dropzoneDisabled}
-          onNotify={showToast}
-        />
+        <Suspense fallback={null}>
+          <DropzoneView
+            theme={theme}
+            onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+            onExitDropzone={exitDropzoneMode}
+            disabled={dropzoneDisabled}
+            onNotify={showToast}
+          />
+        </Suspense>
         {toast && <div className="toast">{toast}</div>}
       </>
     );
@@ -2346,19 +2370,21 @@ export const App: React.FC = () => {
       )}
 
       {drilldownService ? (
-        <ServiceDrilldown
-          service={drilldownService}
-          snapshot={snapshot}
-          bindings={bindings}
-          initialModuleId={drilldownModuleId}
-          loading={snapshotLoading}
-          error={snapshotError}
-          theme={theme}
-          onBack={() => {
-            setDrilldownService(null);
-            setDrilldownModuleId(null);
-          }}
-        />
+        <Suspense fallback={null}>
+          <ServiceDrilldown
+            service={drilldownService}
+            snapshot={snapshot}
+            bindings={bindings}
+            initialModuleId={drilldownModuleId}
+            loading={snapshotLoading}
+            error={snapshotError}
+            theme={theme}
+            onBack={() => {
+              setDrilldownService(null);
+              setDrilldownModuleId(null);
+            }}
+          />
+        </Suspense>
       ) : (
         <main className="workspace workspace-fullbleed">
           {!isEmpty && !embedMode && (
@@ -2941,7 +2967,8 @@ export const App: React.FC = () => {
 
       <div ref={bottomPanelWrapRef}>
       {showStressOverlay && activeStressReport && (
-        <StressTestPanel
+        <Suspense fallback={null}>
+          <StressTestPanel
           mode={stressMode}
           onModeChange={(nextMode) => {
             setStressMode(nextMode);
@@ -3035,10 +3062,12 @@ export const App: React.FC = () => {
             setStressEnabled(false);
           }}
         />
+        </Suspense>
       )}
 
       {showTeamsOverlay && teamTopologiesFindings && (
-        <TeamTopologiesPanel
+        <Suspense fallback={null}>
+          <TeamTopologiesPanel
           teams={activeTeams}
           interactions={activeTeamInteractions}
           findings={teamTopologiesFindings}
@@ -3129,6 +3158,7 @@ export const App: React.FC = () => {
             setTeamsEnabled(false);
           }}
         />
+        </Suspense>
       )}
       </div>
 
@@ -3144,88 +3174,100 @@ export const App: React.FC = () => {
       )}
 
       {!drilldownService && !embedMode && !isEmpty && (
-        <TelemetryDrawer
-          workspaceId={activeWorkspaceId}
-          open={telemetry.telemetryOpen}
-          onToggleOpen={() => telemetry.setTelemetryOpen((v) => !v)}
-          height={telemetry.telemetryHeight}
-          onHeightChange={telemetry.handleTelemetryHeightChange}
-          activeTab={telemetry.telemetryTab}
-          onSelectTab={telemetry.setTelemetryTab}
-          selectedService={selection?.type === "service" ? selection.service : null}
-          summary={telemetry.telemetrySummary}
-          activeHighlightedTraceId={telemetry.highlightedTraceId}
-          onHighlightTraceOnMap={(traceId, nodeIds) => {
-            telemetry.setTraceHighlight(traceId, nodeIds);
-            if (traceId) {
-              showToast(`Highlighted trace ${traceId.slice(0, 12)} on map (${nodeIds.length} nodes)`);
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <TelemetryDrawer
+            workspaceId={activeWorkspaceId}
+            open={telemetry.telemetryOpen}
+            onToggleOpen={() => telemetry.setTelemetryOpen((v) => !v)}
+            height={telemetry.telemetryHeight}
+            onHeightChange={telemetry.handleTelemetryHeightChange}
+            activeTab={telemetry.telemetryTab}
+            onSelectTab={telemetry.setTelemetryTab}
+            selectedService={selection?.type === "service" ? selection.service : null}
+            summary={telemetry.telemetrySummary}
+            activeHighlightedTraceId={telemetry.highlightedTraceId}
+            onHighlightTraceOnMap={(traceId, nodeIds) => {
+              telemetry.setTraceHighlight(traceId, nodeIds);
+              if (traceId) {
+                showToast(`Highlighted trace ${traceId.slice(0, 12)} on map (${nodeIds.length} nodes)`);
+              }
+            }}
+          />
+        </Suspense>
       )}
 
-      {!drilldownService && !embedMode && (
-        <CommandPalette
-          open={commandPaletteOpen}
-          items={commandPaletteItems}
-          onClose={() => setCommandPaletteOpen(false)}
-          onExecute={handleExecuteCommand}
-        />
+      {!drilldownService && !embedMode && commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={commandPaletteOpen}
+            items={commandPaletteItems}
+            onClose={() => setCommandPaletteOpen(false)}
+            onExecute={handleExecuteCommand}
+          />
+        </Suspense>
       )}
 
-      {!drilldownService && !embedMode && !sharedView && !playgroundMode && (
-        <ConnectModal
-          open={connectModalOpen}
-          onClose={() => setConnectModalOpen(false)}
-          onTopologyUpdated={(nextTopo, msg) => {
-            setTopology(nextTopo);
-            showToast(msg);
-            if (!playgroundMode) {
-              void atlasApi.getScrapeStatus().then(setScrapeStatuses).catch(() => {});
-            }
-          }}
-          onNotify={showToast}
-        />
+      {!drilldownService && !embedMode && !sharedView && !playgroundMode && connectModalOpen && (
+        <Suspense fallback={null}>
+          <ConnectModal
+            open={connectModalOpen}
+            onClose={() => setConnectModalOpen(false)}
+            onTopologyUpdated={(nextTopo, msg) => {
+              setTopology(nextTopo);
+              showToast(msg);
+              if (!playgroundMode) {
+                void atlasApi.getScrapeStatus().then(setScrapeStatuses).catch(() => {});
+              }
+            }}
+            onNotify={showToast}
+          />
+        </Suspense>
       )}
 
-      {!drilldownService && !embedMode && !sharedView && !playgroundMode && isAdmin && localAuthActive && (
-        <TeamSettingsModal
-          open={teamModalOpen}
-          currentUserId={authMe?.user?.id}
-          onClose={() => setTeamModalOpen(false)}
-          onNotify={showToast}
-        />
+      {!drilldownService && !embedMode && !sharedView && !playgroundMode && isAdmin && localAuthActive && teamModalOpen && (
+        <Suspense fallback={null}>
+          <TeamSettingsModal
+            open={teamModalOpen}
+            currentUserId={authMe?.user?.id}
+            onClose={() => setTeamModalOpen(false)}
+            onNotify={showToast}
+          />
+        </Suspense>
       )}
 
-      {!drilldownService && !embedMode && !sharedView && !dropzoneMode && (
-        <DigestPreviewModal
-          open={digestModalOpen}
-          isAdmin={isAdmin}
-          playgroundMode={playgroundMode}
-          onClose={handleCloseDigestModal}
-          onOpenDiff={(fromId, toId) => {
-            void handleCompareReleaseSnapshot(fromId, toId);
-          }}
-          onDigestSent={() => {
-            void refreshChangeFeed();
-          }}
-          onNotify={showToast}
-        />
+      {!drilldownService && !embedMode && !sharedView && !dropzoneMode && digestModalOpen && (
+        <Suspense fallback={null}>
+          <DigestPreviewModal
+            open={digestModalOpen}
+            isAdmin={isAdmin}
+            playgroundMode={playgroundMode}
+            onClose={handleCloseDigestModal}
+            onOpenDiff={(fromId, toId) => {
+              void handleCompareReleaseSnapshot(fromId, toId);
+            }}
+            onDigestSent={() => {
+              void refreshChangeFeed();
+            }}
+            onNotify={showToast}
+          />
+        </Suspense>
       )}
 
       {showAuthGate && (
-        <AuthGateModal
-          setupRequired={authGate.setupRequired}
-          inviteToken={inviteToken}
-          sessionExpired={authGate.sessionExpired}
-          onAuthenticated={handleAuthenticated}
-          onClearInvite={() => {
-            setInviteToken(null);
-            void atlasApi.getAuthStatus().then((st) => {
-              setAuthGate((prev) => ({ ...prev, setupRequired: Boolean(st.setupRequired) }));
-            }).catch(() => {});
-          }}
-        />
+        <Suspense fallback={null}>
+          <AuthGateModal
+            setupRequired={authGate.setupRequired}
+            inviteToken={inviteToken}
+            sessionExpired={authGate.sessionExpired}
+            onAuthenticated={handleAuthenticated}
+            onClearInvite={() => {
+              setInviteToken(null);
+              void atlasApi.getAuthStatus().then((st) => {
+                setAuthGate((prev) => ({ ...prev, setupRequired: Boolean(st.setupRequired) }));
+              }).catch(() => {});
+            }}
+          />
+        </Suspense>
       )}
 
       {toast && <div className="toast">{toast}</div>}

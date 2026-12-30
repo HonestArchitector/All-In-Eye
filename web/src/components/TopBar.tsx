@@ -101,7 +101,7 @@ interface TopBarProps {
   isBusy: boolean;
 }
 
-export const TopBar: React.FC<TopBarProps> = ({
+export const TopBar: React.FC<TopBarProps> = React.memo(({
   search,
   onSearchChange,
   onOpenCommandPalette,
@@ -1410,4 +1410,5 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
     </header>
   );
-};
+});
+TopBar.displayName = "TopBar";

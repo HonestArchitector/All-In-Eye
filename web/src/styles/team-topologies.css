@@ -1,0 +1,416 @@
+/* ===== Team Topologies Panel (Phase 4) ===== */
+.teams-panel-body {
+  padding: 10px 12px 12px;
+  max-height: 290px;
+  overflow-y: auto;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.teams-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.teams-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.teams-muted {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.teams-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-alt);
+}
+
+.teams-form-inline {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.teams-form-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.teams-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.teams-input,
+.teams-select {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  min-width: 120px;
+}
+
+.teams-checklist-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.teams-checklist-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.teams-checklist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  max-height: 76px;
+  overflow-y: auto;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.teams-check-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.teams-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.teams-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.teams-card-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.teams-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.teams-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.teams-card-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.teams-kind-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.teams-empty {
+  padding: 12px;
+  border: 1px dashed var(--border);
+  border-radius: 7px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 12px;
+}
+
+.teams-empty-compact {
+  color: var(--muted);
+  font-size: 11.5px;
+  padding: 2px 0;
+}
+
+.teams-conway-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.teams-conway-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.teams-subhead {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+
+.teams-finding-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--aine-warn, #f59e0b);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.teams-finding-row:hover {
+  background: var(--surface-alt);
+}
+
+.teams-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.teams-load-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.teams-load-table th,
+.teams-load-table td {
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.mono,
+.stress-frame-label,
+.stress-summary-metrics,
+.stress-bp-badge {
+  font-variant-numeric: tabular-nums;
+}
+
+.board-empty-onboarding {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 12;
+  max-width: 420px;
+  padding: 20px 22px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-glass);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-md);
+  text-align: center;
+}
+
+.board-empty-onboarding h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.board-empty-onboarding p {
+  margin: 0 0 14px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.board-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
+.teams-load-table th {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+/* Game Changers Wave: Pin Baseline, Quick Spawn, Bulk Bar, Team Lasso & Resize Handles */
+.stress-baseline-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-alt);
+  font-size: 11px;
+  color: var(--text);
+}
+
+.stress-baseline-label {
+  color: var(--muted);
+}
+
+.stress-baseline-label strong {
+  color: var(--text);
+}
+
+.stress-baseline-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stress-delta-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  line-height: 1.4;
+}
+
+.stress-delta-badge.is-good {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.stress-delta-badge.is-bad {
+  background: rgba(239, 68, 68, 0.14);
+  color: #b91c1c;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+.stress-delta-badge.is-neutral {
+  background: rgba(100, 116, 139, 0.12);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+[data-theme="dark"] .stress-delta-badge.is-good {
+  color: #6ee7b7;
+}
+
+[data-theme="dark"] .stress-delta-badge.is-bad {
+  color: #fca5a5;
+}
+
+.quick-spawn-popover,
+.team-lasso-popover {
+  position: fixed;
+  z-index: 45;
+  width: 248px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-glass, var(--surface));
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-md);
+  color: var(--text);
+}
+
+.quick-spawn-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.quick-spawn-btn {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.quick-spawn-btn:hover {
+  border-color: var(--accent);
+  background: var(--surface-alt);
+}
+
+.bulk-action-bar {
+  position: absolute;
+  top: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 28;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-glass, var(--surface));
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-md);
+  color: var(--text);
+}
+
+.bulk-count {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.canvas-resize-handle {
+  opacity: 0.78;
+  transition: opacity 0.12s ease;
+}
+
+.canvas-resize-handle:hover {
+  opacity: 1;
+}

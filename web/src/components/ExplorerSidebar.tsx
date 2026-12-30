@@ -25,7 +25,7 @@ interface ExplorerSidebarProps {
   onOpenDigestPreview?: () => void;
 }
 
-export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
+export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = React.memo(({
   topology,
   selection,
   focusTarget,
@@ -361,4 +361,5 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
       </div>
     </aside>
   );
-};
+});
+ExplorerSidebar.displayName = "ExplorerSidebar";

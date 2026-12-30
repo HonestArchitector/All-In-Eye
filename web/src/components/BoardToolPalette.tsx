@@ -71,7 +71,7 @@ const RESOURCE_KINDS: Array<{ value: Exclude<DraftNode["kind"], "service">; labe
   { value: "database", label: "Database" },
 ];
 
-export const BoardToolPalette: React.FC<BoardToolPaletteProps> = ({
+export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
   activeTool,
   onSelectTool,
   containerKind,
@@ -476,4 +476,5 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = ({
       )}
     </aside>
   );
-};
+});
+BoardToolPalette.displayName = "BoardToolPalette";

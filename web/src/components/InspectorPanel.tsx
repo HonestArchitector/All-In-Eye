@@ -131,7 +131,7 @@ function formatLatency(ms?: number): string {
   return `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`;
 }
 
-export const InspectorPanel: React.FC<InspectorPanelProps> = ({
+export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
   selection,
   topology,
   findings,
@@ -1649,4 +1649,5 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       {renderCollaborationSection(edge.id)}
     </>,
   );
-};
+});
+InspectorPanel.displayName = "InspectorPanel";

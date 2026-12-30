@@ -11,7 +11,7 @@ interface FlowPlayerBarProps {
   onClose: () => void;
 }
 
-export const FlowPlayerBar: React.FC<FlowPlayerBarProps> = ({
+export const FlowPlayerBar: React.FC<FlowPlayerBarProps> = React.memo(({
   flow,
   stepIndex,
   onPrev,
@@ -54,4 +54,5 @@ export const FlowPlayerBar: React.FC<FlowPlayerBarProps> = ({
       </div>
     </div>
   );
-};
+});
+FlowPlayerBar.displayName = "FlowPlayerBar";
