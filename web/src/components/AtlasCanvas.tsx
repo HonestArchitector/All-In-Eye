@@ -397,10 +397,15 @@ function renderStressHoverActions(
   h: number,
   isKilled: boolean,
   hasSpike: boolean,
+  theme: "light" | "dark",
   onToggleKillNode?: (id: string) => void,
   onToggleLatencySpike?: (id: string) => void
 ): React.ReactNode {
   if (!onToggleKillNode && !onToggleLatencySpike) return null;
+  const isDark = theme === "dark";
+  const warnBg = isDark ? "#2b1d0a" : "#fffbeb";
+  const warnStroke = isDark ? "#f59e0b" : "#d97706";
+  const warnFg = isDark ? "#fcd34d" : "#b45309";
   const pillY = y + h + 4;
   const killW = isKilled ? 32 : 34;
   const spikeW = hasSpike ? 36 : 44;
@@ -426,8 +431,8 @@ function renderStressHoverActions(
             width={killW}
             height={17}
             rx={4}
-            fill={isKilled ? "#059669" : "#fffbeb"}
-            stroke={isKilled ? "#047857" : "#d97706"}
+            fill={isKilled ? "#059669" : warnBg}
+            stroke={isKilled ? "#047857" : warnStroke}
             strokeWidth={1.1}
           />
           <text
@@ -438,7 +443,7 @@ function renderStressHoverActions(
             fontSize="8.5"
             fontWeight="700"
             fontFamily="var(--font-mono)"
-            fill={isKilled ? "#ffffff" : "#b45309"}
+            fill={isKilled ? "#ffffff" : warnFg}
           >
             {isKilled ? "UP" : "KILL"}
           </text>
@@ -460,8 +465,8 @@ function renderStressHoverActions(
             width={spikeW}
             height={17}
             rx={4}
-            fill={hasSpike ? "#d97706" : "#fffbeb"}
-            stroke="#d97706"
+            fill={hasSpike ? "#d97706" : warnBg}
+            stroke={warnStroke}
             strokeWidth={1.1}
           />
           <text
@@ -472,7 +477,7 @@ function renderStressHoverActions(
             fontSize="8.5"
             fontWeight="700"
             fontFamily="var(--font-mono)"
-            fill={hasSpike ? "#ffffff" : "#b45309"}
+            fill={hasSpike ? "#ffffff" : warnFg}
           >
             {hasSpike ? "0ms" : "+500ms"}
           </text>
@@ -1525,24 +1530,71 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
           const outwardSign = ny > 0.15 ? -1 : 1;
           const candidates =
             group.length === 1
-              ? [outwardSign * mag, -outwardSign * mag, outwardSign * (mag + 48), -outwardSign * (mag + 48)]
+              ? [
+                  outwardSign * mag,
+                  -outwardSign * mag,
+                  outwardSign * (mag + 48),
+                  -outwardSign * (mag + 48),
+                  outwardSign * (mag + 96),
+                  -outwardSign * (mag + 96),
+                  outwardSign * (mag + 148),
+                  -outwardSign * (mag + 148),
+                  outwardSign * (mag + 210),
+                  -outwardSign * (mag + 210),
+                ]
               : [
                   centeredOffset,
                   centeredOffset + outwardSign * 36,
                   centeredOffset - outwardSign * 36,
                   centeredOffset + outwardSign * 72,
+                  centeredOffset - outwardSign * 72,
+                  centeredOffset + outwardSign * 124,
+                  centeredOffset - outwardSign * 124,
                 ];
 
+          const scoreCurveCandidate = (ccx: number, ccy: number, cmx: number, cmy: number): number => {
+            let penalty = 0;
+            const pr: Rect = { x: cmx - pillW / 2, y: cmy - 10, w: pillW, h: 20 };
+            for (const o of linkObstacles) {
+              if (rectsOverlap(pr, o, 6)) penalty += 10;
+            }
+            for (const p of placedLinkPills) {
+              if (rectsOverlap(pr, p, 4)) penalty += 12;
+            }
+            for (const [tid, zRect] of zoneById.entries()) {
+              if (tid === ti.fromTeamId || tid === ti.toTeamId) continue;
+              if (rectsOverlap(pr, zRect, 4)) penalty += 20;
+            }
+            // Check sampled points along the quadratic Bezier curve so arcs bend around intermediate zones & containers.
+            for (const t of [0.2, 0.35, 0.5, 0.65, 0.8]) {
+              const mt = 1 - t;
+              const px = mt * mt * start.x + 2 * mt * t * ccx + t * t * end.x;
+              const py = mt * mt * start.y + 2 * mt * t * ccy + t * t * end.y;
+              const ptRect: Rect = { x: px - 4, y: py - 4, w: 8, h: 8 };
+              for (const [tid, zRect] of zoneById.entries()) {
+                if (tid === ti.fromTeamId || tid === ti.toTeamId) continue;
+                if (rectsOverlap(ptRect, zRect, 2)) penalty += 6;
+              }
+              for (const o of linkObstacles) {
+                if (rectsOverlap(ptRect, o, 2)) penalty += 3;
+              }
+            }
+            return penalty;
+          };
+
           let pickedCurve = candidates[0];
+          let bestPenalty = Infinity;
           for (const cand of candidates) {
             const ccx = (start.x + end.x) / 2 + nx * cand;
             const ccy = (start.y + end.y) / 2 + ny * cand;
             const cmx = 0.25 * start.x + 0.5 * ccx + 0.25 * end.x;
             const cmy = 0.25 * start.y + 0.5 * ccy + 0.25 * end.y;
-            if (isPillClear(cmx, cmy)) {
+            const p = scoreCurveCandidate(ccx, ccy, cmx, cmy);
+            if (p < bestPenalty) {
+              bestPenalty = p;
               pickedCurve = cand;
-              break;
             }
+            if (p === 0) break;
           }
           cx = (start.x + end.x) / 2 + nx * pickedCurve;
           cy = (start.y + end.y) / 2 + ny * pickedCurve;
@@ -2996,6 +3048,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                       dc.h,
                       killedNodeId === dc.id,
                       latencySpikeNodeId === dc.id,
+                      theme,
                       onToggleKillNode,
                       onToggleLatencySpike
                     )}
@@ -3321,6 +3374,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                           item.rect.h,
                           killedNodeId === item.id,
                           latencySpikeNodeId === item.id,
+                          theme,
                           onToggleKillNode,
                           onToggleLatencySpike
                         )}
@@ -3515,6 +3569,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                     rect.h,
                     killedNodeId === service.id,
                     latencySpikeNodeId === service.id,
+                    theme,
                     onToggleKillNode,
                     onToggleLatencySpike
                   )}
@@ -4055,6 +4110,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                       56,
                       killedNodeId === dn.id,
                       latencySpikeNodeId === dn.id,
+                      theme,
                       onToggleKillNode,
                       onToggleLatencySpike
                     )}

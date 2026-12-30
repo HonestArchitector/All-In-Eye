@@ -5,6 +5,31 @@ All notable changes to **All In Eye (AINE)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-30
+
+### Design Workbench: Blank Boards & Reusable Templates
+- **Standalone Blank / Design Boards:** Create isolated architecture boards directly via **`+ New Blank Board`** (no live telemetry or cluster required), fork from live topology, or import/export full JSON snapshots (`Import Board (.json)`), styled identically to the main system map.
+- **Built-in & Custom Templates:** Added 4 starter Pattern Templates (`Microservice + PG + Redis`, `Transactional Outbox + Kafka`, `API Gateway + BFF + 2 Services`, `Event-Driven Saga`), reusable custom **`My Templates`** (capture from full board or multi-selection normalized to `(0, 0)`), and portable Team Topologies **`Presets`**.
+
+### Miro-Style Canvas Authoring
+- **Drag-Port-to-Spawn:** Drag a connection from any node port onto empty canvas space to open the **`Spawn & Connect`** popover and atomically create + wire the new node or container.
+- **Container Resize & Drag-to-Reparent:** Added bottom-right corner resize handles on draft containers (16px grid snap with automatic minimum-bounds floor so child nodes are never clipped) and drag-to-reparent for non-service resource nodes (auto-expanding container bounds on drop or detaching outside).
+- **Multi-Select & Floating Bulk Action Bar:** Added `Shift+Click` and `Shift+Drag` marquee selection (preserving plain drag as pan), synchronized group move (avoiding double-shifting children inside selected containers), `Delete`/`Backspace`, and the floating Bulk Action Bar (`Save Template`, `Assign to Team…`, `Delete`, `Clear`).
+
+### Interactive & Animated Stress-Test & Chaos Simulator (Zero-AI)
+- **Visual Traffic & Fault Telemetry:** Added SVG `<animateMotion>` traffic particles scaled to edge RPS, hover path emphasis, pulsing critical/degraded halos, card utilization bars, `KILLED` hatching, and inline `+ms` latency spike badges.
+- **Interactive Controls & On-Canvas Chaos:** Added hover chaos pills (`KILL` / `UP`, `+500ms` / `0ms`) styled for both Dark and Light themes, Load RPS slider + presets (`100`, `500`, `1k`, `2.5k`, `5k`), clickable Ramp-Up sparkline with `0.5×` / `1×` / `2×` playback speed, and clickable cascade chips.
+- **`Pin Baseline` (`Before → After`) Loop:** Pin any simulation run to track live deltas for Breaking Point RPS, Max P95 Latency, Max Error Rate, and verdict (`Improved` / `Regressed` / `Same`), prioritizing regression detection so status/latency/error spikes are never masked by small breaking-point jitter.
+- **Strictly Zero-AI UI:** Removed `AI Brief` buttons from the Stress-Test and Team Topologies panels while preserving headless text formatter helpers in the SDK for optional AI/MCP integrations.
+
+### Team Topologies, Board Diff & Embeddable Lab Kit
+- **Team Topologies & Conway's Law Mode:** Added `Stream-Aligned`, `Platform`, `Enabling`, and `Complicated Subsystem` ownership zones, obstacle-aware `X-as-a-Service`, `Collaboration`, and `Facilitating` link routing (scoring sampled quadratic Bezier points around intermediate zones and pills), direct canvas **`+ Lasso Team`** creation, corner resize handles to reassign enclosed members, `Conway & Load` diagnostics, and `Sync from Owners`.
+- **`Board ↔ Board Diff`:** Compare `Live ↔ Board`, `Board A ↔ Board B`, or `Release → Live` with structural finding deltas and estimated Breaking Point RPS changes.
+- **Private `@all-in-eye/lab-kit` v0.2.0:** Scoped `.aine-lab-root` CSS workbench package exposing `ArchitectureWorkbench` (4 modes: `edit`, `diff`, `stress`, `teams`), `PinnedStressBaseline`, `StressBaselineDelta`, `createPinnedBaseline`, `computeStressBaselineDelta`, `captureObjectTemplateFromSelection`, and Team Topologies utilities under private Dual-License / AGPL-3.0 (`SEE LICENSE IN LICENSE`).
+
+### Documentation & Visual Showcase
+- Updated `README.md` and `packages/lab-kit/README.md` with full Design Workbench documentation, shortcuts, SDK export matrix, and new Dark-theme showcase screenshots (`blank-board-authoring.png`, `stress-test-mode.png`, `team-topologies-mode.png`).
+
 ## [1.1.0] - 2026-12-28
 
 ### Real-Cluster Graph & Database Fidelity

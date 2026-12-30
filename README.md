@@ -35,8 +35,9 @@ Engineering leads and architects managing dozens of services usually run into th
 
 1. **Living System & Ownership Map (Read-Only):** Automatically discover services, dependencies, and infrastructure sub-resources from `docker-compose.yml`, Kubernetes YAML, read-only pull scrapers, and OpenTelemetry/Grafana Beyla traffic — paired with real team ownership (`CODEOWNERS`, Backstage `catalog-info.yaml`, and locked `Service.Owner` overrides). Optional live edge **RED metrics** (`Avg/P95 Latency`, `RPS`, `Error Rate %`) and the in-map **Observability Hub** bring runtime health straight onto the same map.
 2. **Evidence-Backed Structural Risks:** Surface objective architectural findings directly on the topology — **shared DB tables**, **distributed cycles**, **orphan topics/queues**, and **high blast radius** — before hidden coupling blocks releases or widens outages.
-3. **Editable `As-Is → To-Be` Planning Boards:** Fork the read-only Live map into isolated planning boards to model and discuss real changes — breaking up a monolith, reshaping or expanding service boundaries, or reassigning team ownership — with review comments and approval statuses (`Draft → In Review → Approved`). Works **100% without Iris**; edit and annotate nodes and edges directly on the board.
-4. **Progress Tracking & Reporting Without Manual Redrawing:** See how the live system changes over time with **`Release Diff`**, the in-UI **`Change Feed`**, automated **`aine-pr`** Pull Request diffs, opt-in **`Weekly Drift Digest`** webhooks, and clean **`SVG` / `PNG (2×)` / `Mermaid`** exports ready for architecture reviews, leadership reports, and presentations.
+3. **Editable `As-Is → To-Be` Planning & Blank Design Boards:** Fork the read-only Live map into isolated planning boards — or start from a **Blank Board** and built-in pattern templates — to model and discuss real changes with review comments, approval statuses (`Draft → In Review → Approved`), and **`Board ↔ Board Diff`**. Works **100% without Iris**; edit and annotate nodes, containers, and edges directly on the board with Miro-style authoring gestures.
+4. **Zero-AI Stress-Test, Chaos & Team Topologies:** Test architectural trade-offs right on the canvas with a deterministic, animated **Stress-Test & Chaos Simulator** (traffic particles, `KILL`/`UP`, `+500ms`/`0ms`, Ramp-Up sparkline, and **Pin Baseline** `Before → After` deltas) and overlay **Team Topologies** ownership zones (`Stream-Aligned`, `Platform`, `Enabling`, `Complicated Subsystem`) with Conway's Law and Cognitive Load checks — **zero AI, zero backend load generators required**.
+5. **Progress Tracking & Reporting Without Manual Redrawing:** See how the live system changes over time with **`Release Diff`**, the in-UI **`Change Feed`**, automated **`aine-pr`** Pull Request diffs, opt-in **`Weekly Drift Digest`** webhooks, and clean **`SVG` / `PNG (2×)` / `Mermaid`** exports ready for architecture reviews, leadership reports, and presentations.
 
 *Optional extensions:* Connect **`Iris`** (`facts.json`) only when you want double-click code-level drill-down inside a service, and enable **`aine-mcp`** only when you want AI coding assistants to query live topology context. Neither is required to use AINE in full.
 
@@ -133,11 +134,96 @@ flowchart LR
   - **OpenTelemetry & Grafana Beyla (eBPF):** `OTLP/HTTP` (JSON & `application/x-protobuf` + `gzip`) on `:8080/v1/traces`, `/v1/logs`, `/v1/metrics`, plus optional `OTLP/gRPC` (h2c) on `:4317` through an in-memory Batch Aggregator with built-in **PII Scrubbing** (emails, phones, JWTs, API keys).
   - **Declarative & Pure-Go Pull Scrapers:** `docker-compose.yml`, Kubernetes YAML/API, and read-only pull scrapers (`Kafka`, `RabbitMQ`, `PostgreSQL`, `Docker`, `Kubernetes`) with zero external driver bloat.
   - **Manual `+ Connect` Smart Paste Wizard:** Attach read-only **PostgreSQL**, **Kafka**, **RabbitMQ**, and **Redis** sources right from the UI (`Sources ▾ → + Connect Infrastructure` or `⌘K`) in 3 steps — **Smart Paste → Live Probe (≤ 3s) → Attach** — protected by a default-deny SSRF Guard (`internal/netguard`) and **AES-256-GCM** encrypted credentials at rest (see **[Security, Privacy & HA Guide](./docs/SECURITY.md#manual-infrastructure-connections--connect--ssrf-protection)**).
+- **Blank Design Boards, Pattern Templates & `Board ↔ Board Diff`:** Create standalone boards from scratch (`+ New Blank Board`) or fork the Live map (`Fork Live Architecture`) using native map styling, built-in pattern templates, custom reusable Object & Team templates, and side-by-side **`As-Is ↔ To-Be`** comparison (`Live ↔ Board`, `Board A ↔ Board B`, and `Release → Live` snapshots) with structural, heuristics, and Breaking Point RPS deltas.
+- **Miro-Style Canvas Authoring:** Drag from any node port to open the **Spawn & Connect** popover, resize containers with minimum-bounds clamping, drag non-service resources into or out of containers (auto-reparenting and auto-expanding bounds), and multi-select with `Shift+Click` or `Shift+Drag` to reveal the floating **Bulk Action Bar** (`Save Template`, `Assign to Team…`, `Delete`, `Clear`).
+- **Animated Stress-Test & Chaos Simulator (Zero-AI):** Deterministic educational load model with animated SVG traffic particles, hover path emphasis, pulsing critical/degraded halos, utilization bars, on-canvas hover chaos buttons (`KILL` / `UP`, `+500ms` / `0ms`), interactive RPS slider + quick presets (`100`–`5k`), clickable Ramp-Up sparkline with playback speed (`0.5×` / `1×` / `2×`), and **`Pin Baseline`** (`Before → After` comparison). `AI Brief` UI buttons are removed to keep the core 100% Zero-AI; headless formatter helpers remain exported from the SDK for optional AI/MCP workflows.
+- **Team Topologies & Conway's Law Mode:** Draw `Stream-Aligned`, `Platform`, `Enabling`, and `Complicated Subsystem` ownership zones directly on the map (`+ Lasso Team` or `Shift+Drag`) and drag zone corner handles to resize and reassign members. Routes `X-as-a-Service`, `Collaboration`, and `Facilitating` links around nodes and pills while surfacing cross-team shared DBs, high cross-team coupling, and objective Cognitive Load counts.
 - **Objective Architectural Findings (No Subjective Grades):** Toggleable cross-service findings backed by factual evidence — **Shared DB Tables**, **Orphan Topics/Queues**, **Distributed Cycles**, and **High Blast Radius** — alongside a lightweight **Service Catalog**.
 - **Embeddable & Shareable Everywhere:** Safe iframe embed (`/?embed=1`), live server-side SVG (`GET /api/embed/svg`) for READMEs/Backstage/Confluence, read-only board share links with TTL, **`PNG (2x)` / `SVG` / `Mermaid`** exports, and Slack/MS Teams/Telegram/Generic drift & review webhooks.
 - **Weekly Architecture Drift Digest & In-UI Change Feed:** Opt-in neutral, factual weekly summaries sent to **Slack**, **MS Teams**, **Telegram**, or **Generic JSON** webhooks (see `notifications.digest` in [`aine.example.yaml`](./aine.example.yaml)). Inside the UI, browse recent live drift and snapshot deltas in **`Explorer → Changes`**, open the **Architecture Digest Preview** modal via **`Preview Digest`**, spot pending changes via the subtle drift indicator dot on **`Diff`**, and share validated deep links (`?workspace=...&diffFrom=...`) with zero TopBar clutter.
 - **Local Auth & Multi-User Planning Boards:** Optional opt-in Local Auth (`auth.localAuth.enabled: true` or `AINE_LOCAL_AUTH=1`) with first-admin bootstrap, single-use expiring invite links, `PBKDF2-HMAC-SHA256` hashing, CSRF-protected `HttpOnly` sessions, and **Multi-user Boards Phase 1** (live presence avatars, advisory soft edit locks, optimistic `revision` conflicts with **Reload / Fork**, and non-clobbering canvas comment pins).
 - **Production-Hardened Out of the Box:** Non-root Docker image (`10001:10001`), CORS & embed allowlists, Security Headers, per-IP Rate Limiter, SHA-256 hashed DB API tokens, immutable Audit Log, `/healthz`, `/readyz`, `/metrics` (Prometheus), `log/slog` JSON logs, PostgreSQL HA Leader Election (`pg_try_advisory_lock`), versioned migrations, and Retention/TTL cleanup.
+
+---
+
+## Design Workbench: Blank Boards, Stress-Test & Team Topologies
+
+Beyond live discovery, AINE includes a **100% deterministic, Zero-AI architecture workbench** where teams design greenfield systems from scratch, validate failure modes before writing code, map team boundaries, and compare `As-Is ↔ To-Be` options directly on the same SVG canvas.
+
+```mermaid
+flowchart LR
+    Start["Live Map Fork or<br/>+ New Blank Board"] --> Author["Miro-Style Authoring<br/>(Spawn & Connect, Templates,<br/>Resize, Reparent, Bulk Bar)"]
+    Author --> Stress["Stress-Test & Chaos<br/>(RPS Slider, Ramp-Up,<br/>KILL / +500ms, Pin Baseline)"]
+    Author --> Teams["Team Topologies<br/>(Lasso Zones, XaaS / Collab /<br/>Facilitating, Conway & Load)"]
+    Stress --> Diff["Board <-> Board Diff<br/>(Nodes, Findings &<br/>Breaking Point RPS Delta)"]
+    Teams --> Diff
+```
+
+| Blank Design Board (Authoring & Inspector) | Animated Stress-Test & `Pin Baseline` | Team Topologies (`XaaS`, `Collab`, `Facilitating`) |
+| :---: | :---: | :---: |
+| ![Blank Design Board Authoring](./docs/assets/blank-board-authoring.png) | ![Animated Stress-Test and Chaos Mode](./docs/assets/stress-test-mode.png) | ![Team Topologies Mode](./docs/assets/team-topologies-mode.png) |
+| *Standalone Blank Board with native card styling, container resize handles, connection ports, and Simulation Profile inspector.* | *Live utilization bars, `KILL`/`+500ms` hover chaos pills, RPS slider + presets, cascade banner, and `Before → After` `Regressed` delta strip.* | *Colored team zones with corner resize handles, obstacle-aware `XaaS`/`Collab`/`Facilitating` arcs, and the Interactions panel.* |
+
+### Blank / Design Boards & Reusable Templates
+
+- **Standalone Design Boards:** Choose **`+ New Blank Board`** from the top-left board switcher (no live telemetry or cluster required) or **`Fork Live Architecture`** to branch from your current system map. Standalone boards share the exact native card, container, and obstacle-aware orthogonal routing style of the main map, and support full JSON import/export (`Import Board (.json)`).
+- **4 Built-In Pattern Templates (`T`):** Drop ready-made architectural fragments without overlapping existing objects:
+  - **Microservice + PG + Redis** (API service, PostgreSQL table, Redis cache)
+  - **Transactional Outbox + Kafka** (producer, `outbox_events` table, CDC relay, Kafka topic, consumer)
+  - **API Gateway + BFF + 2 Services** (edge routing with HTTPS and gRPC links)
+  - **Event-Driven Saga** (orchestrator coordinating two workers over Kafka)
+- **Custom User Templates (`My Templates` & Team `Presets`):** Save an entire board or a **multi-selected fragment** (`Save Template` in the Bulk Action Bar) as a reusable Object Template with coordinates normalized to `(0, 0)` and automatic ID remapping on insert. In **Teams** mode, save and reapply portable Team Topologies presets under **`Presets`** (matched by case-insensitive service and resource names).
+
+### Miro-Style Canvas Authoring
+
+| Gesture / Control | What It Does |
+| :--- | :--- |
+| **Drag-Port-to-Spawn** | Drag a connection from any node port onto empty canvas space to open the **Spawn & Connect** popover (`Service`, `Table`, `Topic`, `Queue`, `Cache`, `PostgreSQL`, `Redis`, `Kafka` — filtered by `allowedPalette` when embedded). Dropping creates the object and wires an inferred edge automatically. |
+| **Container Resize Handle** | Drag a container's bottom-right corner handle to resize it; minimum bounds clamp automatically so child nodes are never clipped. |
+| **Drag-to-Reparent** | Drop any non-service resource node (`table`, `topic`, `queue`, `cache`, `endpoint`, `database`) into a container to attach it (auto-expanding container bounds if needed) or drag it outside to detach. `service` nodes keep their container unchanged. |
+| **`Shift+Click` / `Shift+Drag` Multi-Select** | Hold `Shift` and click draft objects — or drag a marquee box on the canvas (normal drag remains pan) — to select multiple items. When 2+ items are selected, the floating **Bulk Action Bar** appears with **`Save Template`**, **`Assign to Team…`** (when teams exist), **`Delete`**, and **`Clear`**. Moving any selected item drags the whole group without double-shifting child resources inside selected containers. |
+
+<details>
+<summary>Board Editor Keyboard Shortcuts</summary>
+
+| Key | Tool / Action |
+| :---: | :--- |
+| `V` | Select & Move (Pan) |
+| `S` | Place Service |
+| `G` | Place Container / Group (`PostgreSQL`, `Kafka`, `Redis`, `RabbitMQ`, `MySQL`, `MongoDB`, `HTTP / External`, `Domain`) |
+| `R` | Place Resource (`Table`, `Topic`, `Queue`, `Cache`, `Endpoint`, `Database`) |
+| `C` | Connect nodes (or drag from any node port) |
+| `N` | Place Architectural Note |
+| `M` | Drop Comment Pin *(on collaborative boards)* |
+| `T` | Open Pattern Templates & `My Templates` popover |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / Redo *(also `Ctrl+Y`)* |
+| `Esc` | Deselect / close active popover |
+
+</details>
+
+### Interactive & Animated Stress-Test & Chaos Simulator (Zero-AI)
+
+Toggle **`Stress`** in the top lens bar to run a deterministic **educational / estimated load model** directly in the browser — built to surface architectural trade-offs (`readWriteRatio`, `Cold Start` / thundering herd, `Retry Storm` amplification, and broker `Queue Consumer Lag`) without pretending to replace production load testing (k6/Locust).
+
+- **Live Traffic Visualization:** Animated SVG `<animateMotion>` particles scale in count and speed with edge RPS, paired with **hover path emphasis** (dimming unrelated edges when hovering a node), **pulsing critical/degraded halos**, card **utilization bars**, `KILLED` hatching, and inline `+ms` latency spike badges. *(Respects `prefers-reduced-motion`.)*
+- **On-Canvas Hover Chaos Pills:** Hover any node in Stress mode to trigger **`KILL` / `UP`** (simulate outage & cascade) or **`+500ms` / `0ms`** (inject/clear a latency spike) without leaving the canvas.
+- **Interactive Controls:** Switch between **Instant** and **Ramp-Up** modes; scrub the **Load** RPS slider or click quick presets (`100`, `500`, `1k`, `2.5k`, `5k`); tweak `R/W` ratio, **Cold Start**, and **Retry Storm**; jump straight to the estimated **Breaking Point RPS**; or click **Ramp-Up sparkline bars** to scrub frames with **`0.5×` / `1×` / `2×`** playback speed. Click bottleneck or cascade chips (`↳ node`) to focus affected nodes.
+- **`Pin Baseline` (`Before → After` Loop):** Click **`Pin Baseline`** (then **`Re-pin`** / **`Unpin`**) to lock the current run's Breaking Point RPS, Max P95 Latency, Max Error Rate, and status. Edit your board, then view live deltas and an automatic **`Improved` / `Regressed` / `Same`** verdict directly inside the comparison strip.
+
+> [!NOTE]
+> **100% Zero-AI core:** All **`AI Brief`** UI buttons have been removed from the Stress-Test and Team Topologies panels so every interactive control stays strictly deterministic with zero LLM dependency. Headless text formatter helpers (`formatStressBriefForAI`, `formatTeamTopologiesBriefForAI`, `formatChallengeResultForAI`) remain exported from the SDK for optional AI/MCP workflows.
+
+### Team Topologies & Conway's Law Mode
+
+Toggle **`Teams`** in the top lens bar to visualize organizational ownership alongside system architecture:
+
+- **4 Team Types & 3 Interaction Modes:** Group services and resources into **`Stream-Aligned`**, **`Platform`**, **`Enabling`**, and **`Complicated Subsystem`** zones, and connect them with **`Collaboration`**, **`X-as-a-Service`**, and **`Facilitating`** interactions routed around nodes, edge pills, and overlapping zones.
+- **Direct Canvas Authoring:** Click **`+ Lasso Team`** (or hold **`Shift+Drag`** on the canvas in Teams mode) to enclose nodes and create a team straight from the popover. Drag the **corner resize handle** of any team zone to resize its boundary and automatically reassign enclosed services and resources.
+- **Conway's Law & Cognitive Load (`Conway & Load` tab):** Surface **Cross-Team Shared DBs**, **High Cross-Team Coupling** mismatches (clicking a finding focuses the affected node or team), and objective **Cognitive Load** counts (`Svcs`, `Res`, and `X-Team Deps` with outgoing `↗` / incoming `↙` split). Use **`Sync from Owners`** when `CODEOWNERS` or Backstage `catalog-info.yaml` metadata is present.
+
+### `Board ↔ Board Diff` (`As-Is ↔ To-Be`)
+
+Open **`Diff`** in the top bar to compare any two states under **`Compare Boards / Live`** — **`Live ↔ Board`**, **`Board A ↔ Board B`**, or **`Release → Live`** snapshots — with a one-click swap control and a quick `Live → <Board>` shortcut. Diff mode highlights added, removed, and unchanged nodes/edges on the canvas while summarizing deltas for **Shared DB Tables**, **Distributed Cycles**, **Orphan Resources**, and estimated **Breaking Point RPS**.
 
 ---
 

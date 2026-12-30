@@ -355,5 +355,17 @@ describe("stressSimulator", () => {
     );
     assert.equal(regressedDelta.verdict, "regressed");
     assert.equal(regressedDelta.breakingPointDelta, -550);
+
+    // Regression: tiny positive BP jitter (+2 RPS) must NOT mask status/P95/error spikes as "improved".
+    const healthyAtLowRps = runStressTest(topo, baseScenario({ targetRps: 200, readWriteRatio: 0.9 }));
+    const criticalAtHighRps = runStressTest(topo, baseScenario({ targetRps: 900, readWriteRatio: 0.9 }));
+    const maskedRegression = computeStressBaselineDelta(
+      createPinnedBaseline("Low RPS", healthyAtLowRps, 731),
+      criticalAtHighRps,
+      733
+    );
+    assert.equal(maskedRegression.verdict, "regressed");
+    assert.equal(maskedRegression.breakingPointDelta, 2);
+    assert.ok(maskedRegression.errorRateDelta > 0 || maskedRegression.p95DeltaMs > 0);
   });
 });

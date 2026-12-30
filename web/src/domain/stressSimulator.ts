@@ -1427,24 +1427,31 @@ export function computeStressBaselineDelta(
   const statusDiff =
     statusRank[currentReport.overallStatus] - statusRank[baseline.overallStatus];
 
-  let verdict: "improved" | "regressed" | "unchanged" = "unchanged";
-  if (
-    (breakingPointDelta !== null && breakingPointDelta > 0) ||
-    statusDiff < 0 ||
-    ((errorRateDelta <= -1 || p95DeltaMs <= -5) &&
-      errorRateDelta < 1 &&
-      p95DeltaMs < 5 &&
-      (breakingPointDelta === null || breakingPointDelta >= 0) &&
-      statusDiff <= 0)
-  ) {
-    verdict = "improved";
-  } else if (
-    (breakingPointDelta !== null && breakingPointDelta < 0) ||
+  const hasRegression =
     statusDiff > 0 ||
     errorRateDelta >= 1 ||
-    p95DeltaMs >= 5
-  ) {
+    p95DeltaMs >= 5 ||
+    (breakingPointDelta !== null && breakingPointDelta < 0);
+  const hasImprovement =
+    statusDiff < 0 ||
+    errorRateDelta <= -1 ||
+    p95DeltaMs <= -5 ||
+    (breakingPointDelta !== null && breakingPointDelta > 0);
+
+  let verdict: "improved" | "regressed" | "unchanged" = "unchanged";
+  if (hasRegression && !hasImprovement) {
     verdict = "regressed";
+  } else if (hasImprovement && !hasRegression) {
+    verdict = "improved";
+  } else if (hasRegression && hasImprovement) {
+    // Mixed deltas: degraded/critical status, error spikes, or latency spikes outweigh minor BP jitter.
+    if (statusDiff > 0 || errorRateDelta >= 1 || p95DeltaMs >= 5) {
+      verdict = "regressed";
+    } else if (statusDiff < 0 || errorRateDelta <= -1 || p95DeltaMs <= -5) {
+      verdict = "improved";
+    } else {
+      verdict = "unchanged";
+    }
   }
 
   return {
