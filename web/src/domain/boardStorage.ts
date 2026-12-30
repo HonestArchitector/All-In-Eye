@@ -1,4 +1,5 @@
 import type {
+  DatastoreRole,
   DraftContainer,
   DraftContainerKind,
   DraftEdge,
@@ -28,7 +29,10 @@ const MAX_TEAM_INTERACTIONS = 500;
 
 const SAFE_COLOR_HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const SAFE_COLOR_VAR_RE = /^var\(--aine-[a-z0-9-]+\)$/;
+const SAFE_META_TOKEN_RE = /^[a-zA-Z0-9._:-]+$/;
 const FORBIDDEN_POS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+const VALID_DATASTORE_ROLES = new Set<DatastoreRole>(["primary", "replica"]);
 
 const VALID_TEAM_KINDS = new Set<TeamKind>([
   "stream-aligned",
@@ -65,7 +69,14 @@ const VALID_NODE_KINDS = new Set<DraftNodeKind>([
   "database",
 ]);
 
-const VALID_EDGE_KINDS = new Set<EdgeKind>(["db", "cache", "queue", "http", "depends_on"]);
+const VALID_EDGE_KINDS = new Set<EdgeKind>([
+  "db",
+  "cache",
+  "queue",
+  "http",
+  "depends_on",
+  "replication",
+]);
 const VALID_EDGE_DIRECTIONS = new Set<EdgeDirection>(["out", "in", "both"]);
 
 const VALID_BOARD_STATUSES = new Set<NonNullable<DraftOverlay["status"]>>([
@@ -94,6 +105,20 @@ function isFiniteNumber(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }
 
+function sanitizePresetId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64 || !SAFE_META_TOKEN_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+function sanitizeZone(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 32 || !SAFE_META_TOKEN_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
 function sanitizeSimProfile(raw: unknown): NodeSimProfile | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
@@ -109,6 +134,18 @@ function sanitizeSimProfile(raw: unknown): NodeSimProfile | undefined {
   }
   if (isFiniteNumber(obj.cacheHitRate) && obj.cacheHitRate >= 0 && obj.cacheHitRate <= 1) {
     out.cacheHitRate = obj.cacheHitRate;
+  }
+  if (isFiniteNumber(obj.shards) && obj.shards >= 1) {
+    out.shards = Math.min(256, Math.floor(obj.shards));
+  }
+  if (isFiniteNumber(obj.hotShardSkew) && obj.hotShardSkew >= 0 && obj.hotShardSkew <= 1) {
+    out.hotShardSkew = obj.hotShardSkew;
+  }
+  if (isFiniteNumber(obj.readRatio) && obj.readRatio >= 0 && obj.readRatio <= 1) {
+    out.readRatio = obj.readRatio;
+  }
+  if (typeof obj.role === "string" && VALID_DATASTORE_ROLES.has(obj.role as DatastoreRole)) {
+    out.role = obj.role as DatastoreRole;
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -130,6 +167,8 @@ function normalizeContainers(raw: unknown): DraftContainer[] {
     if (!isFiniteNumber(c.x) || !isFiniteNumber(c.y) || !isFiniteNumber(c.w) || !isFiniteNumber(c.h)) {
       continue;
     }
+    const presetId = sanitizePresetId(c.presetId);
+    const zone = sanitizeZone(c.zone);
     const simProfile = sanitizeSimProfile(c.simProfile);
     out.push({
       id,
@@ -139,6 +178,8 @@ function normalizeContainers(raw: unknown): DraftContainer[] {
       y: c.y,
       w: Math.max(40, c.w),
       h: Math.max(32, c.h),
+      ...(presetId ? { presetId } : {}),
+      ...(zone ? { zone } : {}),
       ...(simProfile ? { simProfile } : {}),
     });
   }
@@ -160,6 +201,8 @@ function normalizeNodes(raw: unknown): DraftNode[] {
         : null;
     if (!id || !name || !kind) continue;
     if (!isFiniteNumber(n.x) || !isFiniteNumber(n.y)) continue;
+    const presetId = sanitizePresetId(n.presetId);
+    const zone = sanitizeZone(n.zone);
     const simProfile = sanitizeSimProfile(n.simProfile);
     out.push({
       id,
@@ -170,6 +213,8 @@ function normalizeNodes(raw: unknown): DraftNode[] {
         : {}),
       x: n.x,
       y: n.y,
+      ...(presetId ? { presetId } : {}),
+      ...(zone ? { zone } : {}),
       ...(simProfile ? { simProfile } : {}),
     });
   }

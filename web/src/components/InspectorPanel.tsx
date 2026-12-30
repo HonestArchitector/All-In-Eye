@@ -382,13 +382,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
     onChange: (next: NodeSimProfile | undefined) => void,
     idPrefix = "sim"
   ) => {
-    const updateField = (key: keyof NodeSimProfile, raw: string) => {
+    type NumericBaseSimKey = "capacityRps" | "baseLatencyMs" | "replicas" | "cacheHitRate";
+    const updateField = (key: NumericBaseSimKey, raw: string) => {
       const value = parseOptionalNumber(raw);
       const next: NodeSimProfile = { ...(profile ?? {}) };
       if (value === undefined) {
         delete next[key];
       } else {
-        const bounds: Record<keyof NodeSimProfile, [number, number]> = {
+        const bounds: Record<NumericBaseSimKey, [number, number]> = {
           capacityRps: [10, 50_000],
           baseLatencyMs: [1, 10_000],
           replicas: [1, 64],

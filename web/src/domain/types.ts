@@ -18,7 +18,7 @@ export type ResourceKind =
   | "endpoint"
   | "database";
 
-export type EdgeKind = "db" | "cache" | "queue" | "http" | "depends_on";
+export type EdgeKind = "db" | "cache" | "queue" | "http" | "depends_on" | "replication";
 export type EdgeDirection = "out" | "in" | "both";
 
 export interface ServiceCatalog {
@@ -92,11 +92,32 @@ export interface NodePosition {
   y: number;
 }
 
+export type NodeArchetype =
+  | "entry"
+  | "edge_cache"
+  | "router"
+  | "compute"
+  | "datastore"
+  | "broker";
+
+export type ArchitectureLayer =
+  | "edge"
+  | "routing"
+  | "compute"
+  | "storage"
+  | "async";
+
+export type DatastoreRole = "primary" | "replica";
+
 export interface NodeSimProfile {
   capacityRps?: number;
   baseLatencyMs?: number;
   replicas?: number;
-  cacheHitRate?: number; // 0..1 (relevant for cache/redis nodes)
+  cacheHitRate?: number; // 0..1 (relevant for cache/redis/cdn nodes)
+  shards?: number; // >= 1 (relevant for sharded datastores)
+  hotShardSkew?: number; // 0..1 fraction of traffic hitting the hottest shard (0 = uniform)
+  readRatio?: number; // 0..1 optional node-level read ratio override
+  role?: DatastoreRole; // "primary" | "replica" for replication topologies
 }
 
 export type DraftContainerKind = ContainerKind | "domain";
@@ -111,6 +132,8 @@ export interface DraftContainer {
   y: number;
   w: number;
   h: number;
+  presetId?: string;
+  zone?: string;
   simProfile?: NodeSimProfile;
 }
 
@@ -121,6 +144,8 @@ export interface DraftNode {
   containerId?: string;
   x: number;
   y: number;
+  presetId?: string;
+  zone?: string;
   simProfile?: NodeSimProfile;
 }
 
@@ -339,7 +364,10 @@ export type HeuristicKind =
   | "high_blast_radius"
   | "unowned_service"
   | "cross_team_shared_db"
-  | "high_cross_team_coupling";
+  | "high_cross_team_coupling"
+  | "single_point_of_failure"
+  | "hot_shard_risk"
+  | "single_az_exposure";
 
 export type ConfidenceLevel = "high" | "medium" | "low";
 
@@ -666,6 +694,7 @@ export type StressScenarioKind =
 
 export interface StressChaosConfig {
   killedNodeIds: string[];
+  killedZones?: string[];
   latencySpikeNodeIds: Record<string, number>;
   latencySpikeEdgeIds?: Record<string, number>;
 }

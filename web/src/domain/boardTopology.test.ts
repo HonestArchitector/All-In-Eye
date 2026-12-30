@@ -28,6 +28,22 @@ describe("boardTopology", () => {
     assert.equal(inferDraftEdgeKind({ id: "e", from: "a", to: "b" }, undefined, "redis"), "cache");
     assert.equal(inferDraftEdgeKind({ id: "e", from: "a", to: "b", protocol: "PostgreSQL" }), "db");
     assert.equal(inferDraftEdgeKind({ id: "e", from: "a", to: "b", protocol: "Kafka" }), "queue");
+    assert.equal(
+      inferDraftEdgeKind({ id: "e", from: "a", to: "b", kind: "replication" }, "database"),
+      "replication"
+    );
+    assert.equal(
+      inferDraftEdgeKind({ id: "e", from: "a", to: "b", protocol: "WAL replication" }, "database"),
+      "replication"
+    );
+    assert.equal(
+      inferDraftEdgeKind({ id: "e", from: "a", to: "b", label: "replication" }, "database"),
+      "replication"
+    );
+    assert.equal(
+      inferDraftEdgeKind({ id: "e", from: "a", to: "b", label: "reply" }, "service"),
+      "http"
+    );
     assert.equal(inferDraftEdgeKind({ id: "e", from: "a", to: "b" }), "http");
   });
 

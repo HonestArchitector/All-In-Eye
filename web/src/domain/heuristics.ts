@@ -55,6 +55,12 @@ export function formatHeuristicKindLabel(kind: HeuristicKind): string {
       return "Cross-Team Shared DB";
     case "high_cross_team_coupling":
       return "Cross-Team Coupling";
+    case "single_point_of_failure":
+      return "Single Point of Failure";
+    case "hot_shard_risk":
+      return "Hot Shard Risk";
+    case "single_az_exposure":
+      return "Single-AZ Exposure";
   }
 }
 

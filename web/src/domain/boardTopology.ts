@@ -57,6 +57,12 @@ export function inferDraftEdgeKind(
 ): EdgeKind {
   if (edge.kind) return edge.kind;
 
+  const proto = (edge.protocol ?? "").toLowerCase();
+  const label = (edge.label ?? "").toLowerCase();
+  if (/\brepl(?:ica|icate|ication)?\b/.test(proto) || /\brepl(?:ica|icate|ication)?\b/.test(label)) {
+    return "replication";
+  }
+
   if (targetNodeKind === "table" || targetNodeKind === "database") return "db";
   if (targetNodeKind === "cache") return "cache";
   if (targetNodeKind === "topic" || targetNodeKind === "queue") return "queue";
@@ -69,7 +75,6 @@ export function inferDraftEdgeKind(
   if (targetContainerKind === "kafka" || targetContainerKind === "rabbitmq") return "queue";
   if (targetContainerKind === "http") return "http";
 
-  const proto = (edge.protocol ?? "").toLowerCase();
   if (proto.includes("postgres") || proto.includes("mysql") || proto.includes("mongo") || proto.includes("sql")) {
     return "db";
   }

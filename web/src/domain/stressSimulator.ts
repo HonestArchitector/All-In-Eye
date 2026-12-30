@@ -9,6 +9,7 @@ import {
   isDbKind,
   resolveProfile,
   sanitizeNonNeg,
+  type ResolvedNodeSimProfile,
 } from "./stressProfiles.ts";
 import type {
   ContainerKind,
@@ -55,7 +56,7 @@ interface NodeInfo {
   isCache: boolean;
   isDb: boolean;
   isBroker: boolean;
-  profile: Required<NodeSimProfile>;
+  profile: ResolvedNodeSimProfile;
   effectiveCapacityRps: number;
 }
 

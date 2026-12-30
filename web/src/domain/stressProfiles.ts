@@ -1,11 +1,19 @@
 import type {
   ContainerKind,
+  DatastoreRole,
   DraftOverlay,
   NodeSimProfile,
   StressEdgeMeta,
 } from "./types.ts";
 
-export const DEFAULT_SIM_PROFILES: Record<string, Required<NodeSimProfile>> = {
+export type ResolvedNodeSimProfile = Required<
+  Pick<NodeSimProfile, "capacityRps" | "baseLatencyMs" | "replicas" | "cacheHitRate">
+> &
+  Pick<NodeSimProfile, "shards" | "hotShardSkew" | "readRatio" | "role">;
+
+const VALID_ROLES = new Set<DatastoreRole>(["primary", "replica"]);
+
+export const DEFAULT_SIM_PROFILES: Record<string, ResolvedNodeSimProfile> = {
   service: { capacityRps: 600, baseLatencyMs: 18, replicas: 2, cacheHitRate: 0 },
   postgres: { capacityRps: 400, baseLatencyMs: 25, replicas: 1, cacheHitRate: 0 },
   mysql: { capacityRps: 400, baseLatencyMs: 25, replicas: 1, cacheHitRate: 0 },
@@ -65,7 +73,7 @@ export function resolveProfile(
   kind: string,
   containerKind: ContainerKind | undefined,
   override?: NodeSimProfile
-): Required<NodeSimProfile> {
+): ResolvedNodeSimProfile {
   const base =
     DEFAULT_SIM_PROFILES[kind] ??
     (containerKind ? DEFAULT_SIM_PROFILES[containerKind] : undefined) ??
@@ -92,7 +100,30 @@ export function resolveProfile(
     override?.cacheHitRate !== undefined && Number.isFinite(override.cacheHitRate)
       ? clamp(override.cacheHitRate, 0, 0.99)
       : base.cacheHitRate;
-  return { capacityRps, baseLatencyMs, replicas, cacheHitRate };
+  const out: ResolvedNodeSimProfile = { capacityRps, baseLatencyMs, replicas, cacheHitRate };
+  if (
+    override?.shards !== undefined &&
+    Number.isFinite(override.shards) &&
+    override.shards >= 1
+  ) {
+    out.shards = Math.min(256, Math.max(1, Math.floor(override.shards)));
+  }
+  if (
+    override?.hotShardSkew !== undefined &&
+    Number.isFinite(override.hotShardSkew)
+  ) {
+    out.hotShardSkew = clamp(override.hotShardSkew, 0, 1);
+  }
+  if (
+    override?.readRatio !== undefined &&
+    Number.isFinite(override.readRatio)
+  ) {
+    out.readRatio = clamp(override.readRatio, 0, 1);
+  }
+  if (override?.role !== undefined && VALID_ROLES.has(override.role)) {
+    out.role = override.role;
+  }
+  return out;
 }
 
 /**

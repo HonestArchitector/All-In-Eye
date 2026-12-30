@@ -135,4 +135,125 @@ describe("boardStorage", () => {
     const huge = " ".repeat(MAX_BOARD_JSON_BYTES + 1);
     assert.throws(() => parseBoardFromJson(huge), /exceeds maximum size/);
   });
+
+  it("round-trips Wave 1 presetId, zone, extended simProfile fields, and replication edge kind", () => {
+    const board: DraftOverlay = {
+      id: "board-v130",
+      name: "High-Load Multi-AZ",
+      mode: "blank",
+      removedEdges: [],
+      addedContainers: [
+        {
+          id: "c:pg-cluster",
+          name: "Orders PG",
+          kind: "postgres",
+          x: 0,
+          y: 0,
+          w: 240,
+          h: 140,
+          presetId: "object-storage",
+          zone: "AZ-1",
+          simProfile: { capacityRps: 2000, shards: 4, hotShardSkew: 0.65, readRatio: 0.8, role: "primary" },
+        },
+      ],
+      addedNodes: [
+        {
+          id: "n:primary",
+          name: "Orders Primary",
+          kind: "database",
+          containerId: "c:pg-cluster",
+          x: 20,
+          y: 20,
+          presetId: "search-index",
+          zone: "AZ-1",
+          simProfile: { shards: 4, hotShardSkew: 0.7, readRatio: 0.3, role: "primary" },
+        },
+        {
+          id: "n:replica",
+          name: "Orders Replica",
+          kind: "database",
+          x: 260,
+          y: 20,
+          zone: "AZ-2",
+          simProfile: { role: "replica", readRatio: 1 },
+        },
+      ],
+      addedEdges: [
+        {
+          id: "e:repl",
+          from: "n:primary",
+          to: "n:replica",
+          kind: "replication",
+          protocol: "WAL replication",
+          label: "async",
+        },
+      ],
+      notes: [],
+    };
+
+    const parsed = parseBoardFromJson(serializeBoardToJson(board));
+    assert.equal(parsed.addedContainers?.[0].presetId, "object-storage");
+    assert.equal(parsed.addedContainers?.[0].zone, "AZ-1");
+    assert.deepEqual(parsed.addedContainers?.[0].simProfile, {
+      capacityRps: 2000,
+      shards: 4,
+      hotShardSkew: 0.65,
+      readRatio: 0.8,
+      role: "primary",
+    });
+    assert.equal(parsed.addedNodes[0].presetId, "search-index");
+    assert.equal(parsed.addedNodes[0].zone, "AZ-1");
+    assert.deepEqual(parsed.addedNodes[0].simProfile, {
+      shards: 4,
+      hotShardSkew: 0.7,
+      readRatio: 0.3,
+      role: "primary",
+    });
+    assert.equal(parsed.addedNodes[1].zone, "AZ-2");
+    assert.equal(parsed.addedNodes[1].simProfile?.role, "replica");
+    assert.equal(parsed.addedEdges[0].kind, "replication");
+  });
+
+  it("strips invalid/out-of-bounds Wave 1 fields while keeping valid ones and legacy v1.2.0 boards", () => {
+    const raw = JSON.stringify({
+      id: "b-sanitize",
+      name: "Sanitize Test",
+      mode: "blank",
+      addedNodes: [
+        {
+          id: "n:1",
+          name: "DB",
+          kind: "database",
+          x: 0,
+          y: 0,
+          presetId: "bad preset <script>",
+          zone: "AZ 1; drop",
+          simProfile: {
+            capacityRps: 500,
+            shards: 0,
+            hotShardSkew: 2,
+            readRatio: -0.1,
+            role: "standby",
+          },
+        },
+        {
+          id: "n:legacy",
+          name: "Legacy Service",
+          kind: "service",
+          x: 10,
+          y: 10,
+        },
+      ],
+      addedEdges: [],
+      notes: [],
+    });
+
+    const parsed = parseBoardFromJson(raw);
+    assert.equal(parsed.addedNodes[0].presetId, undefined);
+    assert.equal(parsed.addedNodes[0].zone, undefined);
+    assert.deepEqual(parsed.addedNodes[0].simProfile, { capacityRps: 500 });
+    assert.equal(parsed.addedNodes[1].presetId, undefined);
+    assert.equal(parsed.addedNodes[1].zone, undefined);
+    assert.equal(parsed.addedNodes[1].simProfile, undefined);
+  });
 });
