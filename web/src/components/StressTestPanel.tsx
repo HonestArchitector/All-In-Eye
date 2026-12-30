@@ -32,6 +32,9 @@ interface StressTestPanelProps {
   onRetryStormChange: (enabled: boolean) => void;
   killedNodeId: string;
   onKilledNodeChange: (nodeId: string) => void;
+  availableZones?: string[];
+  killedZone?: string;
+  onKilledZoneChange?: (zone: string) => void;
   latencySpikeNodeId: string;
   onLatencySpikeNodeChange: (nodeId: string) => void;
   latencySpikeMs: number;
@@ -76,6 +79,9 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
   onRetryStormChange,
   killedNodeId,
   onKilledNodeChange,
+  availableZones,
+  killedZone = "",
+  onKilledZoneChange,
   latencySpikeNodeId,
   onLatencySpikeNodeChange,
   latencySpikeMs,
@@ -356,7 +362,7 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
               <select
                 id="aie-stress-kill-node"
                 name="stressKilledNode"
-                className="stress-input"
+                className={`stress-input ${killedNodeId ? "stress-input-chaos-active" : ""}`}
                 value={killedNodeId}
                 onChange={(e) => onKilledNodeChange(e.target.value)}
               >
@@ -369,12 +375,43 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
               </select>
             </label>
 
+            <label className="stress-field stress-field-az" htmlFor="aie-stress-kill-az">
+              <span className="muted">Chaos: Kill AZ</span>
+              {!availableZones || availableZones.length === 0 ? (
+                <select
+                  id="aie-stress-kill-az"
+                  name="stressKilledZone"
+                  className="stress-input"
+                  value=""
+                  disabled
+                  title="Assign a Failure Zone (AZ) in the node or container inspector to simulate AZ outages."
+                >
+                  <option value="">No AZs set</option>
+                </select>
+              ) : (
+                <select
+                  id="aie-stress-kill-az"
+                  name="stressKilledZone"
+                  className={`stress-input ${killedZone ? "stress-input-chaos-active" : ""}`}
+                  value={killedZone}
+                  onChange={(e) => onKilledZoneChange?.(e.target.value)}
+                >
+                  <option value="">None</option>
+                  {availableZones.map((zone) => (
+                    <option key={zone} value={zone}>
+                      {zone}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </label>
+
             <label className="stress-field" htmlFor="aie-stress-spike-node">
               <span className="muted">Latency Spike</span>
               <select
                 id="aie-stress-spike-node"
                 name="stressLatencySpikeNode"
-                className="stress-input"
+                className={`stress-input ${latencySpikeNodeId ? "stress-input-chaos-active" : ""}`}
                 value={latencySpikeNodeId}
                 onChange={(e) => onLatencySpikeNodeChange(e.target.value)}
               >
@@ -403,6 +440,24 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
                 <option value={1000}>+1000 ms</option>
               </select>
             </label>
+
+            {(killedNodeId || killedZone || latencySpikeNodeId) && (
+              <button
+                type="button"
+                className="btn btn-sm stress-clear-chaos-btn"
+                onClick={() => {
+                  if (killedNodeId) onKilledNodeChange("");
+                  if (killedZone) onKilledZoneChange?.("");
+                  if (latencySpikeNodeId) {
+                    onLatencySpikeNodeChange("");
+                    onLatencySpikeMsChange(0);
+                  }
+                }}
+                title="Clear all active chaos faults (killed node, killed AZ, latency spike)"
+              >
+                Clear Chaos
+              </button>
+            )}
           </div>
         </>
       )}
@@ -521,6 +576,18 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
       )}
 
       <div className={`stress-summary-strip status-${report.overallStatus}`}>
+        {killedZone && (
+          <span className="stress-az-outage-chip" role="status">
+            <span className="stress-az-outage-text">Zone outage: {killedZone}</span>
+            <button
+              type="button"
+              className="stress-az-restore-btn"
+              onClick={() => onKilledZoneChange?.("")}
+            >
+              Restore AZ
+            </button>
+          </span>
+        )}
         {report.firstBottleneck ? (
           <>
             <button

@@ -655,6 +655,12 @@
   flex: 0 0 auto;
 }
 
+.aine-lab-root .stress-field-az {
+  min-width: 124px;
+  max-width: 184px;
+  flex: 1 1 132px;
+}
+
 .aine-lab-root .stress-field-range {
   min-width: 125px;
   max-width: 160px;
@@ -669,6 +675,74 @@
   background: var(--aine-bg);
   color: var(--aine-text);
   font-size: 11.5px;
+}
+
+.aine-lab-root .stress-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.aine-lab-root .stress-input-chaos-active {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.08);
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.aine-lab-root[data-theme="dark"] .stress-input-chaos-active {
+  border-color: #f87171;
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+}
+
+.aine-lab-root .stress-clear-chaos-btn {
+  height: 28px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.aine-lab-root .stress-az-outage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 4px 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #ef4444;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.aine-lab-root .stress-az-outage-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aine-lab-root[data-theme="dark"] .stress-az-outage-chip {
+  border-color: #f87171;
+  background: #3b1219;
+  color: #fca5a5;
+}
+
+.aine-lab-root .stress-az-restore-btn {
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  border-radius: 999px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.aine-lab-root .stress-az-restore-btn:hover {
+  background: rgba(239, 68, 68, 0.14);
 }
 
 .aine-lab-root .stress-toggles {

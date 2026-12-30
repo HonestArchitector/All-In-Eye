@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AtlasCanvas } from "../components/AtlasCanvas";
+import { collectAvailableZones } from "../components/canvas/nodeBadges";
 import { ScalingZoneSection, SIM_PROFILE_BOUNDS } from "../components/ScalingZoneSection";
 import { StressTestPanel, type StressNodeOption, type StressRunMode } from "../components/StressTestPanel";
 import { TeamTopologiesPanel } from "../components/TeamTopologiesPanel";
@@ -226,6 +227,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
     setSelectedDraft(null);
     setConfirmReset(false);
     setSelectedScenarioId("");
+    setKilledNodeId("");
+    setStressKilledZone("");
     setPinnedStressBaseline(null);
     setTeamsLassoActive(false);
   }, [seedKey, seedBoard, controlledBoard]);
@@ -319,6 +322,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
   const [coldStart, setColdStart] = useState(false);
   const [retryStormEnabled, setRetryStormEnabled] = useState(true);
   const [killedNodeId, setKilledNodeId] = useState("");
+  const [stressKilledZone, setStressKilledZone] = useState("");
   const [latencySpikeNodeId, setLatencySpikeNodeId] = useState("");
   const [latencySpikeMs, setLatencySpikeMs] = useState(200);
   const [rampUpPlaying, setRampUpPlaying] = useState(false);
@@ -331,6 +335,14 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
     return scenarios.find((s) => s.id === selectedScenarioId) ?? scenarios[0] ?? null;
   }, [scenarios, selectedScenarioId]);
 
+  const availableZones = useMemo(() => collectAvailableZones(activeBoard), [activeBoard]);
+
+  useEffect(() => {
+    if (stressKilledZone && !availableZones.includes(stressKilledZone.trim().toUpperCase())) {
+      setStressKilledZone("");
+    }
+  }, [availableZones, stressKilledZone]);
+
   useEffect(() => {
     if (selectedScenario && !selectedScenarioId) {
       setSelectedScenarioId(selectedScenario.id);
@@ -339,6 +351,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
       setColdStart(selectedScenario.coldStart);
       setRetryStormEnabled(selectedScenario.retryStormEnabled);
       setKilledNodeId(selectedScenario.chaos.killedNodeIds[0] ?? "");
+      setStressKilledZone(selectedScenario.chaos.killedZones?.[0]?.trim().toUpperCase() ?? "");
     }
   }, [selectedScenario, selectedScenarioId]);
 
@@ -352,6 +365,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
         setColdStart(found.coldStart);
         setRetryStormEnabled(found.retryStormEnabled);
         setKilledNodeId(found.chaos.killedNodeIds[0] ?? "");
+        setStressKilledZone(found.chaos.killedZones?.[0]?.trim().toUpperCase() ?? "");
         const firstSpike = Object.entries(found.chaos.latencySpikeNodeIds)[0];
         setLatencySpikeNodeId(firstSpike?.[0] ?? "");
         setLatencySpikeMs(firstSpike?.[1] ?? 200);
@@ -387,6 +401,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
       retryStormEnabled,
       chaos: {
         killedNodeIds: killedNodeId ? [killedNodeId] : [],
+        killedZones: stressKilledZone ? [stressKilledZone] : undefined,
         latencySpikeNodeIds: spikeMap,
       },
       profileOverrides: {
@@ -409,6 +424,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
     coldStart,
     retryStormEnabled,
     killedNodeId,
+    stressKilledZone,
     latencySpikeNodeId,
     latencySpikeMs,
     activeBoard,
@@ -1186,6 +1202,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
           showEdgeFlow={activeMode === "stress"}
           stressReport={activeStressReport}
           killedNodeId={killedNodeId}
+          killedZones={activeMode === "stress" && stressKilledZone ? [stressKilledZone] : undefined}
           latencySpikeNodeId={latencySpikeNodeId}
           latencySpikeMs={latencySpikeMs}
           onToggleKillNode={(nodeId) => setKilledNodeId((prev) => (prev === nodeId ? "" : nodeId))}
@@ -1302,6 +1319,12 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
             onRetryStormChange={setRetryStormEnabled}
             killedNodeId={killedNodeId}
             onKilledNodeChange={setKilledNodeId}
+            availableZones={availableZones}
+            killedZone={stressKilledZone}
+            onKilledZoneChange={(z) => {
+              setStressKilledZone(z);
+              setSelectedScenarioId("custom");
+            }}
             latencySpikeNodeId={latencySpikeNodeId}
             onLatencySpikeNodeChange={setLatencySpikeNodeId}
             latencySpikeMs={latencySpikeMs}

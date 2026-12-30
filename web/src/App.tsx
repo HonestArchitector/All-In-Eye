@@ -2,6 +2,7 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import { ApiError, atlasApi, setApiWorkspace } from "./api/client";
 import { isStaticPlaygroundMode } from "./api/staticPlayground";
 import { AtlasCanvas } from "./components/AtlasCanvas";
+import { collectAvailableZones } from "./components/canvas/nodeBadges";
 import { ExplorerSidebar } from "./components/ExplorerSidebar";
 import { FlowPlayerBar } from "./components/FlowPlayerBar";
 import { InspectorPanel, type Selection } from "./components/InspectorPanel";
@@ -252,6 +253,7 @@ export const App: React.FC = () => {
   const [stressColdStart, setStressColdStart] = useState<boolean>(false);
   const [stressRetryStorm, setStressRetryStorm] = useState<boolean>(true);
   const [stressKilledNodeId, setStressKilledNodeId] = useState<string>("");
+  const [stressKilledZone, setStressKilledZone] = useState<string>("");
   const [stressLatencySpikeNodeId, setStressLatencySpikeNodeId] = useState<string>("");
   const [stressLatencySpikeMs, setStressLatencySpikeMs] = useState<number>(0);
   const [rampUpPlaying, setRampUpPlaying] = useState<boolean>(false);
@@ -735,6 +737,14 @@ export const App: React.FC = () => {
     return opts;
   }, [stressTopology]);
 
+  const availableZones = useMemo(() => collectAvailableZones(board.activeBoard), [board.activeBoard]);
+
+  useEffect(() => {
+    if (stressKilledZone && !availableZones.includes(stressKilledZone.trim().toUpperCase())) {
+      setStressKilledZone("");
+    }
+  }, [availableZones, stressKilledZone]);
+
   const applyStressScenarioPreset = useCallback((sc: StressScenario) => {
     setStressScenarioId(sc.id);
     setStressTargetRps(sc.targetRps);
@@ -742,6 +752,7 @@ export const App: React.FC = () => {
     setStressColdStart(sc.coldStart);
     setStressRetryStorm(sc.retryStormEnabled);
     setStressKilledNodeId(sc.chaos.killedNodeIds[0] ?? "");
+    setStressKilledZone(sc.chaos.killedZones?.[0]?.trim().toUpperCase() ?? "");
     const firstSpike = Object.entries(sc.chaos.latencySpikeNodeIds).find(([, ms]) => ms > 0);
     setStressLatencySpikeNodeId(firstSpike?.[0] ?? "");
     setStressLatencySpikeMs(firstSpike?.[1] ?? 0);
@@ -767,6 +778,7 @@ export const App: React.FC = () => {
       retryStormEnabled: stressRetryStorm,
       chaos: {
         killedNodeIds: stressKilledNodeId ? [stressKilledNodeId] : [],
+        killedZones: stressKilledZone ? [stressKilledZone] : undefined,
         latencySpikeNodeIds: spikes,
       },
       profileOverrides: extractBoardSimProfiles(activeDiff ? null : board.activeBoard),
@@ -779,6 +791,7 @@ export const App: React.FC = () => {
     generatedStressScenarios,
     stressColdStart,
     stressKilledNodeId,
+    stressKilledZone,
     stressLatencySpikeMs,
     stressLatencySpikeNodeId,
     stressReadWriteRatio,
@@ -808,6 +821,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     setPinnedStressBaseline(null);
+    setStressKilledZone("");
   }, [board.activeBoardId]);
 
   // Accelerated Ramp-Up playback guaranteed <= 14s real time
@@ -1246,6 +1260,7 @@ export const App: React.FC = () => {
     setStressEnabled(false);
     setRampUpPlaying(false);
     setStressKilledNodeId("");
+    setStressKilledZone("");
     setStressLatencySpikeNodeId("");
     setStressLatencySpikeMs(0);
     setTeamsEnabled(false);
@@ -2752,6 +2767,7 @@ export const App: React.FC = () => {
               showEdgeFlow={showEdgeFlow}
               stressReport={stressEnabled ? activeStressReport : null}
               killedNodeId={stressKilledNodeId}
+              killedZones={stressEnabled && !activeDiff && stressKilledZone ? [stressKilledZone] : undefined}
               latencySpikeNodeId={stressLatencySpikeNodeId}
               latencySpikeMs={stressLatencySpikeMs}
               onToggleKillNode={(nodeId) => {
@@ -3082,6 +3098,12 @@ export const App: React.FC = () => {
           killedNodeId={stressKilledNodeId}
           onKilledNodeChange={(id) => {
             setStressKilledNodeId(id);
+            setStressScenarioId("custom");
+          }}
+          availableZones={availableZones}
+          killedZone={stressKilledZone}
+          onKilledZoneChange={(z) => {
+            setStressKilledZone(z);
             setStressScenarioId("custom");
           }}
           latencySpikeNodeId={stressLatencySpikeNodeId}

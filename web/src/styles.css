@@ -870,6 +870,12 @@ a:focus-visible {
   flex: 0 0 auto;
 }
 
+.stress-field-az {
+  min-width: 124px;
+  max-width: 184px;
+  flex: 1 1 132px;
+}
+
 .stress-field-range {
   min-width: 130px;
   max-width: 165px;
@@ -884,6 +890,76 @@ a:focus-visible {
   background: var(--bg);
   color: var(--text);
   font-size: 11.5px;
+}
+
+.stress-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.stress-input-chaos-active {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.08);
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+[data-theme="dark"] .stress-input-chaos-active {
+  border-color: #f87171;
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+}
+
+.stress-clear-chaos-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.stress-az-outage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 4px 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #ef4444;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.stress-az-outage-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-theme="dark"] .stress-az-outage-chip {
+  border-color: #f87171;
+  background: #3b1219;
+  color: #fca5a5;
+}
+
+.stress-az-restore-btn {
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  border-radius: 999px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.stress-az-restore-btn:hover {
+  background: rgba(239, 68, 68, 0.14);
 }
 
 .stress-toggles {

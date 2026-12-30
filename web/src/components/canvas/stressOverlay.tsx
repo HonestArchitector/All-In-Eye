@@ -13,6 +13,14 @@ export function formatStressBadge(
   const okBg = isDark ? "#0c2b21" : "#ecfdf5";
   const okFg = isDark ? "#6ee7b7" : "#047857";
   if (m.status === "killed") {
+    if (m.reasons.includes("az_outage")) {
+      return {
+        text: "AZ DOWN",
+        bg: "#991b1b",
+        fg: "#ffffff",
+        border: isDark ? "#dc2626" : "#7f1d1d",
+      };
+    }
     return { text: "KILLED", bg: "#991b1b", fg: "#ffffff", border: "#7f1d1d" };
   }
   if (m.queueLagRps > 0) {
@@ -42,9 +50,12 @@ export function formatStressBadge(
   return { text: `${uPct}% · ${p95}ms`, bg: okBg, fg: okFg, border: "#10b981" };
 }
 
-export function stressStrokeColor(status: StressNodeMetrics["status"] | undefined): string | null {
+export function stressStrokeColor(
+  status: StressNodeMetrics["status"] | undefined,
+  theme?: "light" | "dark"
+): string | null {
   if (!status || status === "healthy") return null;
-  if (status === "killed") return "#991b1b";
+  if (status === "killed") return theme === "dark" ? "#f87171" : "#dc2626";
   if (status === "critical") return "#ef4444";
   return "#f59e0b";
 }
@@ -104,8 +115,18 @@ export function renderStressNodeDecorations(
   simNode: StressNodeMetrics,
   isFirstBottleneck: boolean,
   isSpikeActive: boolean,
-  spikeMs: number
+  spikeMs: number,
+  theme: "light" | "dark" = "light"
 ): React.ReactNode {
+  const isDark = theme === "dark";
+  const spikeFill = isDark ? "#36250b" : "#fffbeb";
+  const spikeStroke = isDark ? "#d97706" : "#f59e0b";
+  const spikeText = isDark ? "#fcd34d" : "#92400e";
+  const isTallContainer = h > 70;
+  const spikeX = isTallContainer ? x + 6 : x + w - 48;
+  const spikeY = isTallContainer ? y - 9 : y - 10;
+  const spikeW = 44;
+  const spikeH = isTallContainer ? 15 : 14;
   const pulseClass =
     simNode.status === "critical" || isFirstBottleneck
       ? "stress-node-pulse-critical"
@@ -166,24 +187,24 @@ export function renderStressNodeDecorations(
       {isSpikeActive && spikeMs > 0 && (
         <g key={`spike-${id}`}>
           <rect
-            x={x + 6}
-            y={y + h - 22}
-            width={44}
-            height={13}
+            x={spikeX}
+            y={spikeY}
+            width={spikeW}
+            height={spikeH}
             rx={4}
-            fill="rgba(245, 158, 11, 0.18)"
-            stroke="#f59e0b"
+            fill={spikeFill}
+            stroke={spikeStroke}
             strokeWidth={0.9}
           />
           <text
-            x={x + 28}
-            y={y + h - 15.5}
+            x={spikeX + spikeW / 2}
+            y={spikeY + spikeH / 2}
             textAnchor="middle"
             dominantBaseline="central"
             fontSize="8"
             fontWeight="700"
             fontFamily="var(--font-mono)"
-            fill="#b45309"
+            fill={spikeText}
           >
             {`+${spikeMs}ms`}
           </text>
@@ -203,14 +224,15 @@ export function renderStressHoverActions(
   hasSpike: boolean,
   theme: "light" | "dark",
   onToggleKillNode?: (id: string) => void,
-  onToggleLatencySpike?: (id: string) => void
+  onToggleLatencySpike?: (id: string) => void,
+  topOffset = 4
 ): React.ReactNode {
   if (!onToggleKillNode && !onToggleLatencySpike) return null;
   const isDark = theme === "dark";
   const warnBg = isDark ? "#2b1d0a" : "#fffbeb";
   const warnStroke = isDark ? "#f59e0b" : "#d97706";
   const warnFg = isDark ? "#fcd34d" : "#b45309";
-  const pillY = y + h + 4;
+  const pillY = y + h + topOffset;
   const killW = isKilled ? 32 : 34;
   const spikeW = hasSpike ? 36 : 44;
   const totalW =

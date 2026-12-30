@@ -72,6 +72,12 @@ import {
   truncateText,
 } from "./canvas/canvasGeometry";
 import {
+  badgePillColors,
+  formatNodeSystemBadges,
+  isZoneKilled,
+  measureBadgeWidth,
+} from "./canvas/nodeBadges";
+import {
   formatStressBadge,
   renderStressHoverActions,
   renderStressNodeDecorations,
@@ -138,6 +144,7 @@ interface AtlasCanvasProps {
   showEdgeFlow?: boolean;
   stressReport?: StressReport | null;
   killedNodeId?: string;
+  killedZones?: string[];
   latencySpikeNodeId?: string;
   latencySpikeMs?: number;
   onToggleKillNode?: (nodeId: string) => void;
@@ -261,6 +268,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
   showEdgeFlow = true,
   stressReport = null,
   killedNodeId = "",
+  killedZones,
   latencySpikeNodeId = "",
   latencySpikeMs = 0,
   onToggleKillNode,
@@ -1354,7 +1362,26 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
     }
     if (renderDraftLayer) {
       for (const dc of draft.addedContainers ?? []) {
-        include(dc.x, dc.y, dc.x + dc.w, dc.y + dc.h);
+        const dcTopPad = isZoneKilled(dc.zone, killedZones) ? 12 : 0;
+        include(dc.x, dc.y - dcTopPad, dc.x + dc.w, dc.y + dc.h);
+      }
+      const contMap = new Map((draft.addedContainers ?? []).map((c) => [c.id, c]));
+      for (const dn of draft.addedNodes) {
+        const parentCont = dn.containerId ? contMap.get(dn.containerId) : undefined;
+        const effectiveZone = dn.zone?.trim() || parentCont?.zone?.trim() || undefined;
+        const isKilledAz = isZoneKilled(effectiveZone, killedZones);
+        const hasBadges =
+          formatNodeSystemBadges({
+            simProfile: dn.simProfile,
+            zone: effectiveZone,
+            kind: dn.kind,
+            containerKind: parentCont?.kind === "domain" ? undefined : parentCont?.kind,
+            presetId: dn.presetId,
+            isKilledAz,
+          }).length > 0;
+        if (hasBadges || isKilledAz) {
+          include(dn.x, dn.y - (isKilledAz ? 12 : 0), dn.x + 164, dn.y + 56 + (hasBadges ? 24 : 0));
+        }
       }
       for (const note of draft.notes) {
         const { width, height } = measureStickyNote(note.text);
@@ -1379,10 +1406,12 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
     defaultBadgePositions,
     renderDraftLayer,
     draft.addedContainers,
+    draft.addedNodes,
     draft.notes,
     draftEdgeLayout,
     teamsOverlay,
     stressReport,
+    killedZones,
   ]);
 
   const hasUserPannedRef = useRef(false);
@@ -2422,6 +2451,9 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
           <marker id="arrow-added" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#10b981" />
           </marker>
+          <marker id="arrow-replication" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={theme === "light" ? "#0d9488" : "#2dd4bf"} />
+          </marker>
           <marker id="arrow-healthy-end" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={healthOk} />
           </marker>
@@ -2519,7 +2551,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
             const isEmptyContainer = items.length === 0;
             const showCount = !isEmptyContainer && (container.resources.length >= 4 || hasFolded);
             const simCont = stressReport?.nodeMetrics[container.id];
-            const simContStroke = stressStrokeColor(simCont?.status);
+            const simContStroke = stressStrokeColor(simCont?.status, theme);
             const cDiffStatus = diffNodeStatus?.[container.id];
             const cIsDiffAdded = cDiffStatus === "added";
             const cIsDiffRemoved = cDiffStatus === "removed";
@@ -2559,7 +2591,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     simCont,
                     stressReport?.firstBottleneck?.nodeId === container.id,
                     latencySpikeNodeId === container.id,
-                    latencySpikeMs
+                    latencySpikeMs,
+                    theme
                   )}
                 {simCont &&
                   (() => {
@@ -2683,12 +2716,86 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               const isContHovered = hoveredNodeId === dc.id;
               const isConnectHover = connectPreview?.hoverTargetId === dc.id;
               const simCont = stressReport?.nodeMetrics[dc.id];
-              const simContStroke = stressStrokeColor(simCont?.status);
+              const simContStroke = stressStrokeColor(simCont?.status, theme);
+              const isKilledAz =
+                isZoneKilled(dc.zone, killedZones) ||
+                Boolean(simCont?.reasons.includes("az_outage"));
+              const isKilledCont = isKilledAz || simCont?.status === "killed";
               const style =
                 dc.kind === "domain"
                   ? { fill: theme === "light" ? "rgba(37,99,235,0.05)" : "rgba(59,130,246,0.08)", stroke: tokens.accent, title: tokens.accent }
                   : palette[dc.kind] ?? palette.other ?? palette.postgres;
-              const maxContChars = Math.max(8, Math.floor((dc.w - 36) / 7.5));
+              const contBadgesRaw =
+                viewport.zoom < 0.55
+                  ? []
+                  : formatNodeSystemBadges({
+                      simProfile: dc.simProfile,
+                      zone: dc.zone,
+                      kind: dc.kind,
+                      containerKind: dc.kind === "domain" ? undefined : dc.kind,
+                      presetId: dc.presetId,
+                      isKilledAz,
+                      maxBadges: viewport.zoom < 0.85 ? 2 : 3,
+                    });
+              const badgeGap = 4;
+              const contBadgeFontSize = viewport.zoom < 0.85 ? 9.5 : 9;
+              const rightEdge = readOnly ? dc.x + dc.w - 12 : dc.x + dc.w - 24;
+              const maxBadgesW = Math.max(0, rightEdge - (dc.x + 14) - 56 - 8);
+              const contBadges: Array<{ text: string; tone: "neutral" | "info" | "warn" | "danger"; title: string; w: number }> = [];
+              let totalBadgesW = 0;
+              let overflowIndex = -1;
+              for (let i = 0; i < contBadgesRaw.length; i++) {
+                const b = contBadgesRaw[i];
+                const bw = measureBadgeWidth(b.text, contBadgeFontSize);
+                const nextW = totalBadgesW + (contBadges.length > 0 ? badgeGap : 0) + bw;
+                if (nextW > maxBadgesW) {
+                  overflowIndex = i;
+                  break;
+                }
+                contBadges.push({ ...b, w: bw });
+                totalBadgesW = nextW;
+              }
+              if (overflowIndex !== -1) {
+                const hidden = contBadgesRaw.slice(overflowIndex);
+                const countBadgeItems = (item: { text: string }) => {
+                  const m = /^\+(\d+)$/.exec(item.text);
+                  return m ? Number(m[1]) : 1;
+                };
+                const makeSummary = (items: typeof contBadgesRaw) => {
+                  const count = items.reduce((sum, item) => sum + countBadgeItems(item), 0);
+                  const text = `+${count}`;
+                  return {
+                    text,
+                    tone: "neutral" as const,
+                    title: items.map((item) => item.title).join(" · "),
+                    w: measureBadgeWidth(text, contBadgeFontSize),
+                  };
+                };
+                let summary = makeSummary(hidden);
+                let nextW = totalBadgesW + (contBadges.length > 0 ? badgeGap : 0) + summary.w;
+                if (nextW > maxBadgesW && contBadges.length > 0) {
+                  const popped = contBadges.pop()!;
+                  totalBadgesW -= popped.w + (contBadges.length > 0 ? badgeGap : 0);
+                  summary = makeSummary([popped, ...hidden]);
+                  nextW = totalBadgesW + (contBadges.length > 0 ? badgeGap : 0) + summary.w;
+                }
+                if (nextW <= maxBadgesW) {
+                  contBadges.push(summary);
+                  totalBadgesW = nextW;
+                }
+              }
+              const rightReserve = (readOnly ? 14 : 24) + (totalBadgesW > 0 ? totalBadgesW + 8 : 0);
+              const maxContChars = Math.max(6, Math.floor((dc.w - 14 - rightReserve) / 8.2));
+              const contTitleParts = [dc.name, dc.kind];
+              if (dc.zone?.trim()) contTitleParts.push(`zone: ${dc.zone.trim().toUpperCase()}`);
+              if (dc.simProfile?.replicas && dc.simProfile.replicas > 1) contTitleParts.push(`replicas: ${dc.simProfile.replicas}`);
+              if (dc.simProfile?.shards && dc.simProfile.shards > 1) contTitleParts.push(`shards: ${dc.simProfile.shards}`);
+              if (dc.simProfile?.role) contTitleParts.push(`role: ${dc.simProfile.role}`);
+              const contTooltip =
+                isKilledAz && dc.zone?.trim()
+                  ? `${contTitleParts.join(" · ")} — Offline due to simulated outage in zone "${dc.zone.trim().toUpperCase()}"`
+                  : contTitleParts.join(" · ");
+              const killedContStroke = theme === "light" ? "#dc2626" : "#f87171";
               return (
                 <g
                   key={dc.id}
@@ -2714,7 +2821,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     }
                   }}
                 >
-                  <title>{dc.name}</title>
+                  <title>{contTooltip}</title>
                   <rect
                     x={dc.x}
                     y={dc.y}
@@ -2722,19 +2829,27 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     height={dc.h}
                     rx={14}
                     className={simCont ? "stress-card-rect" : undefined}
-                    fill={style.fill}
+                    fill={
+                      isKilledCont
+                        ? theme === "light"
+                          ? "rgba(220, 38, 38, 0.06)"
+                          : "rgba(248, 113, 113, 0.10)"
+                        : style.fill
+                    }
                     stroke={
                       isContSelected || isConnectHover || reparentTargetContainerId === dc.id || multiSelectedIds.has(dc.id)
                         ? tokens.accent
-                        : simContStroke ?? style.stroke
+                        : isKilledCont
+                          ? killedContStroke
+                          : simContStroke ?? style.stroke
                     }
                     strokeWidth={
-                      isContSelected || isConnectHover || reparentTargetContainerId === dc.id || multiSelectedIds.has(dc.id) || simContStroke
+                      isContSelected || isConnectHover || reparentTargetContainerId === dc.id || multiSelectedIds.has(dc.id) || simContStroke || isKilledCont
                         ? 2.2
                         : 1.5
                     }
                     strokeDasharray={
-                      reparentTargetContainerId === dc.id
+                      reparentTargetContainerId === dc.id || isKilledCont
                         ? "5 3"
                         : isStandaloneDesignBoard
                           ? dc.kind === "domain"
@@ -2743,6 +2858,18 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                           : "6 3"
                     }
                   />
+                  {isKilledCont && simCont?.status !== "killed" && (
+                    <rect
+                      x={dc.x + 1}
+                      y={dc.y + 1}
+                      width={Math.max(0, dc.w - 2)}
+                      height={Math.max(0, dc.h - 2)}
+                      rx={13}
+                      fill="url(#stress-killed-hatch)"
+                      opacity={0.55}
+                      pointerEvents="none"
+                    />
+                  )}
                   {multiSelectedIds.has(dc.id) && (
                     <rect
                       x={dc.x - 4}
@@ -2768,7 +2895,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                       simCont,
                       stressReport?.firstBottleneck?.nodeId === dc.id,
                       latencySpikeNodeId === dc.id,
-                      latencySpikeMs
+                      latencySpikeMs,
+                      theme
                     )}
                   {simCont &&
                     isContHovered &&
@@ -2815,16 +2943,88 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                         </g>
                       );
                     })()}
+                  {!simCont && isKilledAz && (
+                    <g pointerEvents="none">
+                      <rect
+                        x={dc.x + dc.w - 54 - 26}
+                        y={dc.y - 9}
+                        width={54}
+                        height={17}
+                        rx={5}
+                        fill="#991b1b"
+                        stroke={theme === "dark" ? "#dc2626" : "#7f1d1d"}
+                        strokeWidth={1}
+                      />
+                      <text
+                        x={dc.x + dc.w - 27 - 26}
+                        y={dc.y - 0.5}
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fontSize="9"
+                        fontWeight="700"
+                        fontFamily="var(--font-mono)"
+                        fill="#ffffff"
+                      >
+                        AZ DOWN
+                      </text>
+                    </g>
+                  )}
                   <text
                     x={dc.x + 14}
                     y={dc.y + 24}
                     fontSize="12.5"
                     fontWeight="700"
-                    fill={style.title}
+                    fill={
+                      isKilledCont
+                        ? theme === "light"
+                          ? "#b91c1c"
+                          : "#fca5a5"
+                        : style.title
+                    }
                     pointerEvents="none"
                   >
                     {truncateText(dc.name, maxContChars)}
                   </text>
+                  {contBadges.length > 0 && (() => {
+                    let cursorX = rightEdge - totalBadgesW;
+                    const pillY = dc.y + 11;
+                    return (
+                      <g pointerEvents="none">
+                        {contBadges.map((b, idx) => {
+                          const colors = badgePillColors(b.tone, theme);
+                          const bx = cursorX;
+                          cursorX += b.w + badgeGap;
+                          return (
+                            <g key={`${dc.id}-b-${idx}`}>
+                              <title>{b.title}</title>
+                              <rect
+                                x={bx}
+                                y={pillY}
+                                width={b.w}
+                                height={16}
+                                rx={4}
+                                fill={colors.bg}
+                                stroke={colors.border}
+                                strokeWidth={1}
+                              />
+                              <text
+                                x={bx + b.w / 2}
+                                y={pillY + 8}
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fontSize={viewport.zoom < 0.85 ? "9.5" : "9"}
+                                fontWeight="700"
+                                fontFamily="var(--font-mono)"
+                                fill={colors.fg}
+                              >
+                                {b.text}
+                              </text>
+                            </g>
+                          );
+                        })}
+                      </g>
+                    );
+                  })()}
                   {!readOnly && (
                     <text
                       x={dc.x + dc.w - 14}
@@ -2914,30 +3114,46 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                   ? tokens.edgeHealth.degraded
                   : tokens.edgeHealth.healthy;
 
+            const isReplication = edge.kind === "replication";
+            const replColor = theme === "light" ? "#0d9488" : "#2dd4bf";
+            const isStressWarnOrCrit =
+              liveFlowActive && (edgeHealth.status === "degraded" || edgeHealth.status === "critical");
             const stroke = removed
               ? "#ef4444"
               : isDiffAdded
                 ? "#10b981"
                 : isFindingHighlighted
                   ? findingColor
-                  : liveFlowActive
-                    ? highlighted && edgeHealth.status === "healthy"
-                      ? edgeActiveColor
-                      : liveStatusColor
-                    : highlighted
-                      ? edgeActiveColor
-                      : edgeColor;
+                  : selected
+                    ? edgeActiveColor
+                    : isStressWarnOrCrit
+                      ? liveStatusColor
+                      : isReplication
+                        ? replColor
+                        : liveFlowActive
+                          ? highlighted && edgeHealth.status === "healthy"
+                            ? edgeActiveColor
+                            : liveStatusColor
+                          : highlighted
+                            ? edgeActiveColor
+                            : edgeColor;
             const markerEnd = removed
               ? "url(#arrow-removed)"
               : isDiffAdded
                 ? "url(#arrow-added)"
-                : liveFlowActive
-                  ? highlighted && edgeHealth.status === "healthy"
+                : isStressWarnOrCrit
+                  ? `url(#arrow-${edgeHealth.status}-end)`
+                  : selected
                     ? "url(#arrow-active-end)"
-                    : `url(#arrow-${edgeHealth.status}-end)`
-                  : highlighted
-                    ? "url(#arrow-active-end)"
-                    : "url(#arrow-end)";
+                    : isReplication && !isFindingHighlighted
+                      ? "url(#arrow-replication)"
+                      : liveFlowActive
+                        ? highlighted && edgeHealth.status === "healthy"
+                          ? "url(#arrow-active-end)"
+                          : `url(#arrow-${edgeHealth.status}-end)`
+                        : highlighted
+                          ? "url(#arrow-active-end)"
+                          : "url(#arrow-end)";
             const markerStart =
               edge.direction === "both" && !removed
                 ? liveFlowActive
@@ -2960,11 +3176,14 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                   : 1.6;
             const edgeDashArray = removed
               ? "6 4"
-              : isFindingHighlighted
-                ? "7 4"
-                : liveFlowActive
-                  ? "6 5"
-                  : undefined;
+              : isReplication
+                ? "2.5 4"
+                : isFindingHighlighted
+                  ? "7 4"
+                  : liveFlowActive
+                    ? "6 5"
+                    : undefined;
+            const edgeLineCap = isReplication ? "butt" : "round";
 
             return (
               <g
@@ -2997,7 +3216,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                   fill="none"
                   stroke={stroke}
                   strokeWidth={edgeStrokeWidth}
-                  strokeLinecap="round"
+                  strokeLinecap={edgeLineCap}
                   strokeLinejoin="round"
                   strokeDasharray={edgeDashArray}
                   opacity={removed ? 0.75 : dimmed || stressEdgeHoverDim ? 0.28 : 0.92}
@@ -3037,7 +3256,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                   const isDiffRemoved = itemDiff === "removed";
                   const isDiffMuted = Boolean(diffNodeStatus) && itemDiff === "unchanged";
                   const simNode = stressReport?.nodeMetrics[item.id];
-                  const simStroke = stressStrokeColor(simNode?.status);
+                  const simStroke = stressStrokeColor(simNode?.status, theme);
                   const resStroke = selected || isHovered
                     ? edgeActiveColor
                     : simStroke
@@ -3093,7 +3312,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                           simNode,
                           stressReport?.firstBottleneck?.nodeId === item.id,
                           latencySpikeNodeId === item.id,
-                          latencySpikeMs
+                          latencySpikeMs,
+                          theme
                         )}
                       {simNode &&
                         isHovered &&
@@ -3212,7 +3432,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
             const isStaleGhost = staleServiceIds?.has(service.id) ?? false;
             const isDomainGroup = isCollapsedDomainNodeId(service.id);
             const simNode = stressReport?.nodeMetrics[service.id];
-            const simStroke = stressStrokeColor(simNode?.status);
+            const simStroke = stressStrokeColor(simNode?.status, theme);
             const svcStroke = selected || isHovered
               ? edgeActiveColor
               : simStroke
@@ -3289,7 +3509,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     simNode,
                     stressReport?.firstBottleneck?.nodeId === service.id,
                     latencySpikeNodeId === service.id,
-                    latencySpikeMs
+                    latencySpikeMs,
+                    theme
                   )}
                 {simNode &&
                   isHovered &&
@@ -3610,6 +3831,10 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                 x: geom.labelX,
                 y: geom.labelY,
               };
+              const isReplication = de.kind === "replication";
+              const replColor = theme === "light" ? "#0d9488" : "#2dd4bf";
+              const isStressWarnOrCrit =
+                simEdge?.status === "degraded" || simEdge?.status === "critical";
               const simEdgeColor = simEdge
                 ? simEdge.status === "critical"
                   ? tokens.edgeHealth.critical
@@ -3635,13 +3860,15 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                   ? "url(#arrow-critical-end)"
                   : simEdge?.status === "degraded"
                     ? "url(#arrow-degraded-end)"
-                    : simEdge?.status === "healthy"
-                      ? "url(#arrow-healthy-end)"
-                      : isEdgeSel
-                        ? "url(#arrow-active-end)"
-                        : isStandaloneDesignBoard
-                          ? "url(#arrow-end)"
-                          : "url(#arrow-added)";
+                    : isEdgeSel
+                      ? "url(#arrow-active-end)"
+                      : isReplication
+                        ? "url(#arrow-replication)"
+                        : simEdge?.status === "healthy"
+                          ? "url(#arrow-healthy-end)"
+                          : isStandaloneDesignBoard
+                            ? "url(#arrow-end)"
+                            : "url(#arrow-added)";
               return (
                 <g
                   key={de.id}
@@ -3681,23 +3908,25 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     d={geom.d}
                     className={simFlowClass}
                     fill="none"
-                    stroke={isEdgeSel ? tokens.accent : simEdgeColor}
+                    stroke={isEdgeSel ? tokens.accent : isReplication && !isStressWarnOrCrit ? replColor : simEdgeColor}
                     strokeWidth={isDraftEdgeConnectedHover ? edgeStrokeWidth + 0.6 : edgeStrokeWidth}
-                    strokeLinecap="round"
+                    strokeLinecap={isReplication ? "butt" : "round"}
                     strokeLinejoin="round"
                     opacity={draftStressDim ? 0.34 : 0.96}
                     strokeDasharray={
-                      simEdge && showEdgeFlow && (simEdge.rps > 0 || simEdge.status !== "healthy")
-                        ? de.sync === false
-                          ? "4 5"
-                          : "6 5"
-                        : isStandaloneDesignBoard
+                      isReplication
+                        ? "2.5 4"
+                        : simEdge && showEdgeFlow && (simEdge.rps > 0 || simEdge.status !== "healthy")
                           ? de.sync === false
-                            ? "5 4"
-                            : undefined
-                          : de.sync === false
-                            ? "3 5"
-                            : "6 4"
+                            ? "4 5"
+                            : "6 5"
+                          : isStandaloneDesignBoard
+                            ? de.sync === false
+                              ? "5 4"
+                              : undefined
+                            : de.sync === false
+                              ? "3 5"
+                              : "6 4"
                     }
                     markerEnd={marker}
                   />
@@ -3723,10 +3952,39 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               const isConnectHover = connectPreview?.hoverTargetId === dn.id;
               const isNodeHovered = hoveredNodeId === dn.id;
               const simNode = stressReport?.nodeMetrics[dn.id];
-              const simStroke = stressStrokeColor(simNode?.status);
+              const simStroke = stressStrokeColor(simNode?.status, theme);
               const parentCont = dn.containerId
                 ? (draft.addedContainers ?? []).find((c) => c.id === dn.containerId)
                 : undefined;
+              const preset = getArchitecturePreset(dn.presetId);
+              const eyebrowText = preset ? preset.shortLabel.toUpperCase() : dn.kind.toUpperCase();
+              const effectiveZone = dn.zone?.trim() || parentCont?.zone?.trim() || undefined;
+              const isKilledAz =
+                isZoneKilled(effectiveZone, killedZones) ||
+                Boolean(simNode?.reasons.includes("az_outage"));
+              const isKilledNode = isKilledAz || simNode?.status === "killed";
+              const visibleBadges =
+                viewport.zoom < 0.55
+                  ? []
+                  : formatNodeSystemBadges({
+                      simProfile: dn.simProfile,
+                      zone: effectiveZone,
+                      kind: dn.kind,
+                      containerKind: parentCont?.kind === "domain" ? undefined : parentCont?.kind,
+                      presetId: dn.presetId,
+                      isKilledAz,
+                      maxBadges: viewport.zoom < 0.85 ? 2 : 3,
+                    });
+              const nodeTitleParts = [dn.name, preset ? preset.name : dn.kind];
+              if (effectiveZone) nodeTitleParts.push(`zone: ${effectiveZone.toUpperCase()}`);
+              if (dn.simProfile?.replicas && dn.simProfile.replicas > 1) nodeTitleParts.push(`replicas: ${dn.simProfile.replicas}`);
+              if (dn.simProfile?.shards && dn.simProfile.shards > 1) nodeTitleParts.push(`shards: ${dn.simProfile.shards}`);
+              if (dn.simProfile?.role) nodeTitleParts.push(`role: ${dn.simProfile.role}`);
+              const nodeTooltip =
+                isKilledAz && effectiveZone
+                  ? `${nodeTitleParts.join(" · ")} — Offline due to simulated outage in zone "${effectiveZone.toUpperCase()}"`
+                  : nodeTitleParts.join(" · ");
+              const killedNodeStroke = theme === "light" ? "#dc2626" : "#f87171";
               const parentPalette = parentCont
                 ? parentCont.kind === "domain"
                   ? undefined
@@ -3778,7 +4036,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     }
                   }}
                 >
-                  <title>{dn.name}</title>
+                  <title>{nodeTooltip}</title>
                   <rect
                     x={dn.x}
                     y={dn.y}
@@ -3787,7 +4045,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     rx={nodeStyle.rx}
                     className={simNode ? "stress-card-rect" : undefined}
                     fill={
-                      simNode?.status === "killed"
+                      isKilledNode
                         ? theme === "light"
                           ? "#fef2f2"
                           : "#2f1111"
@@ -3796,15 +4054,28 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     stroke={
                       isConnectHover || isNodeSelected || multiSelectedIds.has(dn.id)
                         ? tokens.accent
-                        : simStroke
-                          ? simStroke
-                          : isStandaloneDesignBoard
-                            ? nodeStyle.stroke
-                            : "#10b981"
+                        : isKilledNode
+                          ? killedNodeStroke
+                          : simStroke
+                            ? simStroke
+                            : isStandaloneDesignBoard
+                              ? nodeStyle.stroke
+                              : "#10b981"
                     }
-                    strokeWidth={isNodeSelected || isConnectHover || multiSelectedIds.has(dn.id) || simStroke ? 2.2 : isStandaloneDesignBoard ? 1.3 : 1.7}
-                    strokeDasharray={simNode?.status === "killed" ? "4 3" : isStandaloneDesignBoard ? undefined : "5 3"}
+                    strokeWidth={isNodeSelected || isConnectHover || multiSelectedIds.has(dn.id) || simStroke || isKilledNode ? 2.2 : isStandaloneDesignBoard ? 1.3 : 1.7}
+                    strokeDasharray={isKilledNode ? "4 3" : isStandaloneDesignBoard ? undefined : "5 3"}
                   />
+                  {isKilledNode && simNode?.status !== "killed" && (
+                    <rect
+                      x={dn.x + 1}
+                      y={dn.y + 1}
+                      width={162}
+                      height={54}
+                      rx={Math.max(0, nodeStyle.rx - 1)}
+                      fill="url(#stress-killed-hatch)"
+                      pointerEvents="none"
+                    />
+                  )}
                   {multiSelectedIds.has(dn.id) && (
                     <rect
                       x={dn.x - 4}
@@ -3830,7 +4101,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                       simNode,
                       stressReport?.firstBottleneck?.nodeId === dn.id,
                       latencySpikeNodeId === dn.id,
-                      latencySpikeMs
+                      latencySpikeMs,
+                      theme
                     )}
                   {simNode &&
                     isNodeHovered &&
@@ -3844,7 +4116,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                       latencySpikeNodeId === dn.id,
                       theme,
                       onToggleKillNode,
-                      onToggleLatencySpike
+                      onToggleLatencySpike,
+                      visibleBadges.length > 0 ? 26 : 8
                     )}
                   {!isStandaloneDesignBoard && (
                     <g pointerEvents="none">
@@ -3861,15 +4134,20 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                       </text>
                     </g>
                   )}
-                  {simNode &&
-                    (() => {
+                  {(simNode || isKilledAz) && (() => {
+                    const badgeX = isStandaloneDesignBoard ? dn.x + 6 : dn.x + 15;
+                    const badgeY =
+                      !readOnly && (isNodeHovered || isNodeSelected || isConnectHover || activeTool === "connect")
+                        ? dn.y - 22
+                        : dn.y - 10;
+                    if (simNode) {
                       const b = formatStressBadge(simNode, theme);
                       const bw = Math.max(52, Math.round(b.text.length * 5.8 + 10));
                       return (
                         <g pointerEvents="none">
                           <rect
-                            x={dn.x + 6}
-                            y={dn.y - 10}
+                            x={badgeX}
+                            y={badgeY}
                             width={bw}
                             height={16}
                             rx={5}
@@ -3878,8 +4156,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                             strokeWidth={1}
                           />
                           <text
-                            x={dn.x + 6 + bw / 2}
-                            y={dn.y - 2}
+                            x={badgeX + bw / 2}
+                            y={badgeY + 8}
                             textAnchor="middle"
                             dominantBaseline="central"
                             fontSize="8.8"
@@ -3891,17 +4169,50 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                           </text>
                         </g>
                       );
-                    })()}
+                    }
+                    return (
+                      <g pointerEvents="none">
+                        <rect
+                          x={badgeX}
+                          y={badgeY}
+                          width={52}
+                          height={16}
+                          rx={5}
+                          fill="#991b1b"
+                          stroke={theme === "dark" ? "#dc2626" : "#7f1d1d"}
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={badgeX + 26}
+                          y={badgeY + 8}
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fontSize="8.8"
+                          fontWeight="700"
+                          fontFamily="var(--font-mono)"
+                          fill="#ffffff"
+                        >
+                          AZ DOWN
+                        </text>
+                      </g>
+                    );
+                  })()}
                   <text
                     x={dn.x + 82}
                     y={dn.y + 21}
                     textAnchor="middle"
                     fontSize="10"
                     fontWeight="700"
-                    fill={nodeStyle.eyebrow}
+                    fill={
+                      isKilledNode && dn.kind === "service"
+                        ? theme === "dark"
+                          ? "#fca5a5"
+                          : "#991b1b"
+                        : nodeStyle.eyebrow
+                    }
                     pointerEvents="none"
                   >
-                    {dn.kind.toUpperCase()}
+                    {eyebrowText}
                   </text>
                   <text
                     x={dn.x + 82}
@@ -3910,10 +4221,56 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     fontSize="13"
                     fontWeight="600"
                     fill={textColor}
+                    opacity={isKilledNode ? 0.78 : undefined}
                     pointerEvents="none"
                   >
                     {truncateText(dn.name, 18)}
                   </text>
+                  {visibleBadges.length > 0 && (() => {
+                    const gap = 3;
+                    const badgeFontSize = viewport.zoom < 0.85 ? 9.5 : 9;
+                    const widths = visibleBadges.map((b) => measureBadgeWidth(b.text, badgeFontSize));
+                    const totalW = widths.reduce((sum, w) => sum + w, 0) + gap * (visibleBadges.length - 1);
+                    let cursorX = dn.x + 82 - totalW / 2;
+                    const pillY = dn.y + 64;
+                    return (
+                      <g pointerEvents="none">
+                        {visibleBadges.map((b, idx) => {
+                          const bw = widths[idx];
+                          const bx = cursorX;
+                          cursorX += bw + gap;
+                          const colors = badgePillColors(b.tone, theme);
+                          return (
+                            <g key={`${dn.id}-b-${idx}`}>
+                              <title>{b.title}</title>
+                              <rect
+                                x={bx}
+                                y={pillY}
+                                width={bw}
+                                height={15}
+                                rx={4}
+                                fill={colors.bg}
+                                stroke={colors.border}
+                                strokeWidth={1}
+                              />
+                              <text
+                                x={bx + bw / 2}
+                                y={pillY + 7.5}
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fontSize={String(badgeFontSize)}
+                                fontWeight="700"
+                                fontFamily="var(--font-mono)"
+                                fill={colors.fg}
+                              >
+                                {b.text}
+                              </text>
+                            </g>
+                          );
+                        })}
+                      </g>
+                    );
+                  })()}
                   {!readOnly && (
                     <text
                       x={dn.x + 150}
@@ -3964,32 +4321,43 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                 x: geom.labelX,
                 y: geom.labelY,
               };
+              const isReplication = de.kind === "replication";
+              const isStressWarnOrCrit =
+                simEdge?.status === "degraded" || simEdge?.status === "critical";
               const pillStrokeCol = isEdgeSel
                 ? tokens.accent
                 : simEdge?.status === "critical"
                   ? "#ef4444"
                   : simEdge?.status === "degraded"
                     ? "#f59e0b"
-                    : simEdge?.status === "healthy"
-                      ? "#10b981"
-                      : isStandaloneDesignBoard
-                        ? pillStroke
-                        : "#10b981";
+                    : isReplication
+                      ? theme === "light"
+                        ? "#0d9488"
+                        : "#2dd4bf"
+                      : simEdge?.status === "healthy"
+                        ? "#10b981"
+                        : isStandaloneDesignBoard
+                          ? pillStroke
+                          : "#10b981";
               const pillTextCol = isEdgeSel
                 ? tokens.accent
                 : simEdge?.status === "critical"
                   ? "#ef4444"
                   : simEdge?.status === "degraded"
                     ? "#d97706"
-                    : simEdge?.status === "healthy"
+                    : isReplication && !isStressWarnOrCrit
                       ? theme === "light"
-                        ? "#047857"
-                        : "#10b981"
-                      : isStandaloneDesignBoard
-                        ? mutedColor
-                        : theme === "light"
+                        ? "#0f766e"
+                        : "#2dd4bf"
+                      : simEdge?.status === "healthy"
+                        ? theme === "light"
                           ? "#047857"
-                          : "#10b981";
+                          : "#10b981"
+                        : isStandaloneDesignBoard
+                          ? mutedColor
+                          : theme === "light"
+                            ? "#047857"
+                            : "#10b981";
               return (
                 <g
                   key={`draft-badge-${de.id}`}
