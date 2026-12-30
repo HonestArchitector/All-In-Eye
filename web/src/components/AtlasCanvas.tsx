@@ -109,6 +109,11 @@ interface AtlasCanvasProps {
   staleServiceIds?: Set<string>;
   showEdgeFlow?: boolean;
   stressReport?: StressReport | null;
+  killedNodeId?: string;
+  latencySpikeNodeId?: string;
+  latencySpikeMs?: number;
+  onToggleKillNode?: (nodeId: string) => void;
+  onToggleLatencySpike?: (nodeId: string) => void;
   teamsEnabled?: boolean;
   teams?: Team[];
   teamInteractions?: TeamInteraction[];
@@ -205,6 +210,252 @@ function stressStrokeColor(status: StressNodeMetrics["status"] | undefined): str
   return "#f59e0b";
 }
 
+function stressUtilColor(utilization: number, status?: StressNodeMetrics["status"]): string {
+  if (status === "killed" || status === "critical" || utilization >= 0.95) return "#ef4444";
+  if (status === "degraded" || utilization >= 0.7) return "#f59e0b";
+  return "#10b981";
+}
+
+function stressParticleCount(rps: number): number {
+  if (rps >= 800) return 3;
+  if (rps >= 150) return 2;
+  return 1;
+}
+
+function stressParticleDur(rps: number): number {
+  return Math.max(0.65, Math.min(2.2, 2.2 - Math.log10(Math.max(10, rps)) * 0.48));
+}
+
+function renderStressParticles(
+  edgeKey: string,
+  d: string,
+  rps: number,
+  color: string,
+  enabled: boolean
+): React.ReactNode {
+  if (!enabled || rps <= 0 || !d) return null;
+  const count = stressParticleCount(rps);
+  const dur = stressParticleDur(rps);
+  return (
+    <g pointerEvents="none" className="stress-particles">
+      {Array.from({ length: count }).map((_, idx) => {
+        const begin = ((idx * dur) / count).toFixed(2);
+        return (
+          <g key={`${edgeKey}-p-${idx}`}>
+            <circle r={5.4} fill={color} opacity={0.22}>
+              <animateMotion dur={`${dur.toFixed(2)}s`} begin={`${begin}s`} repeatCount="indefinite" path={d} />
+            </circle>
+            <circle r={2.6} fill={color} stroke="#ffffff" strokeWidth={0.7}>
+              <animateMotion dur={`${dur.toFixed(2)}s`} begin={`${begin}s`} repeatCount="indefinite" path={d} />
+            </circle>
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+function renderStressNodeDecorations(
+  id: string,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  rx: number,
+  simNode: StressNodeMetrics,
+  isFirstBottleneck: boolean,
+  isSpikeActive: boolean,
+  spikeMs: number
+): React.ReactNode {
+  const pulseClass =
+    simNode.status === "critical" || isFirstBottleneck
+      ? "stress-node-pulse-critical"
+      : simNode.status === "degraded"
+        ? "stress-node-pulse-degraded"
+        : null;
+  const pulseColor = simNode.status === "critical" || isFirstBottleneck ? "#ef4444" : "#f59e0b";
+  const utilPct = Math.max(0, Math.min(1, simNode.status === "killed" ? 1 : simNode.utilization));
+  const barX = x + 6;
+  const barY = y + h - 6;
+  const barW = Math.max(12, w - 12);
+  const fillW = Math.max(0, Math.round(barW * utilPct));
+  const barColor = stressUtilColor(simNode.utilization, simNode.status);
+
+  return (
+    <g pointerEvents="none">
+      {pulseClass && (
+        <rect
+          x={x - 2.5}
+          y={y - 2.5}
+          width={w + 5}
+          height={h + 5}
+          rx={rx + 2}
+          fill="none"
+          stroke={pulseColor}
+          className={pulseClass}
+        />
+      )}
+      {simNode.status === "killed" && (
+        <rect
+          x={x + 1}
+          y={y + 1}
+          width={Math.max(0, w - 2)}
+          height={Math.max(0, h - 2)}
+          rx={Math.max(0, rx - 1)}
+          fill="url(#stress-killed-hatch)"
+        />
+      )}
+      <rect
+        x={barX}
+        y={barY}
+        width={barW}
+        height={3.5}
+        rx={1.75}
+        fill="rgba(148, 163, 184, 0.25)"
+      />
+      {fillW > 0 && (
+        <rect
+          className="stress-util-fill"
+          x={barX}
+          y={barY}
+          width={fillW}
+          height={3.5}
+          rx={1.75}
+          fill={barColor}
+        />
+      )}
+      {isSpikeActive && spikeMs > 0 && (
+        <g key={`spike-${id}`}>
+          <rect
+            x={x + 6}
+            y={y + h - 22}
+            width={44}
+            height={13}
+            rx={4}
+            fill="rgba(245, 158, 11, 0.18)"
+            stroke="#f59e0b"
+            strokeWidth={0.9}
+          />
+          <text
+            x={x + 28}
+            y={y + h - 15.5}
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize="8"
+            fontWeight="700"
+            fontFamily="var(--font-mono)"
+            fill="#b45309"
+          >
+            {`+${spikeMs}ms`}
+          </text>
+        </g>
+      )}
+    </g>
+  );
+}
+
+function renderStressHoverActions(
+  nodeId: string,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  isKilled: boolean,
+  hasSpike: boolean,
+  onToggleKillNode?: (id: string) => void,
+  onToggleLatencySpike?: (id: string) => void
+): React.ReactNode {
+  if (!onToggleKillNode && !onToggleLatencySpike) return null;
+  const pillY = y + h + 4;
+  const killW = isKilled ? 32 : 34;
+  const spikeW = hasSpike ? 36 : 44;
+  const totalW = (onToggleKillNode ? killW : 0) + (onToggleLatencySpike ? spikeW : 0) + (onToggleKillNode && onToggleLatencySpike ? 4 : 0);
+  let cursorX = x + w - totalW;
+  return (
+    <g
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {onToggleKillNode && (
+        <g
+          style={{ cursor: "pointer" }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleKillNode(nodeId);
+          }}
+        >
+          <title>{isKilled ? "Click to restore simulated node" : "Click to simulate node outage"}</title>
+          <rect
+            x={cursorX}
+            y={pillY}
+            width={killW}
+            height={17}
+            rx={4}
+            fill={isKilled ? "#059669" : "#fffbeb"}
+            stroke={isKilled ? "#047857" : "#d97706"}
+            strokeWidth={1.1}
+          />
+          <text
+            x={cursorX + killW / 2}
+            y={pillY + 8.5}
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize="8.5"
+            fontWeight="700"
+            fontFamily="var(--font-mono)"
+            fill={isKilled ? "#ffffff" : "#b45309"}
+          >
+            {isKilled ? "UP" : "KILL"}
+          </text>
+        </g>
+      )}
+      {onToggleKillNode && onToggleLatencySpike && (() => { cursorX += killW + 4; return null; })()}
+      {onToggleLatencySpike && (
+        <g
+          style={{ cursor: "pointer" }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleLatencySpike(nodeId);
+          }}
+        >
+          <title>{hasSpike ? "Click to clear latency spike" : "Click to inject +500ms latency spike"}</title>
+          <rect
+            x={cursorX}
+            y={pillY}
+            width={spikeW}
+            height={17}
+            rx={4}
+            fill={hasSpike ? "#d97706" : "#fffbeb"}
+            stroke="#d97706"
+            strokeWidth={1.1}
+          />
+          <text
+            x={cursorX + spikeW / 2}
+            y={pillY + 8.5}
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize="8.5"
+            fontWeight="700"
+            fontFamily="var(--font-mono)"
+            fill={hasSpike ? "#ffffff" : "#b45309"}
+          >
+            {hasSpike ? "0ms" : "+500ms"}
+          </text>
+        </g>
+      )}
+    </g>
+  );
+}
+
+function rectsOverlap(a: Rect, b: Rect, pad = 0): boolean {
+  return (
+    a.x < b.x + b.w + pad &&
+    a.x + a.w > b.x - pad &&
+    a.y < b.y + b.h + pad &&
+    a.y + a.h > b.y - pad
+  );
+}
+
 function formatMiniTelemetry(service: Service): string | null {
   const parts: string[] = [];
   if (service.avgLatencyMs && service.avgLatencyMs > 0) {
@@ -296,6 +547,11 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   staleServiceIds,
   showEdgeFlow = true,
   stressReport = null,
+  killedNodeId = "",
+  latencySpikeNodeId = "",
+  latencySpikeMs = 0,
+  onToggleKillNode,
+  onToggleLatencySpike,
   teamsEnabled = false,
   teams,
   teamInteractions,
@@ -367,6 +623,34 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
   } | null>(null);
   const [guides, setGuides] = useState<{ x?: number; y?: number }>({});
   const lowDetail = viewport.zoom < 0.45;
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return false;
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = (e: MediaQueryListEvent) => setPrefersReducedMotion(e.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+
+  // Auto-close R/G/T subpickers & drawing tools when entering Stress or Teams mode
+  const prevOverlayModesRef = useRef<{ stress: boolean; teams: boolean }>({
+    stress: Boolean(stressReport),
+    teams: Boolean(teamsEnabled),
+  });
+  useEffect(() => {
+    const currStress = Boolean(stressReport);
+    const currTeams = Boolean(teamsEnabled);
+    const prev = prevOverlayModesRef.current;
+    if ((currStress && !prev.stress) || (currTeams && !prev.teams)) {
+      setActiveTool("select");
+      setTemplatesOpen(false);
+    }
+    prevOverlayModesRef.current = { stress: currStress, teams: currTeams };
+  }, [stressReport, teamsEnabled]);
 
   const dragRef = useRef<{
     kind: "pan" | "node" | "draftNode" | "draftNote" | "draftContainer" | "connect";
@@ -1007,10 +1291,34 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
       pairGroups.set(pairKey, list);
     }
 
+    const linkObstacles: Rect[] = [
+      ...Array.from(layout.nodeRects.values()),
+      ...(draft.addedNodes ?? []).map((dn) => ({ x: dn.x, y: dn.y, w: 164, h: 56 })),
+      ...(draft.addedContainers ?? []).map((dc) => ({ x: dc.x, y: dc.y, w: dc.w, h: dc.h })),
+    ];
+    for (const pe of edgeRenderState.preparedEdges) {
+      if (!pe.showBadge || !pe.badge) continue;
+      const pos = edgeRenderState.resolvedBadges.get(pe.pe.edge.id) ?? {
+        x: pe.geom.labelX,
+        y: pe.geom.labelY,
+      };
+      linkObstacles.push({ x: pos.x - pe.badgeW / 2, y: pos.y - 9.5, w: pe.badgeW, h: 19 });
+    }
+    for (const de of draftEdgeLayout.routedDraftEdges) {
+      if (!de.showPill) continue;
+      const pos = draftEdgeLayout.resolvedDraftBadges.get(de.edge.id) ?? {
+        x: de.geom.labelX,
+        y: de.geom.labelY,
+      };
+      linkObstacles.push({ x: pos.x - de.pillW / 2, y: pos.y - 9, w: de.pillW, h: 18 });
+    }
+    const placedLinkPills: Rect[] = [];
+
     for (const [pairKey, group] of pairGroups.entries()) {
       const [canonA, canonB] = pairKey.split("|");
       const rectA = zoneById.get(canonA)!;
       const rectB = zoneById.get(canonB)!;
+      const isOverlappingZones = rectsOverlap(rectA, rectB, 8);
       const cdx = rectB.x + rectB.w / 2 - (rectA.x + rectA.w / 2);
       const cdy = rectB.y + rectB.h / 2 - (rectA.y + rectA.h / 2);
       const cdist = Math.hypot(cdx, cdy) || 1;
@@ -1020,41 +1328,123 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
       group.forEach((ti, laneIdx) => {
         const fromRect = zoneById.get(ti.fromTeamId)!;
         const toRect = zoneById.get(ti.toTeamId)!;
-        const fcx = fromRect.x + fromRect.w / 2;
-        const fcy = fromRect.y + fromRect.h / 2;
-        const tcx = toRect.x + toRect.w / 2;
-        const tcy = toRect.y + toRect.h / 2;
-        const dx = tcx - fcx;
-        const dy = tcy - fcy;
-        const start = clipRayToRectPerimeter(fcx, fcy, dx, dy, fromRect, 0);
-        const end = clipRayToRectPerimeter(tcx, tcy, -dx, -dy, toRect, 0);
-        const centeredOffset = (laneIdx - (group.length - 1) / 2) * 32;
-        const mag = Math.max(28, Math.min(56, Math.hypot(dx, dy) * 0.16));
-        const outwardSign = ny > 0.15 ? -1 : 1;
-        const curve = group.length === 1 ? outwardSign * mag : centeredOffset;
-        const cx = (start.x + end.x) / 2 + nx * curve;
-        const cy = (start.y + end.y) / 2 + ny * curve;
-        const midX = 0.25 * start.x + 0.5 * cx + 0.25 * end.x;
-        const midY = 0.25 * start.y + 0.5 * cy + 0.25 * end.y;
         const meta = TEAM_INTERACTION_META[ti.kind];
         if (!meta) return;
+        const pillW = Math.max(52, meta.shortLabel.length * 6.8 + 16);
         const markerId =
           ti.kind === "x-as-a-service"
             ? "arrow-team-xaas"
             : ti.kind === "facilitating"
               ? "arrow-team-facilitating"
               : "arrow-team-collab";
-        const pillW = Math.max(52, meta.shortLabel.length * 6.8 + 16);
+
+        const isPillClear = (mx: number, my: number, ignoreOtherZones = false) => {
+          const pr: Rect = { x: mx - pillW / 2, y: my - 10, w: pillW, h: 20 };
+          if (linkObstacles.some((o) => rectsOverlap(pr, o, 6))) return false;
+          if (placedLinkPills.some((p) => rectsOverlap(pr, p, 4))) return false;
+          if (!ignoreOtherZones) {
+            for (const [tid, zRect] of zoneById.entries()) {
+              if (tid !== ti.fromTeamId && tid !== ti.toTeamId && rectsOverlap(pr, zRect, 4)) {
+                return false;
+              }
+            }
+          }
+          return true;
+        };
+
+        let start: { x: number; y: number };
+        let end: { x: number; y: number };
+        let cx: number;
+        let cy: number;
+        let midX: number;
+        let midY: number;
+
+        if (isOverlappingZones) {
+          const topStart = { x: fromRect.x + fromRect.w * 0.28, y: fromRect.y };
+          const topEnd = { x: toRect.x + toRect.w * 0.72, y: toRect.y };
+          const topApexY = Math.min(fromRect.y, toRect.y) - 42 - laneIdx * 26;
+          const topMidX = (topStart.x + topEnd.x) / 2;
+          const topMidY = 0.25 * topStart.y + 0.5 * topApexY + 0.25 * topEnd.y;
+
+          const botStart = { x: fromRect.x + fromRect.w * 0.28, y: fromRect.y + fromRect.h };
+          const botEnd = { x: toRect.x + toRect.w * 0.72, y: toRect.y + toRect.h };
+          const botApexY = Math.max(fromRect.y + fromRect.h, toRect.y + toRect.h) + 42 + laneIdx * 26;
+          const botMidX = (botStart.x + botEnd.x) / 2;
+          const botMidY = 0.25 * botStart.y + 0.5 * botApexY + 0.25 * botEnd.y;
+
+          if (isPillClear(topMidX, topMidY, true)) {
+            start = topStart;
+            end = topEnd;
+            cx = topMidX;
+            cy = topApexY;
+            midX = topMidX;
+            midY = topMidY;
+          } else if (isPillClear(botMidX, botMidY, true)) {
+            start = botStart;
+            end = botEnd;
+            cx = botMidX;
+            cy = botApexY;
+            midX = botMidX;
+            midY = botMidY;
+          } else {
+            start = topStart;
+            end = topEnd;
+            cx = topMidX;
+            cy = topApexY - 26;
+            midX = topMidX;
+            midY = 0.25 * topStart.y + 0.5 * cy + 0.25 * topEnd.y;
+          }
+        } else {
+          const fcx = fromRect.x + fromRect.w / 2;
+          const fcy = fromRect.y + fromRect.h / 2;
+          const tcx = toRect.x + toRect.w / 2;
+          const tcy = toRect.y + toRect.h / 2;
+          const dx = tcx - fcx;
+          const dy = tcy - fcy;
+          start = clipRayToRectPerimeter(fcx, fcy, dx, dy, fromRect, 0);
+          end = clipRayToRectPerimeter(tcx, tcy, -dx, -dy, toRect, 0);
+          const centeredOffset = (laneIdx - (group.length - 1) / 2) * 32;
+          const mag = Math.max(28, Math.min(56, Math.hypot(dx, dy) * 0.16));
+          const outwardSign = ny > 0.15 ? -1 : 1;
+          const candidates =
+            group.length === 1
+              ? [outwardSign * mag, -outwardSign * mag, outwardSign * (mag + 48), -outwardSign * (mag + 48)]
+              : [
+                  centeredOffset,
+                  centeredOffset + outwardSign * 36,
+                  centeredOffset - outwardSign * 36,
+                  centeredOffset + outwardSign * 72,
+                ];
+
+          let pickedCurve = candidates[0];
+          for (const cand of candidates) {
+            const ccx = (start.x + end.x) / 2 + nx * cand;
+            const ccy = (start.y + end.y) / 2 + ny * cand;
+            const cmx = 0.25 * start.x + 0.5 * ccx + 0.25 * end.x;
+            const cmy = 0.25 * start.y + 0.5 * ccy + 0.25 * end.y;
+            if (isPillClear(cmx, cmy)) {
+              pickedCurve = cand;
+              break;
+            }
+          }
+          cx = (start.x + end.x) / 2 + nx * pickedCurve;
+          cy = (start.y + end.y) / 2 + ny * pickedCurve;
+          midX = 0.25 * start.x + 0.5 * cx + 0.25 * end.x;
+          midY = 0.25 * start.y + 0.5 * cy + 0.25 * end.y;
+        }
+
+        placedLinkPills.push({ x: midX - pillW / 2, y: midY - 10, w: pillW, h: 20 });
+
         links.push({
           interaction: ti,
           d: `M ${start.x} ${start.y} Q ${cx} ${cy} ${end.x} ${end.y}`,
           midX,
           midY,
           bounds: {
-            minX: Math.min(start.x, end.x, midX - pillW / 2),
-            minY: Math.min(start.y, end.y, midY - 12),
-            maxX: Math.max(start.x, end.x, midX + pillW / 2),
-            maxY: Math.max(start.y, end.y, midY + 12),
+            minX: Math.min(start.x, end.x, cx, midX - pillW / 2),
+            minY: Math.min(start.y, end.y, cy, midY - 12),
+            maxX: Math.max(start.x, end.x, cx, midX + pillW / 2),
+            maxY: Math.max(start.y, end.y, cy, midY + 12),
           },
           color: meta.color,
           textColor: theme === "dark" ? meta.textColorDark : meta.textColorLight,
@@ -1066,7 +1456,17 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
     }
 
     return { zones, links };
-  }, [teamsEnabled, teams, teamInteractions, layout.nodeRects, draft.addedContainers, draft.addedNodes, theme]);
+  }, [
+    teamsEnabled,
+    teams,
+    teamInteractions,
+    layout.nodeRects,
+    draft.addedContainers,
+    draft.addedNodes,
+    edgeRenderState,
+    draftEdgeLayout,
+    theme,
+  ]);
 
   const contentBounds = useMemo<WorldBounds | null>(() => {
     let minX = Infinity;
@@ -1819,6 +2219,9 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
               fill={theme === "light" ? "rgba(100, 116, 139, 0.24)" : "rgba(148, 163, 184, 0.14)"}
             />
           </pattern>
+          <pattern id="stress-killed-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(220, 38, 38, 0.22)" strokeWidth="2.4" />
+          </pattern>
           <filter id="card-shadow" x="-12%" y="-12%" width="130%" height="140%">
             <feDropShadow
               dx="0"
@@ -1942,6 +2345,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   width={rect.w}
                   height={rect.h}
                   rx={tokens.radii.container}
+                  className={simCont ? "stress-card-rect" : undefined}
                   fill={cStyle.fill}
                   stroke={cStroke}
                   strokeWidth={simContStroke || cIsDiffAdded || cIsDiffRemoved ? 2.2 : isEmptyContainer ? 1.2 : 1.4}
@@ -1950,6 +2354,19 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   style={{ cursor: readOnly ? "default" : "grab" }}
                   onPointerDown={(e) => startDrag(e, "node", container.id, rect.x, rect.y)}
                 />
+                {simCont &&
+                  renderStressNodeDecorations(
+                    container.id,
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    tokens.radii.container,
+                    simCont,
+                    stressReport?.firstBottleneck?.nodeId === container.id,
+                    latencySpikeNodeId === container.id,
+                    latencySpikeMs
+                  )}
                 {simCont &&
                   (() => {
                     const b = formatStressBadge(simCont, theme);
@@ -2103,11 +2520,38 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                     width={dc.w}
                     height={dc.h}
                     rx={14}
+                    className={simCont ? "stress-card-rect" : undefined}
                     fill={style.fill}
                     stroke={isContSelected || isConnectHover ? tokens.accent : simContStroke ?? style.stroke}
                     strokeWidth={isContSelected || isConnectHover || simContStroke ? 2.2 : 1.5}
                     strokeDasharray={isStandaloneDesignBoard ? (dc.kind === "domain" ? "6 4" : undefined) : "6 3"}
                   />
+                  {simCont &&
+                    renderStressNodeDecorations(
+                      dc.id,
+                      dc.x,
+                      dc.y,
+                      dc.w,
+                      dc.h,
+                      14,
+                      simCont,
+                      stressReport?.firstBottleneck?.nodeId === dc.id,
+                      latencySpikeNodeId === dc.id,
+                      latencySpikeMs
+                    )}
+                  {simCont &&
+                    isContHovered &&
+                    renderStressHoverActions(
+                      dc.id,
+                      dc.x,
+                      dc.y,
+                      dc.w,
+                      dc.h,
+                      killedNodeId === dc.id,
+                      latencySpikeNodeId === dc.id,
+                      onToggleKillNode,
+                      onToggleLatencySpike
+                    )}
                   {simCont &&
                     (() => {
                       const b = formatStressBadge(simCont, theme);
@@ -2192,8 +2636,9 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
             })}
 
           {/* 2. Live Topology Edges (badges rendered in overlay layer after custom services) */}
-          {edgeRenderState.preparedEdges.map(({ pe, geom, isDiffAdded, removed, highlighted, dimmed, rawBadge, badge, edgeHealth }) => {
+          {edgeRenderState.preparedEdges.map(({ pe, geom, isDiffAdded, removed, selected, isHovered, highlighted, dimmed, rawBadge, badge, edgeHealth }) => {
             const { edge } = pe;
+            const simEdge = stressReport?.edgeMetrics[edge.id];
             const isFindingHighlighted = highlightedEdgeIds?.has(edge.id) ?? false;
             const findingColor = theme === "light" ? "#d97706" : "#fbbf24";
             const liveFlowActive =
@@ -2203,6 +2648,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
               !removed &&
               !isDiffAdded &&
               !isFindingHighlighted;
+            const stressEdgeHoverDim =
+              Boolean(stressReport) && hoveredNodeId !== null && !isHovered && !selected;
             const liveStatusColor =
               edgeHealth.status === "critical"
                 ? tokens.edgeHealth.critical
@@ -2284,7 +2731,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   strokeWidth={edgeStrokeWidth + 3.4}
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  opacity={removed ? 0.45 : dimmed ? 0.2 : 0.88}
+                  opacity={removed ? 0.45 : dimmed || stressEdgeHoverDim ? 0.2 : 0.88}
                   pointerEvents="none"
                 />
                 <path
@@ -2296,10 +2743,21 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   strokeDasharray={edgeDashArray}
-                  opacity={removed ? 0.75 : dimmed ? 0.25 : 0.92}
+                  opacity={removed ? 0.75 : dimmed || stressEdgeHoverDim ? 0.28 : 0.92}
                   markerEnd={markerEnd}
                   markerStart={markerStart}
                 />
+                {renderStressParticles(
+                  edge.id,
+                  geom.d,
+                  simEdge?.rps ?? 0,
+                  simEdge?.status === "critical"
+                    ? tokens.edgeHealth.critical
+                    : simEdge?.status === "degraded"
+                      ? tokens.edgeHealth.degraded
+                      : tokens.edgeHealth.healthy,
+                  Boolean(simEdge && showEdgeFlow && !lowDetail && !prefersReducedMotion && !removed)
+                )}
               </g>
             );
           })}
@@ -2361,11 +2819,39 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                         width={item.rect.w}
                         height={item.rect.h}
                         rx={rx}
+                        className={simNode ? "stress-card-rect" : undefined}
                         fill={tileFill}
                         stroke={resStroke}
                         strokeWidth={selected || isDiffAdded || isDiffRemoved || simStroke ? 2.2 : isHovered || isFindingHit ? 2 : 1.2}
                         strokeDasharray={item.kind === "folded" || isDiffRemoved || simNode?.status === "killed" ? "5 3" : isFindingHit ? "6 3" : undefined}
                       />
+                      {simNode &&
+                        renderStressNodeDecorations(
+                          item.id,
+                          item.rect.x,
+                          item.rect.y,
+                          item.rect.w,
+                          item.rect.h,
+                          rx,
+                          simNode,
+                          stressReport?.firstBottleneck?.nodeId === item.id,
+                          latencySpikeNodeId === item.id,
+                          latencySpikeMs
+                        )}
+                      {simNode &&
+                        isHovered &&
+                        item.kind !== "folded" &&
+                        renderStressHoverActions(
+                          item.id,
+                          item.rect.x,
+                          item.rect.y,
+                          item.rect.w,
+                          item.rect.h,
+                          killedNodeId === item.id,
+                          latencySpikeNodeId === item.id,
+                          onToggleKillNode,
+                          onToggleLatencySpike
+                        )}
                       {simNode && (
                         (() => {
                           const b = formatStressBadge(simNode, theme);
@@ -2526,6 +3012,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   width={rect.w}
                   height={rect.h}
                   rx={tokens.radii.service}
+                  className={simNode ? "stress-card-rect" : undefined}
                   fill={serviceFill}
                   stroke={svcStroke}
                   strokeWidth={selected || isDiffAdded || isDiffRemoved || simStroke ? 2.2 : isHovered || isFindingHit ? 2 : 1.2}
@@ -2533,6 +3020,32 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                     isDiffRemoved || isFindingHit || simNode?.status === "killed" ? "6 3" : isStaleGhost || isDomainGroup ? "4 3" : undefined
                   }
                 />
+                {simNode &&
+                  renderStressNodeDecorations(
+                    service.id,
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    tokens.radii.service,
+                    simNode,
+                    stressReport?.firstBottleneck?.nodeId === service.id,
+                    latencySpikeNodeId === service.id,
+                    latencySpikeMs
+                  )}
+                {simNode &&
+                  isHovered &&
+                  renderStressHoverActions(
+                    service.id,
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    killedNodeId === service.id,
+                    latencySpikeNodeId === service.id,
+                    onToggleKillNode,
+                    onToggleLatencySpike
+                  )}
                 {simNode && (
                   (() => {
                     const b = formatStressBadge(simNode, theme);
@@ -2848,6 +3361,12 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   ? edgeColor
                   : "#10b981";
               const edgeStrokeWidth = isEdgeSel ? 2.8 : simEdge?.status === "critical" ? 2.3 : isStandaloneDesignBoard ? 1.7 : 2;
+              const isDraftEdgeConnectedHover =
+                Boolean(stressReport) &&
+                hoveredNodeId !== null &&
+                (de.from === hoveredNodeId || de.to === hoveredNodeId);
+              const draftStressDim =
+                Boolean(stressReport) && hoveredNodeId !== null && !isDraftEdgeConnectedHover && !isEdgeSel;
               const simFlowClass =
                 simEdge && showEdgeFlow && !lowDetail && (simEdge.rps > 0 || simEdge.status !== "healthy")
                   ? `edge-flow-${simEdge.status}`
@@ -2904,20 +3423,36 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                     className={simFlowClass}
                     fill="none"
                     stroke={isEdgeSel ? tokens.accent : simEdgeColor}
-                    strokeWidth={edgeStrokeWidth}
+                    strokeWidth={isDraftEdgeConnectedHover ? edgeStrokeWidth + 0.6 : edgeStrokeWidth}
                     strokeLinecap="round"
                     strokeLinejoin="round"
+                    opacity={draftStressDim ? 0.34 : 0.96}
                     strokeDasharray={
-                      isStandaloneDesignBoard
+                      simEdge && showEdgeFlow && (simEdge.rps > 0 || simEdge.status !== "healthy")
                         ? de.sync === false
-                          ? "5 4"
-                          : undefined
-                        : de.sync === false
-                          ? "3 5"
-                          : "6 4"
+                          ? "4 5"
+                          : "6 5"
+                        : isStandaloneDesignBoard
+                          ? de.sync === false
+                            ? "5 4"
+                            : undefined
+                          : de.sync === false
+                            ? "3 5"
+                            : "6 4"
                     }
                     markerEnd={marker}
                   />
+                  {renderStressParticles(
+                    de.id,
+                    geom.d,
+                    simEdge?.rps ?? 0,
+                    simEdge?.status === "critical"
+                      ? tokens.edgeHealth.critical
+                      : simEdge?.status === "degraded"
+                        ? tokens.edgeHealth.degraded
+                        : tokens.edgeHealth.healthy,
+                    Boolean(simEdge && showEdgeFlow && !lowDetail && !prefersReducedMotion)
+                  )}
                 </g>
               );
             })}
@@ -2984,6 +3519,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                     width={164}
                     height={56}
                     rx={nodeStyle.rx}
+                    className={simNode ? "stress-card-rect" : undefined}
                     fill={
                       simNode?.status === "killed"
                         ? theme === "light"
@@ -3003,6 +3539,32 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                     strokeWidth={isNodeSelected || isConnectHover || simStroke ? 2.2 : isStandaloneDesignBoard ? 1.3 : 1.7}
                     strokeDasharray={simNode?.status === "killed" ? "4 3" : isStandaloneDesignBoard ? undefined : "5 3"}
                   />
+                  {simNode &&
+                    renderStressNodeDecorations(
+                      dn.id,
+                      dn.x,
+                      dn.y,
+                      164,
+                      56,
+                      nodeStyle.rx,
+                      simNode,
+                      stressReport?.firstBottleneck?.nodeId === dn.id,
+                      latencySpikeNodeId === dn.id,
+                      latencySpikeMs
+                    )}
+                  {simNode &&
+                    isNodeHovered &&
+                    renderStressHoverActions(
+                      dn.id,
+                      dn.x,
+                      dn.y,
+                      164,
+                      56,
+                      killedNodeId === dn.id,
+                      latencySpikeNodeId === dn.id,
+                      onToggleKillNode,
+                      onToggleLatencySpike
+                    )}
                   {!isStandaloneDesignBoard && (
                     <g pointerEvents="none">
                       <circle cx={dn.x + 4} cy={dn.y + 4} r={7} fill="#10b981" />
@@ -3220,7 +3782,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
               );
             })}
 
-          {/* 6.35. Team Topologies Zone Header Pills (above nodes, positioned to avoid node labels) */}
+          {/* 6.35. Team Topologies Zone Header Pills (above nodes, positioned to avoid node labels & edge pills) */}
           {teamsOverlay &&
             (() => {
               const obstacles: Rect[] = [
@@ -3228,6 +3790,22 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                 ...(draft.addedNodes ?? []).map((dn) => ({ x: dn.x, y: dn.y, w: 164, h: 56 })),
                 ...(draft.addedContainers ?? []).map((dc) => ({ x: dc.x, y: dc.y, w: dc.w, h: dc.h })),
               ];
+              for (const pe of edgeRenderState.preparedEdges) {
+                if (!pe.showBadge || !pe.badge) continue;
+                const pos = edgeRenderState.resolvedBadges.get(pe.pe.edge.id) ?? {
+                  x: pe.geom.labelX,
+                  y: pe.geom.labelY,
+                };
+                obstacles.push({ x: pos.x - pe.badgeW / 2, y: pos.y - 9.5, w: pe.badgeW, h: 19 });
+              }
+              for (const de of draftEdgeLayout.routedDraftEdges) {
+                if (!de.showPill) continue;
+                const pos = draftEdgeLayout.resolvedDraftBadges.get(de.edge.id) ?? {
+                  x: de.geom.labelX,
+                  y: de.geom.labelY,
+                };
+                obstacles.push({ x: pos.x - de.pillW / 2, y: pos.y - 9, w: de.pillW, h: 18 });
+              }
               const placedPills: Rect[] = [];
               const hitsObstacle = (x: number, y: number, w: number, h: number) =>
                 obstacles.some(
@@ -3247,7 +3825,9 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
                   { x: rect.x + (rect.w - pillW) / 2, y: rect.y + 8 },
                   { x: rect.x + 10, y: rect.y - 12 },
                   { x: rect.x + rect.w - pillW - 10, y: rect.y - 12 },
+                  { x: rect.x + (rect.w - pillW) / 2, y: rect.y - 12 },
                   { x: rect.x + 10, y: rect.y + rect.h - 26 },
+                  { x: rect.x + rect.w - pillW - 10, y: rect.y + rect.h - 26 },
                 ];
                 const chosen =
                   candidates.find((c) => !hitsObstacle(c.x, c.y, pillW, 20)) ?? candidates[0];
@@ -3516,6 +4096,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
           {inlineEdit && !readOnly && (
             <foreignObject x={inlineEdit.x} y={inlineEdit.y} width={inlineEdit.w} height={32}>
               <input
+                id="aie-canvas-inline-edit"
+                name="canvasInlineEdit"
                 autoFocus
                 className="canvas-inline-input"
                 value={inlineEdit.value}
@@ -3572,6 +4154,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = ({
             }}
           >
             <textarea
+              id="aie-new-pin-comment"
+              name="newPinComment"
               autoFocus
               className="pin-popover-textarea"
               rows={3}

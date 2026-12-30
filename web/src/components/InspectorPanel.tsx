@@ -273,6 +273,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             }}
           >
             <input
+              id={`aie-comment-${targetId}`}
+              name="boardComment"
               type="text"
               value={commentText}
               onChange={(e) => setCommentText(e.target.value)}
@@ -351,8 +353,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           {onToggleKillNode && (
             <button
               type="button"
-              className={`btn btn-sm ${isKilled ? "btn-accent" : "btn-danger"}`}
+              className={`btn btn-sm ${isKilled ? "btn-accent" : "btn-chaos-warn"}`}
               style={{ flex: 1, justifyContent: "center" }}
+              title={isKilled ? "Restore simulated node" : "Simulate node outage (reversible)"}
               onClick={() => onToggleKillNode(nodeId)}
             >
               {isKilled ? "Restore Node" : "Kill Node"}
@@ -376,7 +379,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const renderSimProfileFields = (
     profile: NodeSimProfile | undefined,
     showCacheHitRate: boolean,
-    onChange: (next: NodeSimProfile | undefined) => void
+    onChange: (next: NodeSimProfile | undefined) => void,
+    idPrefix = "sim"
   ) => {
     const updateField = (key: keyof NodeSimProfile, raw: string) => {
       const value = parseOptionalNumber(raw);
@@ -412,6 +416,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11 }}>
             <span className="muted">Capacity (RPS)</span>
             <input
+              id={`aie-${idPrefix}-capacity-rps`}
+              name="capacityRps"
               type="number"
               min={1}
               step="any"
@@ -424,6 +430,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11 }}>
             <span className="muted">Base Latency (ms)</span>
             <input
+              id={`aie-${idPrefix}-base-latency`}
+              name="baseLatencyMs"
               type="number"
               min={0}
               step="any"
@@ -433,9 +441,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               onChange={(e) => updateField("baseLatencyMs", e.target.value)}
             />
           </label>
-          <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11 }}>
+          <label
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 3,
+              fontSize: 11,
+              gridColumn: showCacheHitRate ? undefined : "1 / -1",
+            }}
+          >
             <span className="muted">Replicas</span>
             <input
+              id={`aie-${idPrefix}-replicas`}
+              name="replicas"
               type="number"
               min={1}
               step={1}
@@ -449,6 +467,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11 }}>
               <span className="muted">Cache Hit Rate (0..1)</span>
               <input
+                id={`aie-${idPrefix}-cache-hit-rate`}
+                name="cacheHitRate"
                 type="number"
                 min={0}
                 max={1}
@@ -495,6 +515,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
               <span className="muted">Name</span>
               <input
+                id="aie-draft-node-name"
+                name="draftNodeName"
                 type="text"
                 style={inputStyle}
                 value={node.name}
@@ -504,6 +526,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
               <span className="muted">Kind</span>
               <select
+                id="aie-draft-node-kind"
+                name="draftNodeKind"
                 style={inputStyle}
                 value={node.kind}
                 onChange={(e) =>
@@ -520,6 +544,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
               <span className="muted">Parent Container</span>
               <select
+                id="aie-draft-node-container"
+                name="draftNodeContainer"
                 style={inputStyle}
                 value={node.containerId ?? ""}
                 onChange={(e) =>
@@ -538,7 +564,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </label>
           </div>
           {renderSimProfileFields(node.simProfile, node.kind === "cache", (simProfile) =>
-            onUpdateDraftNode?.(node.id, { simProfile })
+            onUpdateDraftNode?.(node.id, { simProfile }),
+            "draft-node"
           )}
           {renderChaosActions(node.id)}
           <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
@@ -586,6 +613,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
               <span className="muted">Name</span>
               <input
+                id="aie-draft-container-name"
+                name="draftContainerName"
                 type="text"
                 style={inputStyle}
                 value={cont.name}
@@ -595,6 +624,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
               <span className="muted">Kind</span>
               <select
+                id="aie-draft-container-kind"
+                name="draftContainerKind"
                 style={inputStyle}
                 value={cont.kind}
                 onChange={(e) =>
@@ -612,7 +643,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </label>
           </div>
           {renderSimProfileFields(cont.simProfile, cont.kind === "redis", (simProfile) =>
-            onUpdateDraftContainer?.(cont.id, { simProfile })
+            onUpdateDraftContainer?.(cont.id, { simProfile }),
+            "draft-cont"
           )}
           {renderChaosActions(cont.id)}
           {onDeleteDraftItem && (
@@ -650,6 +682,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
               <span className="muted">Label / Operation</span>
               <input
+                id="aie-draft-edge-label"
+                name="draftEdgeLabel"
                 type="text"
                 style={inputStyle}
                 placeholder="e.g. GET /orders, INSERT, publish"
@@ -663,6 +697,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
                 <span className="muted">Kind</span>
                 <select
+                  id="aie-draft-edge-kind"
+                  name="draftEdgeKind"
                   style={inputStyle}
                   value={effectiveKind}
                   onChange={(e) =>
@@ -679,6 +715,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
                 <span className="muted">Direction</span>
                 <select
+                  id="aie-draft-edge-direction"
+                  name="draftEdgeDirection"
                   style={inputStyle}
                   value={edge.direction ?? "out"}
                   onChange={(e) =>
@@ -696,6 +734,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
               <span className="muted">Protocol</span>
               <input
+                id="aie-draft-edge-protocol"
+                name="draftEdgeProtocol"
                 type="text"
                 style={inputStyle}
                 placeholder="HTTP, gRPC, PostgreSQL, Redis, Kafka..."
@@ -717,6 +757,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 }}
               >
                 <input
+                  id="aie-draft-edge-sync"
+                  name="draftEdgeSync"
                   type="checkbox"
                   checked={effectiveSync}
                   onChange={(e) => onUpdateDraftEdge?.(edge.id, { sync: e.target.checked })}
@@ -726,6 +768,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
                 <span className="muted">Timeout (ms)</span>
                 <input
+                  id="aie-draft-edge-timeout"
+                  name="draftEdgeTimeoutMs"
                   type="number"
                   min={0}
                   step={10}
@@ -771,6 +815,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </div>,
         <>
           <textarea
+            id="aie-draft-note-text"
+            name="draftNoteText"
             rows={5}
             style={{ ...inputStyle, resize: "vertical" }}
             value={note.text}
@@ -1125,6 +1171,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 }}
               >
                 <input
+                  id="aie-service-owner"
+                  name="serviceOwner"
                   type="text"
                   className="input input-sm owner-edit-input"
                   value={ownerDraft}

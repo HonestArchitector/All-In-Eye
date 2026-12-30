@@ -337,6 +337,8 @@ export const TelemetryDrawer: React.FC<TelemetryDrawerProps> = ({
                   ))}
                 </div>
                 <input
+                  id="aie-trace-search"
+                  name="traceSearch"
                   className="input-sm"
                   placeholder="Filter traceId / op..."
                   value={traceSearch}
@@ -457,6 +459,8 @@ export const TelemetryDrawer: React.FC<TelemetryDrawerProps> = ({
                 </button>
               )}
               <input
+                id="aie-log-search"
+                name="logSearch"
                 className="input-sm"
                 placeholder="Search logs..."
                 value={logSearch}

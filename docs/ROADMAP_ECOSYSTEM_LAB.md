@@ -264,13 +264,15 @@ export interface ChallengeResult {
 
 ## Next Steps (Queued)
 
-### 1. Visual Polish Pass (по итогам Live Chrome QA)
-- Увеличить базовый шаг между узлами во встроенных шаблонах (`boardTemplates.ts`), чтобы пилюли `INSERT` / `consume` / `HTTPS` (и расширенные метрики в Stress-режиме вроде `consume · 280/s 20ms`) не прилегали вплотную к границам карточек.
-- Автоматически закрывать подменю `RESOURCE TYPE` (`R`) и `CONTAINER TYPE` (`G`) при переходе в режимы `Stress` или `Teams`.
-- Развести визуальный вес кнопок `Kill Node` (amber / outline) и `Delete` (solid red) в `InspectorPanel.tsx`.
-- Выровнять 2-колоночную сетку в `Simulation Profile` (сейчас поле `Replicas` остаётся сиротой на 2-й строке слева).
-- Добавить `id` / `name` оставшимся полям форм для устранения предупреждений DevTools autofill.
-- Проверить прилегание пилюли `SQL` к лейблу зоны Team Topologies (`Orders Squad · Stream`) и отвод `XaaS`-кривой вокруг вложенных зон.
+### 1. Visual Polish Pass (выполнено + проверка Live Chrome QA)
+- [x] Увеличен базовый шаг между узлами во встроенных шаблонах (`boardTemplates.ts`) и `autoLayoutDraftOverlay`, чтобы пилюли `INSERT` / `consume` / `HTTPS` (и расширенные метрики в Stress-режиме вроде `consume · 280/s 20ms`) не прилегали вплотную к границам карточек.
+- [x] Убраны кнопки `AI Brief` / `Brief` из UI (`StressTestPanel.tsx`, `TeamTopologiesPanel.tsx`) и мёртвые обработчики из `App.tsx` и `ArchitectureWorkbench.tsx` (чистые доменные форматтеры сохранены для headless/SDK).
+- [x] Автоматически закрываются подменю `RESOURCE TYPE` (`R`), `CONTAINER TYPE` (`G`) и `Templates` (`T`) при переходе в режимы `Stress` или `Teams`.
+- [x] Разведён визуальный вес кнопок `Kill Node` (`.btn-chaos-warn`, amber outline) и `Delete` (`.btn-danger`, solid red) в `InspectorPanel.tsx`.
+- [x] Выровнена 2-колоночная сетка в `Simulation Profile` (`Replicas` занимает всю ширину, если `Cache Hit Rate` скрыт).
+- [x] Добавлены `id` / `name` полям форм в активных панелях и инспекторе для устранения предупреждений DevTools autofill.
+- [x] Усилена логика обхода пилюль `SQL` лейблом зоны Team Topologies (`Orders Squad · Stream`) и маршрутизация `XaaS`-кривых вокруг вложенных/перекрывающихся зон.
+- [x] Добавлены анимации и интерактивность Stress-Test: живые частицы трафика (`<animateMotion>`) с масштабированием скорости и числа по RPS, пульсирующий ореол критических/деградировавших узлов, полосы утилизации внутри карточек, штриховка `KILLED` и бейдж `+ms`, быстрые hover-действия `KILL`/`UP`/`+500ms` прямо на канвасе, интерактивный ползунок Load + пресеты RPS (`100`–`5k`), кликабельный спарклайн Ramp-Up с выбором скорости (`0.5×`/`1×`/`2×`) и кликабельные чипы каскадного отказа (с поддержкой `prefers-reduced-motion`).
 
 ### 2. Game Changers Wave (Board Authoring & Stress / Teams)
 - **Miro-style Drag-Port-to-Spawn:** тянуть связь с порта узла на пустой канвас, чтобы сразу создать и автоматически соединить новый узел; ручки изменения размера контейнеров и drag-to-reparent ресурсов внутрь/наружу контейнеров.

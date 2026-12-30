@@ -390,6 +390,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                       }}
                     >
                       <input
+                        id="aie-new-workspace-name"
+                        name="newWorkspaceName"
                         type="text"
                         className="input input-sm"
                         placeholder="New workspace..."
@@ -536,6 +538,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             {editingBoardName ? (
               <input
+                id="aie-rename-board"
+                name="boardName"
                 className="input-sm"
                 autoFocus
                 style={{ width: 140 }}
@@ -1047,6 +1051,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <div className="dropdown-label">Compare Boards / Live</div>
                     <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "4px 8px 8px" }}>
                       <select
+                        id="aie-diff-from"
+                        name="diffFrom"
                         className="input input-sm"
                         aria-label="Diff base"
                         value={resolvedDiffFrom}
@@ -1059,6 +1065,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                         ))}
                       </select>
                       <select
+                        id="aie-diff-to"
+                        name="diffTo"
                         className="input input-sm"
                         aria-label="Diff target"
                         value={resolvedDiffTo}
@@ -1127,6 +1135,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                       }}
                     >
                       <input
+                        id="aie-snapshot-label"
+                        name="snapshotLabel"
                         type="text"
                         className="input input-sm"
                         placeholder={`e.g. v1.${releaseSnapshots.length}.0`}
@@ -1216,6 +1226,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
 
         <input
+          id="aie-import-board-file"
+          name="importBoardFile"
           ref={boardImportInputRef}
           type="file"
           accept=".json,application/json"
@@ -1235,6 +1247,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         />
 
         <input
+          id="aie-upload-compose"
+          name="composeFile"
           ref={fileInputRef}
           type="file"
           accept=".yml,.yaml"
@@ -1242,6 +1256,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           onChange={handleFileChange}
         />
         <input
+          id="aie-upload-k8s"
+          name="k8sFile"
           ref={k8sInputRef}
           type="file"
           accept=".yml,.yaml"
@@ -1249,12 +1265,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           onChange={handleK8sFileChange}
         />
         <input
+          id="aie-upload-codeowners"
+          name="codeownersFile"
           ref={codeownersInputRef}
           type="file"
           style={{ display: "none" }}
           onChange={handleCodeownersFileChange}
         />
         <input
+          id="aie-upload-catalog"
+          name="catalogFile"
           ref={catalogInputRef}
           type="file"
           accept=".yml,.yaml"

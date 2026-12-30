@@ -147,6 +147,8 @@ export const ExplorerSidebar: React.FC<ExplorerSidebarProps> = ({
 
       {effectiveTab === "topology" ? (
         <input
+          id="aie-explorer-filter"
+          name="explorerFilter"
           type="search"
           className="input-sm"
           placeholder="Filter explorer..."

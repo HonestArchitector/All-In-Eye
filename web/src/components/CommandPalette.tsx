@@ -175,6 +175,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         <div className="cmdk-input-row">
           <SearchIcon size={15} color="var(--muted)" />
           <input
+            id="aie-command-palette-input"
+            name="commandPaletteQuery"
             ref={inputRef}
             type="text"
             className="cmdk-input"

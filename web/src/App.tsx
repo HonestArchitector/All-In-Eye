@@ -38,7 +38,6 @@ import {
   extractBoardEdgeMeta,
   extractBoardSimProfiles,
   findStressBreakingPoint,
-  formatStressBriefForAI,
   generateStressScenarios,
   runStressRampUp,
   runStressTest,
@@ -59,7 +58,6 @@ import {
 import {
   analyzeTeamTopologies,
   deriveTeamsFromServiceOwners,
-  formatTeamTopologiesBriefForAI,
 } from "./domain/teamTopologies";
 import {
   PLAYGROUND_DEFAULT_WORKSPACE,
@@ -227,6 +225,7 @@ export const App: React.FC = () => {
   const [stressLatencySpikeMs, setStressLatencySpikeMs] = useState<number>(0);
   const [rampUpPlaying, setRampUpPlaying] = useState<boolean>(false);
   const [rampUpFrameIndex, setRampUpFrameIndex] = useState<number>(0);
+  const [rampUpSpeed, setRampUpSpeed] = useState<number>(1);
   const [userObjectTemplates, setUserObjectTemplates] = useState<UserObjectTemplate[]>(() =>
     loadUserObjectTemplates()
   );
@@ -775,7 +774,8 @@ export const App: React.FC = () => {
       setRampUpPlaying(false);
       return;
     }
-    const stepMs = Math.min(1000, Math.max(250, Math.floor(14000 / totalFrames)));
+    const baseStepMs = Math.min(1000, Math.max(250, Math.floor(14000 / totalFrames)));
+    const stepMs = Math.max(120, Math.round(baseStepMs / Math.max(0.5, rampUpSpeed)));
     const timer = window.setInterval(() => {
       setRampUpFrameIndex((prev) => {
         if (prev + 1 >= totalFrames) {
@@ -786,7 +786,7 @@ export const App: React.FC = () => {
       });
     }, stepMs);
     return () => window.clearInterval(timer);
-  }, [activeRampUpResult, rampUpPlaying, stressEnabled, stressMode]);
+  }, [activeRampUpResult, rampUpPlaying, rampUpSpeed, stressEnabled, stressMode]);
 
   const handleToggleStress = useCallback(() => {
     setStressEnabled((prev) => {
@@ -908,24 +908,6 @@ export const App: React.FC = () => {
       return next;
     });
   }, []);
-
-  const handleCopyTeamsAiBrief = useCallback(() => {
-    if (!teamTopologiesFindings) return;
-    const brief = formatTeamTopologiesBriefForAI(teamTopologiesFindings);
-    void navigator.clipboard?.writeText(brief).then(
-      () => showToast("Copied compact AI/MCP Teams Brief"),
-      () => showToast("Failed to copy brief")
-    );
-  }, [showToast, teamTopologiesFindings]);
-
-  const handleCopyStressAiBrief = useCallback(() => {
-    if (!activeStressReport) return;
-    const brief = formatStressBriefForAI(activeStressReport, activeStressScenario, activeRampUpResult);
-    void navigator.clipboard?.writeText(brief).then(
-      () => showToast("Copied compact AI/MCP Stress Brief"),
-      () => showToast("Failed to copy brief")
-    );
-  }, [activeRampUpResult, activeStressReport, activeStressScenario, showToast]);
 
   const activeFindings = useMemo(() => {
     if (board.activeBoard && !activeDiff) {
@@ -2658,6 +2640,21 @@ export const App: React.FC = () => {
               staleServiceIds={staleServiceIds}
               showEdgeFlow={showEdgeFlow}
               stressReport={stressEnabled ? activeStressReport : null}
+              killedNodeId={stressKilledNodeId}
+              latencySpikeNodeId={stressLatencySpikeNodeId}
+              latencySpikeMs={stressLatencySpikeMs}
+              onToggleKillNode={(nodeId) => {
+                setStressKilledNodeId((prev) => (prev === nodeId ? "" : nodeId));
+                setStressScenarioId("custom");
+              }}
+              onToggleLatencySpike={(nodeId) => {
+                setStressLatencySpikeNodeId((prev) => {
+                  const next = prev === nodeId ? "" : nodeId;
+                  setStressLatencySpikeMs(next ? 500 : 0);
+                  return next;
+                });
+                setStressScenarioId("custom");
+              }}
               teamsEnabled={teamsEnabled}
               teams={activeTeams}
               teamInteractions={activeTeamInteractions}
@@ -2950,8 +2947,9 @@ export const App: React.FC = () => {
             setRampUpPlaying(false);
             setRampUpFrameIndex(idx);
           }}
+          rampUpSpeed={rampUpSpeed}
+          onRampUpSpeedChange={setRampUpSpeed}
           onFocusNode={(nodeId) => setCenterNodeRequest({ id: nodeId, seq: Date.now() })}
-          onCopyAiBrief={handleCopyStressAiBrief}
           breakingPoint={activeStressBreakingPoint}
           onClose={() => {
             setRampUpPlaying(false);
@@ -3014,7 +3012,6 @@ export const App: React.FC = () => {
             }
           }}
           onFocusNode={(nodeId) => setCenterNodeRequest({ id: nodeId, seq: Date.now() })}
-          onCopyAiBrief={handleCopyTeamsAiBrief}
           teamTemplates={userTeamTemplates}
           onSaveTeamTemplate={(name) => {
             const tpl = captureTeamTemplateFromBoard(

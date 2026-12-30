@@ -4,7 +4,7 @@ import {
   type StressBreakingPointInfo,
 } from "../domain/stressSimulator";
 import type { StressRampUpResult, StressReport, StressScenario } from "../domain/types";
-import { CloseIcon, CopyIcon } from "./Icons";
+import { CloseIcon } from "./Icons";
 
 export type StressRunMode = "instant" | "rampup";
 
@@ -41,10 +41,18 @@ interface StressTestPanelProps {
   onToggleRampUpPlay: () => void;
   rampUpFrameIndex: number;
   onRampUpFrameChange: (index: number) => void;
+  rampUpSpeed?: number;
+  onRampUpSpeedChange?: (speed: number) => void;
   onFocusNode: (nodeId: string) => void;
-  onCopyAiBrief: () => void;
   onClose: () => void;
   breakingPoint?: StressBreakingPointInfo | null;
+}
+
+const RPS_PRESETS = [100, 500, 1000, 2500, 5000];
+const RAMP_SPEEDS = [0.5, 1, 2];
+
+function formatPresetRps(rps: number): string {
+  return rps >= 1000 ? `${rps / 1000}k` : String(rps);
 }
 
 export const StressTestPanel: React.FC<StressTestPanelProps> = ({
@@ -74,8 +82,9 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
   onToggleRampUpPlay,
   rampUpFrameIndex,
   onRampUpFrameChange,
+  rampUpSpeed = 1,
+  onRampUpSpeedChange,
   onFocusNode,
-  onCopyAiBrief,
   onClose,
   breakingPoint = null,
 }) => {
@@ -90,13 +99,22 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
   const writePct = 100 - readPct;
   const frames = rampUpResult?.frames ?? [];
   const activeFrame = frames[Math.min(rampUpFrameIndex, Math.max(0, frames.length - 1))];
+  const rpsSliderMax = Math.max(
+    3000,
+    Math.ceil(((breakingPoint?.breakingRps ?? 1500) * 1.8) / 100) * 100,
+    targetRps
+  );
+  const beaconClass =
+    report.overallStatus === "critical" || report.overallStatus === "degraded"
+      ? "status-chip-dot stress-beacon-active"
+      : "status-chip-dot";
 
   return (
     <div className={`stress-panel ${collapsed ? "stress-panel-collapsed" : ""}`} role="region" aria-label="Stress-Test & Chaos Simulator">
       <div className="stress-panel-header">
         <div className="stress-panel-title-group">
           <span className="status-chip">
-            <span className="status-chip-dot" style={{ background: statusColor }} />
+            <span className={beaconClass} style={{ background: statusColor }} />
             Stress-Test
           </span>
           <span
@@ -162,15 +180,6 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
           <button
             type="button"
             className="btn btn-sm"
-            onClick={onCopyAiBrief}
-            title="Copy compact AI/MCP brief (~200 tokens) with objective bottleneck facts"
-          >
-            <CopyIcon size={12} />
-            AI Brief
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
             onClick={() => setCollapsed((v) => !v)}
             title={collapsed ? "Expand panel" : "Collapse panel"}
           >
@@ -191,9 +200,11 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
       {!collapsed && (
         <>
           <div className="stress-controls-row">
-            <label className="stress-field">
+            <label className="stress-field" htmlFor="aie-stress-scenario">
               <span className="muted">Scenario</span>
               <select
+                id="aie-stress-scenario"
+                name="stressScenario"
                 className="stress-input"
                 value={selectedScenarioId}
                 onChange={(e) => onSelectScenario(e.target.value)}
@@ -207,9 +218,11 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
               </select>
             </label>
 
-            <label className="stress-field stress-field-sm">
+            <label className="stress-field stress-field-sm" htmlFor="aie-stress-target-rps">
               <span className="muted">Target RPS</span>
               <input
+                id="aie-stress-target-rps"
+                name="stressTargetRps"
                 type="number"
                 min={10}
                 max={100000}
@@ -227,11 +240,13 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
               />
             </label>
 
-            <label className="stress-field stress-field-range">
+            <label className="stress-field stress-field-range" htmlFor="aie-stress-rw-ratio">
               <span className="muted">
                 R/W <strong className="mono">{readPct}/{writePct}%</strong>
               </span>
               <input
+                id="aie-stress-rw-ratio"
+                name="stressReadWriteRatio"
                 type="range"
                 min={0}
                 max={100}
@@ -263,10 +278,47 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
             </div>
           </div>
 
+          {mode === "instant" && (
+            <div className="stress-rps-slider-row">
+              <div className="stress-rps-slider-wrap">
+                <span className="muted" style={{ fontSize: 10.5, whiteSpace: "nowrap" }}>Load</span>
+                <input
+                  id="aie-stress-rps-slider"
+                  name="stressRpsSlider"
+                  type="range"
+                  className="stress-rps-slider"
+                  min={10}
+                  max={rpsSliderMax}
+                  step={10}
+                  value={Math.min(targetRps, rpsSliderMax)}
+                  aria-label="Interactive target RPS slider"
+                  onChange={(e) => onTargetRpsChange(Number(e.target.value))}
+                />
+                <span className="mono" style={{ fontSize: 10.5, color: "var(--muted)", whiteSpace: "nowrap" }}>
+                  {targetRps} / {rpsSliderMax}
+                </span>
+              </div>
+              <div className="stress-rps-chips" role="group" aria-label="Quick RPS presets">
+                {RPS_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`stress-rps-chip ${targetRps === preset ? "active" : ""}`}
+                    onClick={() => onTargetRpsChange(preset)}
+                  >
+                    {formatPresetRps(preset)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="stress-chaos-row">
-            <label className="stress-field">
+            <label className="stress-field" htmlFor="aie-stress-kill-node">
               <span className="muted">Chaos: Kill Node</span>
               <select
+                id="aie-stress-kill-node"
+                name="stressKilledNode"
                 className="stress-input"
                 value={killedNodeId}
                 onChange={(e) => onKilledNodeChange(e.target.value)}
@@ -280,9 +332,11 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
               </select>
             </label>
 
-            <label className="stress-field">
+            <label className="stress-field" htmlFor="aie-stress-spike-node">
               <span className="muted">Latency Spike</span>
               <select
+                id="aie-stress-spike-node"
+                name="stressLatencySpikeNode"
                 className="stress-input"
                 value={latencySpikeNodeId}
                 onChange={(e) => onLatencySpikeNodeChange(e.target.value)}
@@ -296,9 +350,11 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
               </select>
             </label>
 
-            <label className="stress-field stress-field-sm">
+            <label className="stress-field stress-field-sm" htmlFor="aie-stress-spike-ms">
               <span className="muted">Spike (ms)</span>
               <select
+                id="aie-stress-spike-ms"
+                name="stressLatencySpikeMs"
                 className="stress-input mono"
                 value={latencySpikeMs}
                 onChange={(e) => onLatencySpikeMsChange(Number(e.target.value))}
@@ -319,15 +375,43 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
           <button type="button" className="btn btn-sm btn-accent" onClick={onToggleRampUpPlay}>
             {rampUpPlaying ? "Pause" : "Play"}
           </button>
-          <input
-            type="range"
-            min={0}
-            max={Math.max(0, frames.length - 1)}
-            value={Math.min(rampUpFrameIndex, Math.max(0, frames.length - 1))}
-            onChange={(e) => onRampUpFrameChange(Number(e.target.value))}
-            style={{ flex: 1 }}
-            aria-label="Ramp-Up frame scrub"
-          />
+          {onRampUpSpeedChange && (
+            <div className="stress-speed-group" role="group" aria-label="Playback speed">
+              {RAMP_SPEEDS.map((spd) => (
+                <button
+                  key={spd}
+                  type="button"
+                  className={`stress-speed-btn ${rampUpSpeed === spd ? "active" : ""}`}
+                  aria-pressed={rampUpSpeed === spd}
+                  onClick={() => onRampUpSpeedChange(spd)}
+                >
+                  {spd}×
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="stress-sparkline" role="group" aria-label="Interactive Ramp-Up load curve">
+            {frames.map((frame, idx) => {
+              const vals = Object.values(frame.report.nodeMetrics);
+              const maxUtil = vals.reduce((acc, m) => Math.max(acc, m.utilization), 0);
+              const heightPct = Math.max(18, Math.min(100, Math.round(maxUtil * 100)));
+              const isActive = idx === Math.min(rampUpFrameIndex, frames.length - 1);
+              const isBp =
+                rampUpResult?.breakingPointRps !== null &&
+                frame.targetRps === rampUpResult?.breakingPointRps;
+              return (
+                <button
+                  key={frame.stepIndex}
+                  type="button"
+                  className={`stress-spark-bar status-${frame.report.overallStatus} ${isActive ? "is-active" : ""} ${isBp ? "is-bp" : ""}`}
+                  style={{ height: `${heightPct}%` }}
+                  title={`Frame ${idx + 1}: ${frame.targetRps} RPS · ${frame.report.overallStatus} · Max P95 ${Math.round(frame.report.maxP95LatencyMs)}ms`}
+                  aria-label={`Jump to frame ${idx + 1} (${frame.targetRps} RPS)`}
+                  onClick={() => onRampUpFrameChange(idx)}
+                />
+              );
+            })}
+          </div>
           <span className="mono stress-frame-label">
             Frame {Math.min(rampUpFrameIndex + 1, frames.length)}/{frames.length} ·{" "}
             {activeFrame?.targetRps ?? report.targetRps} RPS
@@ -354,15 +438,32 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
               {report.firstBottleneck.nodeName}
             </button>
             <span className="stress-summary-text">{report.firstBottleneck.primaryCause}</span>
+            {report.firstBottleneck.cascadeNodeIds.length > 0 && (
+              <span className="stress-cascade-chips" aria-label="Affected cascade nodes">
+                {report.firstBottleneck.cascadeNodeIds.slice(0, 3).map((cid) => (
+                  <button
+                    key={cid}
+                    type="button"
+                    className="stress-cascade-chip"
+                    onClick={() => onFocusNode(cid)}
+                    title="Focus cascade node on canvas"
+                  >
+                    ↳ {report.nodeMetrics[cid]?.name ?? cid}
+                  </button>
+                ))}
+                {report.firstBottleneck.cascadeNodeIds.length > 3 && (
+                  <span className="muted" style={{ fontSize: 10 }}>
+                    +{report.firstBottleneck.cascadeNodeIds.length - 3} more
+                  </span>
+                )}
+              </span>
+            )}
             <span className="mono stress-summary-metrics">
               {Math.round(report.firstBottleneck.utilization * 100)}% · P95{" "}
               {Math.round(report.firstBottleneck.p95LatencyMs)}ms · Err{" "}
               {report.firstBottleneck.errorRate}%
               {report.firstBottleneck.queueLagRps > 0
                 ? ` · Lag +${Math.round(report.firstBottleneck.queueLagRps)}/s`
-                : ""}
-              {report.firstBottleneck.cascadeNodeIds.length > 0
-                ? ` · Cascade ${report.firstBottleneck.cascadeNodeIds.length}`
                 : ""}
             </span>
           </>

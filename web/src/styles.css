@@ -1024,6 +1024,166 @@ a:focus-visible {
   white-space: nowrap;
 }
 
+.stress-rps-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.stress-rps-slider-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 180px;
+}
+
+.stress-rps-slider {
+  flex: 1;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.stress-rps-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.stress-rps-chip {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.stress-rps-chip:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.stress-rps-chip.active {
+  background: rgba(var(--accent-rgb, 37, 99, 235), 0.14);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.stress-rps-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.stress-sparkline {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 26px;
+  min-width: 120px;
+  flex: 1;
+  padding: 2px 4px;
+  border-radius: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.stress-spark-bar {
+  flex: 1;
+  min-width: 4px;
+  border: none;
+  padding: 0;
+  border-radius: 2px 2px 1px 1px;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.stress-spark-bar:hover {
+  opacity: 0.9;
+  transform: scaleY(1.06);
+}
+
+.stress-spark-bar.is-active {
+  opacity: 1;
+  box-shadow: 0 0 0 1.5px var(--text);
+}
+
+.stress-spark-bar.is-bp {
+  outline: 1px dashed #ef4444;
+  outline-offset: 0;
+}
+
+.stress-spark-bar.status-healthy {
+  background: #10b981;
+}
+
+.stress-spark-bar.status-degraded {
+  background: #f59e0b;
+}
+
+.stress-spark-bar.status-critical {
+  background: #ef4444;
+}
+
+.stress-speed-group {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1px;
+  background: var(--surface);
+}
+
+.stress-speed-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  padding: 2px 5px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.stress-speed-btn.active {
+  background: var(--surface-alt);
+  color: var(--text);
+}
+
+.stress-cascade-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.stress-cascade-chip {
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+[data-theme="dark"] .stress-cascade-chip {
+  color: #fcd34d;
+}
+
+.stress-cascade-chip:hover {
+  background: rgba(245, 158, 11, 0.22);
+}
+
 .workspace-fullbleed {
   flex: 1;
   min-height: 0;
@@ -1452,6 +1612,28 @@ a:focus-visible {
   background: var(--danger);
   border-color: var(--danger);
   color: #ffffff;
+}
+
+.btn-chaos-warn {
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(217, 119, 6, 0.55);
+  color: #b45309;
+}
+
+.btn-chaos-warn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(217, 119, 6, 0.72);
+}
+
+[data-theme="dark"] .btn-chaos-warn {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.5);
+  color: #fcd34d;
+}
+
+[data-theme="dark"] .btn-chaos-warn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: rgba(251, 191, 36, 0.72);
 }
 
 .btn-subtle {
@@ -3377,6 +3559,39 @@ a:focus-visible {
   }
 }
 
+@keyframes aine-stress-pulse-critical {
+  0%, 100% {
+    opacity: 0.22;
+    stroke-width: 4;
+  }
+  50% {
+    opacity: 0.72;
+    stroke-width: 7.5;
+  }
+}
+
+@keyframes aine-stress-pulse-degraded {
+  0%, 100% {
+    opacity: 0.14;
+    stroke-width: 3;
+  }
+  50% {
+    opacity: 0.48;
+    stroke-width: 5.5;
+  }
+}
+
+@keyframes aine-stress-beacon {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.38);
+    opacity: 0.55;
+  }
+}
+
 .edge-flow-healthy {
   animation: aine-edge-flow 1.4s linear infinite;
 }
@@ -3389,11 +3604,38 @@ a:focus-visible {
   animation: aine-edge-flow 0.9s linear infinite;
 }
 
+.stress-node-pulse-critical {
+  animation: aine-stress-pulse-critical 1.6s ease-in-out infinite;
+}
+
+.stress-node-pulse-degraded {
+  animation: aine-stress-pulse-degraded 2.4s ease-in-out infinite;
+}
+
+.stress-beacon-active {
+  animation: aine-stress-beacon 1.5s ease-in-out infinite;
+}
+
+.stress-util-fill {
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1), fill 220ms ease;
+}
+
+.stress-card-rect {
+  transition: stroke 220ms ease, fill 220ms ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .edge-flow-healthy,
   .edge-flow-degraded,
-  .edge-flow-critical {
+  .edge-flow-critical,
+  .stress-node-pulse-critical,
+  .stress-node-pulse-degraded,
+  .stress-beacon-active {
     animation: none;
+  }
+  .stress-util-fill,
+  .stress-card-rect {
+    transition: none;
   }
 }
 

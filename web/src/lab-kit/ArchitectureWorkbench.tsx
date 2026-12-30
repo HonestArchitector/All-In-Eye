@@ -27,7 +27,6 @@ import {
   extractBoardEdgeMeta,
   extractBoardSimProfiles,
   findStressBreakingPoint,
-  formatStressBriefForAI,
   generateStressScenarios,
   runStressRampUp,
   runStressTest,
@@ -49,7 +48,6 @@ import {
 import {
   analyzeTeamTopologies,
   deriveTeamsFromServiceOwners,
-  formatTeamTopologiesBriefForAI,
 } from "../domain/teamTopologies";
 import type {
   ArchitectureChallenge,
@@ -307,6 +305,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
   const [latencySpikeMs, setLatencySpikeMs] = useState(200);
   const [rampUpPlaying, setRampUpPlaying] = useState(false);
   const [rampUpFrameIndex, setRampUpFrameIndex] = useState(0);
+  const [rampUpSpeed, setRampUpSpeed] = useState(1);
   const bottomPanelWrapRef = useRef<HTMLDivElement | null>(null);
   const [bottomPanelHeight, setBottomPanelHeight] = useState(0);
 
@@ -415,7 +414,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
       setRampUpPlaying(false);
       return;
     }
-    const intervalMs = Math.min(1100, Math.floor(14000 / totalFrames));
+    const baseIntervalMs = Math.min(1100, Math.floor(14000 / totalFrames));
+    const intervalMs = Math.max(120, Math.round(baseIntervalMs / Math.max(0.5, rampUpSpeed)));
     const timer = window.setInterval(() => {
       setRampUpFrameIndex((prev) => {
         if (prev >= totalFrames - 1) {
@@ -426,7 +426,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
       });
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [rampUpPlaying, stressRampUpResult]);
+  }, [rampUpPlaying, rampUpSpeed, stressRampUpResult]);
 
   const teamFindings = useMemo(
     () =>
@@ -1031,6 +1031,17 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
           diffEdgeStatus={diffComputation?.merged.edgeStatus}
           showEdgeFlow={activeMode === "stress"}
           stressReport={activeStressReport}
+          killedNodeId={killedNodeId}
+          latencySpikeNodeId={latencySpikeNodeId}
+          latencySpikeMs={latencySpikeMs}
+          onToggleKillNode={(nodeId) => setKilledNodeId((prev) => (prev === nodeId ? "" : nodeId))}
+          onToggleLatencySpike={(nodeId) => {
+            setLatencySpikeNodeId((prev) => {
+              const next = prev === nodeId ? "" : nodeId;
+              setLatencySpikeMs(next ? 500 : 0);
+              return next;
+            });
+          }}
           teamsEnabled={activeMode === "teams"}
           teams={activeBoard.teams}
           teamInteractions={activeBoard.teamInteractions}
@@ -1113,18 +1124,9 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
             }}
             rampUpFrameIndex={rampUpFrameIndex}
             onRampUpFrameChange={setRampUpFrameIndex}
+            rampUpSpeed={rampUpSpeed}
+            onRampUpSpeedChange={setRampUpSpeed}
             onFocusNode={(nodeId) => setCenterNodeRequest({ id: nodeId, seq: Date.now() })}
-            onCopyAiBrief={() => {
-              const brief = formatStressBriefForAI(
-                activeStressReport,
-                effectiveScenario,
-                stressRampUpResult
-              );
-              void navigator.clipboard?.writeText(brief).then(
-                () => showNotice("Copied compact AI/MCP Stress Brief"),
-                () => showNotice("Failed to copy brief", "error")
-              );
-            }}
             breakingPoint={stressBreakingPoint}
             onClose={() => setMode("edit")}
           />
@@ -1191,13 +1193,6 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
               }))
             }
             onFocusNode={(nodeId) => setCenterNodeRequest({ id: nodeId, seq: Date.now() })}
-            onCopyAiBrief={() => {
-              const brief = formatTeamTopologiesBriefForAI(teamFindings);
-              void navigator.clipboard?.writeText(brief).then(
-                () => showNotice("Copied compact AI/MCP Teams Brief"),
-                () => showNotice("Failed to copy brief", "error")
-              );
-            }}
             teamTemplates={userTeamTemplates}
             onSaveTeamTemplate={(name) => {
               const tpl = captureTeamTemplateFromBoard(
@@ -1286,9 +1281,11 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
               <>
                 <label className="aine-lab-field">
                   <span>Name</span>
-                  <input
-                    className="aine-lab-input"
-                    value={selectedNode.name}
+                <input
+                  id="aie-lab-node-name"
+                  name="labNodeName"
+                  className="aine-lab-input"
+                  value={selectedNode.name}
                     onChange={(e) =>
                       commitBoard((prev) => ({
                         ...prev,
@@ -1301,10 +1298,12 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 </label>
                 <label className="aine-lab-field">
                   <span>Capacity RPS</span>
-                  <input
-                    type="number"
-                    className="aine-lab-input"
-                    value={selectedNode.simProfile?.capacityRps ?? ""}
+                <input
+                  id="aie-lab-node-capacity"
+                  name="labNodeCapacityRps"
+                  type="number"
+                  className="aine-lab-input"
+                  value={selectedNode.simProfile?.capacityRps ?? ""}
                     placeholder="default"
                     onChange={(e) =>
                       updateSimProfile("node", selectedNode.id, {
@@ -1315,10 +1314,12 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 </label>
                 <label className="aine-lab-field">
                   <span>Base Latency (ms)</span>
-                  <input
-                    type="number"
-                    className="aine-lab-input"
-                    value={selectedNode.simProfile?.baseLatencyMs ?? ""}
+                <input
+                  id="aie-lab-node-latency"
+                  name="labNodeBaseLatencyMs"
+                  type="number"
+                  className="aine-lab-input"
+                  value={selectedNode.simProfile?.baseLatencyMs ?? ""}
                     placeholder="default"
                     onChange={(e) =>
                       updateSimProfile("node", selectedNode.id, {
@@ -1329,11 +1330,13 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 </label>
                 <label className="aine-lab-field">
                   <span>Replicas</span>
-                  <input
-                    type="number"
-                    min={1}
-                    className="aine-lab-input"
-                    value={selectedNode.simProfile?.replicas ?? ""}
+                <input
+                  id="aie-lab-node-replicas"
+                  name="labNodeReplicas"
+                  type="number"
+                  min={1}
+                  className="aine-lab-input"
+                  value={selectedNode.simProfile?.replicas ?? ""}
                     placeholder="default"
                     onChange={(e) =>
                       updateSimProfile("node", selectedNode.id, {
@@ -1345,13 +1348,15 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 {selectedNode.kind === "cache" && (
                   <label className="aine-lab-field">
                     <span>Cache Hit Rate (0..1)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      className="aine-lab-input"
-                      value={selectedNode.simProfile?.cacheHitRate ?? ""}
+                  <input
+                    id="aie-lab-node-cache-hit"
+                    name="labNodeCacheHitRate"
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    className="aine-lab-input"
+                    value={selectedNode.simProfile?.cacheHitRate ?? ""}
                       placeholder="0.8"
                       onChange={(e) =>
                         updateSimProfile("node", selectedNode.id, {
@@ -1375,6 +1380,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 <label className="aine-lab-field">
                   <span>Name</span>
                   <input
+                    id="aie-lab-cont-name"
+                    name="labContainerName"
                     className="aine-lab-input"
                     value={selectedContainer.name}
                     onChange={(e) =>
@@ -1390,6 +1397,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 <label className="aine-lab-field">
                   <span>Capacity RPS</span>
                   <input
+                    id="aie-lab-cont-capacity"
+                    name="labContainerCapacityRps"
                     type="number"
                     className="aine-lab-input"
                     value={selectedContainer.simProfile?.capacityRps ?? ""}
@@ -1404,6 +1413,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 <label className="aine-lab-field">
                   <span>Replicas</span>
                   <input
+                    id="aie-lab-cont-replicas"
+                    name="labContainerReplicas"
                     type="number"
                     min={1}
                     className="aine-lab-input"
@@ -1420,6 +1431,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                   <label className="aine-lab-field">
                     <span>Cache Hit Rate (0..1)</span>
                     <input
+                      id="aie-lab-cont-cache-hit"
+                      name="labContainerCacheHitRate"
                       type="number"
                       min={0}
                       max={1}
@@ -1449,6 +1462,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 <label className="aine-lab-field">
                   <span>Label / Operation</span>
                   <input
+                    id="aie-lab-edge-label"
+                    name="labEdgeLabel"
                     className="aine-lab-input"
                     value={selectedEdge.label ?? ""}
                     onChange={(e) =>
@@ -1464,6 +1479,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 <label className="aine-lab-field">
                   <span>Kind</span>
                   <select
+                    id="aie-lab-edge-kind"
+                    name="labEdgeKind"
                     className="aine-lab-input"
                     value={selectedEdge.kind ?? "http"}
                     onChange={(e) =>
@@ -1486,6 +1503,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 </label>
                 <label className="aine-lab-field" style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                   <input
+                    id="aie-lab-edge-sync"
+                    name="labEdgeSync"
                     type="checkbox"
                     checked={selectedEdge.sync !== false}
                     onChange={(e) =>
@@ -1502,6 +1521,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 <label className="aine-lab-field">
                   <span>Timeout (ms)</span>
                   <input
+                    id="aie-lab-edge-timeout"
+                    name="labEdgeTimeoutMs"
                     type="number"
                     className="aine-lab-input"
                     value={selectedEdge.timeoutMs ?? ""}

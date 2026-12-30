@@ -115,6 +115,8 @@ export const DraftToolbar: React.FC<DraftToolbarProps> = ({
             {draft.shareToken ? (
               <>
                 <input
+                  id="aie-share-url"
+                  name="shareUrl"
                   className="input-sm"
                   readOnly
                   style={{ minWidth: 230 }}
@@ -249,6 +251,8 @@ export const DraftToolbar: React.FC<DraftToolbarProps> = ({
       )}
 
       <input
+        id="aie-dock-import-board"
+        name="dockImportBoardFile"
         ref={importInputRef}
         type="file"
         accept=".json,application/json"

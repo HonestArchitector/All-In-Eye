@@ -24,13 +24,13 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
       const cacheId = `draft:cache-${s}`;
       return {
         containers: [
-          { id: pgContId, name: "PostgreSQL", kind: "postgres", x: x + 240, y: y - 32, w: 210, h: 112 },
-          { id: redisContId, name: "Redis", kind: "redis", x: x + 240, y: y + 104, w: 210, h: 112 },
+          { id: pgContId, name: "PostgreSQL", kind: "postgres", x: x + 312, y: y - 44, w: 224, h: 116 },
+          { id: redisContId, name: "Redis", kind: "redis", x: x + 312, y: y + 116, w: 224, h: 116 },
         ],
         nodes: [
-          { id: svcId, name: "Order Service", kind: "service", x, y: y + 56 },
-          { id: pgTblId, name: "orders", kind: "table", containerId: pgContId, x: x + 262, y: y + 8 },
-          { id: cacheId, name: "order:session", kind: "cache", containerId: redisContId, x: x + 262, y: y + 144 },
+          { id: svcId, name: "Order Service", kind: "service", x, y: y + 60 },
+          { id: pgTblId, name: "orders", kind: "table", containerId: pgContId, x: x + 342, y: y - 4 },
+          { id: cacheId, name: "order:session", kind: "cache", containerId: redisContId, x: x + 342, y: y + 156 },
         ],
         edges: [
           { id: `draft:e1-${s}`, from: svcId, to: pgTblId, label: "SQL", protocol: "PostgreSQL" },
@@ -52,14 +52,14 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
       const consId = `draft:cons-${s}`;
       return {
         containers: [
-          { id: pgContId, name: "PostgreSQL", kind: "postgres", x: x + 230, y: y + 84, w: 214, h: 112 },
-          { id: kafkaContId, name: "Kafka", kind: "kafka", x: x + 230, y: y - 56, w: 214, h: 112 },
+          { id: pgContId, name: "PostgreSQL", kind: "postgres", x: x + 312, y: y + 104, w: 224, h: 116 },
+          { id: kafkaContId, name: "Kafka", kind: "kafka", x: x + 312, y: y - 76, w: 224, h: 116 },
         ],
         nodes: [
-          { id: prodId, name: "Order Service", kind: "service", x, y: y + 124 },
-          { id: outboxId, name: "outbox_events", kind: "table", containerId: pgContId, x: x + 254, y: y + 124 },
-          { id: topicId, name: "orders.events", kind: "topic", containerId: kafkaContId, x: x + 254, y: y - 16 },
-          { id: consId, name: "Billing Service", kind: "service", x: x + 496, y: y - 16 },
+          { id: prodId, name: "Order Service", kind: "service", x, y: y + 144 },
+          { id: outboxId, name: "outbox_events", kind: "table", containerId: pgContId, x: x + 342, y: y + 144 },
+          { id: topicId, name: "orders.events", kind: "topic", containerId: kafkaContId, x: x + 342, y: y - 36 },
+          { id: consId, name: "Billing Service", kind: "service", x: x + 684, y: y - 36 },
         ],
         edges: [
           { id: `draft:e1-${s}`, from: prodId, to: outboxId, label: "INSERT", protocol: "PostgreSQL", sync: true },
@@ -81,10 +81,10 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
       return {
         containers: [],
         nodes: [
-          { id: gwId, name: "API Gateway", kind: "service", x, y: y + 52 },
-          { id: bffId, name: "Web BFF", kind: "service", x: x + 224, y: y + 52 },
-          { id: s1Id, name: "Users API", kind: "service", x: x + 448, y },
-          { id: s2Id, name: "Catalog API", kind: "service", x: x + 448, y: y + 104 },
+          { id: gwId, name: "API Gateway", kind: "service", x, y: y + 64 },
+          { id: bffId, name: "Web BFF", kind: "service", x: x + 304, y: y + 64 },
+          { id: s1Id, name: "Users API", kind: "service", x: x + 608, y },
+          { id: s2Id, name: "Catalog API", kind: "service", x: x + 608, y: y + 128 },
         ],
         edges: [
           { id: `draft:e1-${s}`, from: gwId, to: bffId, label: "HTTPS", protocol: "HTTP" },
@@ -106,13 +106,13 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
       const w2Id = `draft:w2-${s}`;
       return {
         containers: [
-          { id: kafkaContId, name: "Kafka", kind: "kafka", x: x + 228, y: y + 16, w: 212, h: 112 },
+          { id: kafkaContId, name: "Kafka", kind: "kafka", x: x + 312, y: y + 24, w: 224, h: 116 },
         ],
         nodes: [
-          { id: orchId, name: "Checkout Saga", kind: "service", x, y: y + 56 },
-          { id: cmdTopicId, name: "saga.commands", kind: "topic", containerId: kafkaContId, x: x + 252, y: y + 56 },
-          { id: w1Id, name: "Inventory Worker", kind: "service", x: x + 492, y },
-          { id: w2Id, name: "Payment Worker", kind: "service", x: x + 492, y: y + 112 },
+          { id: orchId, name: "Checkout Saga", kind: "service", x, y: y + 64 },
+          { id: cmdTopicId, name: "saga.commands", kind: "topic", containerId: kafkaContId, x: x + 342, y: y + 64 },
+          { id: w1Id, name: "Inventory Worker", kind: "service", x: x + 684, y },
+          { id: w2Id, name: "Payment Worker", kind: "service", x: x + 684, y: y + 128 },
         ],
         edges: [
           { id: `draft:e1-${s}`, from: orchId, to: cmdTopicId, label: "publish", protocol: "Kafka", sync: false },
@@ -219,8 +219,8 @@ export function autoLayoutDraftOverlay(draft: DraftOverlay): DraftOverlay {
 
   // Group services by depth and split any layer taller than MAX_PER_COL into adjacent columns
   const MAX_PER_COL = 4;
-  const COL_GAP = 250;
-  const ROW_GAP = 104;
+  const COL_GAP = 310;
+  const ROW_GAP = 120;
   const START_X = 80;
   const START_Y = 80;
 
@@ -266,7 +266,7 @@ export function autoLayoutDraftOverlay(draft: DraftOverlay): DraftOverlay {
       child.y = c.y + 44 + row * 76;
     });
     maxContainerRight = Math.max(maxContainerRight, c.x + c.w);
-    containerY += c.h + 32;
+    containerY += c.h + 48;
   }
 
   looseResources.forEach((r, idx) => {

@@ -360,6 +360,8 @@ export const ServiceDrilldown: React.FC<ServiceDrilldownProps> = ({
         <div className="drilldown-toolbar-actions">
           {modules.length > 0 && (
             <input
+              id="aie-drilldown-search"
+              name="drilldownSearch"
               type="search"
               className="input-sm"
               style={{ width: 170 }}

@@ -130,3 +130,36 @@ test("inferDraftEdgeMeta derives protocol and sync/async from endpoint kinds", (
   assert.deepEqual(inferDraftEdgeMeta("s1", "c:rabbit", draft), { label: "publish", protocol: "AMQP", sync: false });
   assert.deepEqual(inferDraftEdgeMeta("s1", "s2", draft), { label: "HTTP", protocol: "HTTP", sync: true });
 });
+
+test("all built-in templates reserve roomy horizontal edge corridors and vertical container separation", () => {
+  const NODE_W = 164;
+  for (const tpl of BOARD_TEMPLATES) {
+    const built = tpl.build(80, 120, "space");
+    const nodeById = new Map(built.nodes.map((n) => [n.id, n]));
+    for (const e of built.edges) {
+      const from = nodeById.get(e.from)!;
+      const to = nodeById.get(e.to)!;
+      if (Math.abs(from.x - to.x) > 40) {
+        const left = from.x < to.x ? from : to;
+        const right = from.x < to.x ? to : from;
+        const clearGap = right.x - (left.x + NODE_W);
+        assert.ok(
+          clearGap >= 120,
+          `${tpl.id} edge ${e.id} horizontal gap ${clearGap}px should be >= 120px`
+        );
+      }
+    }
+    const sortedConts = [...built.containers].sort((a, b) => a.y - b.y);
+    for (let i = 1; i < sortedConts.length; i++) {
+      const prev = sortedConts[i - 1];
+      const curr = sortedConts[i];
+      if (Math.abs(prev.x - curr.x) < prev.w) {
+        const vGap = curr.y - (prev.y + prev.h);
+        assert.ok(
+          vGap >= 40,
+          `${tpl.id} containers ${prev.id}/${curr.id} vertical gap ${vGap}px should be >= 40px`
+        );
+      }
+    }
+  }
+});

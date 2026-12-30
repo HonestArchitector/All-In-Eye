@@ -12,7 +12,7 @@ import type {
   TeamKind,
   TeamTopologiesFindings,
 } from "../domain/types";
-import { CloseIcon, CopyIcon } from "./Icons";
+import { CloseIcon } from "./Icons";
 
 export interface TeamTopologiesPanelProps {
   teams: Team[];
@@ -29,7 +29,6 @@ export interface TeamTopologiesPanelProps {
   onDeleteInteraction: (interactionId: string) => void;
   onSyncFromOwners?: () => void;
   onFocusNode: (nodeId: string) => void;
-  onCopyAiBrief: () => void;
   onClose: () => void;
   teamTemplates?: UserTeamTemplate[];
   onSaveTeamTemplate?: (name: string) => void;
@@ -71,7 +70,6 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
   onDeleteInteraction,
   onSyncFromOwners,
   onFocusNode,
-  onCopyAiBrief,
   onClose,
   teamTemplates = [],
   onSaveTeamTemplate,
@@ -298,15 +296,6 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
           <button
             type="button"
             className="btn btn-sm"
-            onClick={onCopyAiBrief}
-            title="Copy compact Markdown brief for optional AI/MCP workflows"
-          >
-            <CopyIcon size={12} />
-            <span>Brief</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
             onClick={() => setCollapsed((c) => !c)}
             title={collapsed ? "Expand Team Topologies panel" : "Collapse Team Topologies panel"}
           >
@@ -448,6 +437,8 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
                 <form className="teams-form" onSubmit={handleSaveTeam}>
                   <div className="teams-form-row">
                     <input
+                      id="aie-team-name"
+                      name="teamName"
                       type="text"
                       className="teams-input"
                       autoFocus
@@ -458,6 +449,8 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
                       required
                     />
                     <select
+                      id="aie-team-kind"
+                      name="teamKind"
                       className="teams-select"
                       value={teamKind}
                       onChange={(e) => setTeamKind(e.target.value as TeamKind)}
@@ -471,6 +464,8 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
                     </select>
                   </div>
                   <input
+                    id="aie-team-desc"
+                    name="teamDescription"
                     type="text"
                     className="teams-input"
                     placeholder="Optional description / charter"
@@ -486,6 +481,8 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
                           return (
                             <label key={svc.id} className="teams-check-item">
                               <input
+                                id={`aie-team-svc-${svc.id}`}
+                                name="teamServiceIds"
                                 type="checkbox"
                                 checked={teamServiceIds.includes(svc.id)}
                                 onChange={() => toggleService(svc.id)}
@@ -511,6 +508,8 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
                           return (
                             <label key={res.id} className="teams-check-item">
                               <input
+                                id={`aie-team-res-${res.id}`}
+                                name="teamResourceIds"
                                 type="checkbox"
                                 checked={teamResourceIds.includes(res.id)}
                                 onChange={() => toggleResource(res.id)}
@@ -634,6 +633,8 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
               {!readOnly && teams.length >= 2 && (
                 <form className="teams-form teams-form-inline" onSubmit={handleSaveInteraction}>
                   <select
+                    id="aie-ti-from"
+                    name="fromTeamId"
                     className="teams-select"
                     value={effectiveFrom}
                     onChange={(e) => setFromTeamId(e.target.value)}
@@ -647,6 +648,8 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
                   </select>
                   <span className="teams-muted">→</span>
                   <select
+                    id="aie-ti-to"
+                    name="toTeamId"
                     className="teams-select"
                     value={effectiveTo}
                     onChange={(e) => setToTeamId(e.target.value)}
@@ -661,6 +664,8 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
                       ))}
                   </select>
                   <select
+                    id="aie-ti-kind"
+                    name="interactionKind"
                     className="teams-select"
                     value={interactionKind}
                     onChange={(e) => setInteractionKind(e.target.value as TeamInteractionKind)}
@@ -673,6 +678,8 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
                     ))}
                   </select>
                   <input
+                    id="aie-ti-notes"
+                    name="interactionNotes"
                     type="text"
                     className="teams-input"
                     placeholder="Contract / notes"
