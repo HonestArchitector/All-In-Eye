@@ -828,6 +828,9 @@ export interface ArchitectureAcceptanceCriteria {
   maxCycles?: number;
   maxOrphanResources?: number;
   maxBlastRadius?: number;
+  maxSinglePointsOfFailure?: number;
+  maxHotShardRisks?: number;
+  maxSingleAzExposure?: number;
   requiredNodes?: Array<{ kind: string; minCount: number }>;
   stressTestPass?: {
     scenarioId: string;
@@ -835,6 +838,7 @@ export interface ArchitectureAcceptanceCriteria {
     maxErrorRatePercent?: number;
     maxP95LatencyMs?: number;
     mustSurviveChaosNodeIds?: string[];
+    mustSurviveChaosZones?: string[];
   };
   // Phase 4 (Team Topologies)
   maxCrossTeamSharedDb?: number;

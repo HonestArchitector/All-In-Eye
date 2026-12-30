@@ -7,10 +7,12 @@ import {
   inferDraftEdgeMeta,
   snapToGrid,
 } from "./boardTemplates.ts";
+import { boardToTopology } from "./boardTopology.ts";
+import { analyzeClientHeuristics } from "./clientHeuristics.ts";
 import type { DraftOverlay } from "./types.ts";
 
-test("all 4 board templates produce valid connected nodes and edges", () => {
-  assert.equal(BOARD_TEMPLATES.length, 4);
+test("all 7 board templates produce valid connected nodes and edges", () => {
+  assert.equal(BOARD_TEMPLATES.length, 7);
   for (const tpl of BOARD_TEMPLATES) {
     const built = tpl.build(80, 120, "t1");
     assert.ok(built.nodes.length >= 3, `${tpl.id} should have >=3 nodes`);
@@ -129,6 +131,76 @@ test("inferDraftEdgeMeta derives protocol and sync/async from endpoint kinds", (
   assert.deepEqual(inferDraftEdgeMeta("t1", "s2", draft), { label: "consume", protocol: "Kafka", sync: false });
   assert.deepEqual(inferDraftEdgeMeta("s1", "c:rabbit", draft), { label: "publish", protocol: "AMQP", sync: false });
   assert.deepEqual(inferDraftEdgeMeta("s1", "s2", draft), { label: "HTTP", protocol: "HTTP", sync: true });
+
+  const replDraft: DraftOverlay = {
+    ...draft,
+    addedContainers: [
+      ...draft.addedContainers!,
+      { id: "c:pg2", name: "PG Replica", kind: "postgres", x: 0, y: 0, w: 200, h: 100 },
+    ],
+    addedNodes: [
+      ...draft.addedNodes,
+      { id: "tbl:p", name: "primary_db", kind: "table", containerId: "c:pg", x: 0, y: 0 },
+      { id: "tbl:r", name: "replica_db", kind: "table", containerId: "c:pg2", x: 0, y: 0 },
+    ],
+  };
+  assert.deepEqual(inferDraftEdgeMeta("c:pg", "c:pg2", replDraft), {
+    label: "replication",
+    protocol: "Replication",
+    sync: false,
+  });
+  assert.deepEqual(inferDraftEdgeMeta("tbl:p", "tbl:r", replDraft), {
+    label: "replication",
+    protocol: "Replication",
+    sync: false,
+  });
+});
+
+test("new system design templates include presets, replication, shards, and zone metadata", () => {
+  const highLoad = BOARD_TEMPLATES.find((t) => t.id === "high-load-web")!;
+  const builtHighLoad = highLoad.build(80, 120, "hl");
+  assert.ok(builtHighLoad.nodes.some((n) => n.presetId === "cdn"));
+  assert.ok(builtHighLoad.nodes.some((n) => n.presetId === "client"));
+  assert.ok(builtHighLoad.nodes.some((n) => n.presetId === "load-balancer"));
+  assert.ok(builtHighLoad.edges.some((e) => e.kind === "replication"));
+  assert.ok(builtHighLoad.containers.some((c) => c.zone === "AZ-1"));
+  assert.ok(builtHighLoad.containers.some((c) => c.zone === "AZ-2"));
+
+  const cqrs = BOARD_TEMPLATES.find((t) => t.id === "cqrs-search-olap")!;
+  const builtCqrs = cqrs.build(80, 120, "cq");
+  assert.ok(builtCqrs.nodes.some((n) => n.presetId === "api-gateway"));
+  assert.ok(builtCqrs.nodes.some((n) => n.presetId === "cdc-pipeline"));
+  assert.ok(builtCqrs.nodes.some((n) => n.presetId === "search-index"));
+  assert.ok(builtCqrs.nodes.some((n) => n.presetId === "olap-store"));
+  assert.ok(builtCqrs.nodes.some((n) => (n.simProfile?.shards ?? 1) > 1));
+
+  const multiAz = BOARD_TEMPLATES.find((t) => t.id === "multi-az-failover")!;
+  const builtMultiAz = multiAz.build(80, 120, "az");
+  assert.ok(builtMultiAz.edges.some((e) => e.kind === "replication"));
+  assert.ok(builtMultiAz.nodes.some((n) => n.zone === "AZ-1"));
+  assert.ok(builtMultiAz.nodes.some((n) => n.zone === "AZ-2"));
+
+  const board: DraftOverlay = {
+    id: "b-maz",
+    name: "Multi-AZ",
+    mode: "standalone",
+    removedEdges: [],
+    addedContainers: builtMultiAz.containers,
+    addedNodes: builtMultiAz.nodes,
+    addedEdges: builtMultiAz.edges,
+    notes: [],
+  };
+  const findings = analyzeClientHeuristics(boardToTopology(board), board);
+  assert.equal(
+    findings.filter((f) => f.kind === "single_az_exposure").length,
+    0,
+    "multi-az-failover should have 0 single_az_exposure findings"
+  );
+  assert.equal(
+    findings.filter((f) => f.kind === "single_point_of_failure").length,
+    0,
+    "multi-az-failover should have 0 single_point_of_failure findings"
+  );
 });
 
 test("all built-in templates reserve roomy horizontal edge corridors and vertical container separation", () => {

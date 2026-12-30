@@ -2,6 +2,7 @@ import { computeBlastRadius } from "./blastRadius.ts";
 import { analyzeClientHeuristics } from "./clientHeuristics.ts";
 import type {
   Container,
+  DraftOverlay,
   Edge,
   Resource,
   Service,
@@ -262,9 +263,14 @@ function computeMaxBlastRadius(topo: Topology): number {
  * Compares objective structural heuristics between base and target topologies
  * (e.g. Live -> Board or Board A -> Board B).
  */
-export function computeHeuristicsDelta(base: Topology, target: Topology): HeuristicsDiffSummary {
-  const baseFindings = analyzeClientHeuristics(base);
-  const targetFindings = analyzeClientHeuristics(target);
+export function computeHeuristicsDelta(
+  base: Topology,
+  target: Topology,
+  baseBoard?: DraftOverlay | null,
+  targetBoard?: DraftOverlay | null
+): HeuristicsDiffSummary {
+  const baseFindings = analyzeClientHeuristics(base, baseBoard);
+  const targetFindings = analyzeClientHeuristics(target, targetBoard);
 
   const countKind = (list: ReturnType<typeof analyzeClientHeuristics>, kind: string) =>
     list.filter((f) => f.kind === kind).length;

@@ -1,9 +1,18 @@
+import { resolveNodeArchetype } from "./architecturePresets.ts";
+import {
+  extractBoardNodeMeta,
+  extractBoardSimProfiles,
+  resolveProfile,
+  type ResolvedNodeSimProfile,
+} from "./stressProfiles.ts";
 import type {
   ConfidenceLevel,
   Container,
   ContainerKind,
+  DraftOverlay,
   Edge,
   HeuristicFinding,
+  NodeArchetype,
   Resource,
   Service,
   Source,
@@ -563,11 +572,265 @@ function detectUnownedServices(topology: Topology): HeuristicFinding[] {
   ];
 }
 
+interface EvaluableNode {
+  id: string;
+  name: string;
+  kind: string;
+  containerKind?: ContainerKind;
+  archetype: NodeArchetype;
+  profile: ResolvedNodeSimProfile;
+  presetId?: string;
+  zone?: string;
+}
+
+function collectEvaluableNodes(
+  topo: Topology,
+  board: DraftOverlay
+): {
+  nodes: EvaluableNode[];
+  nodeById: Map<string, EvaluableNode>;
+} {
+  const profiles = extractBoardSimProfiles(board);
+  const meta = extractBoardNodeMeta(board);
+  const nodes: EvaluableNode[] = [];
+  const nodeById = new Map<string, EvaluableNode>();
+
+  const pushNode = (id: string, name: string, kind: string, containerKind?: ContainerKind) => {
+    const presetId = meta[id]?.presetId;
+    const zone = meta[id]?.zone?.trim() || undefined;
+    const node: EvaluableNode = {
+      id,
+      name,
+      kind,
+      containerKind,
+      archetype: resolveNodeArchetype(kind, containerKind, presetId),
+      profile: resolveProfile(kind, containerKind, profiles[id], presetId),
+      presetId,
+      zone,
+    };
+    nodes.push(node);
+    nodeById.set(id, node);
+  };
+
+  for (const s of topo.services) {
+    pushNode(s.id, s.name, "service", undefined);
+  }
+  for (const c of topo.containers) {
+    if ((c.kind as string) === "domain") continue;
+    pushNode(c.id, c.name, c.kind, c.kind);
+    for (const r of c.resources) {
+      pushNode(r.id, r.name, r.kind, c.kind);
+    }
+  }
+
+  return { nodes, nodeById };
+}
+
+function detectSinglePointsOfFailure(
+  topo: Topology,
+  _serviceMap: Map<string, Service>,
+  _resourceMap: Map<string, Resource>,
+  _containerMap: Map<string, Container>,
+  _containerByResource: Map<string, Container>,
+  board: DraftOverlay
+): HeuristicFinding[] {
+  const { nodes, nodeById } = collectEvaluableNodes(topo, board);
+  const inNeighbors = new Map<string, Set<string>>();
+  const outNeighbors = new Map<string, Set<string>>();
+  const incomingEdgeIds = new Map<string, Set<string>>();
+
+  const addDirected = (from: string, to: string, edgeId: string) => {
+    let outs = outNeighbors.get(from);
+    if (!outs) {
+      outs = new Set();
+      outNeighbors.set(from, outs);
+    }
+    outs.add(to);
+
+    let ins = inNeighbors.get(to);
+    if (!ins) {
+      ins = new Set();
+      inNeighbors.set(to, ins);
+    }
+    ins.add(from);
+
+    let eids = incomingEdgeIds.get(to);
+    if (!eids) {
+      eids = new Set();
+      incomingEdgeIds.set(to, eids);
+    }
+    eids.add(edgeId);
+  };
+
+  for (const e of topo.edges) {
+    if (e.kind === "replication" || e.from === e.to) continue;
+    if (e.direction === "out" || e.direction === "both") {
+      addDirected(e.from, e.to, e.id);
+    }
+    if (e.direction === "in" || e.direction === "both") {
+      addDirected(e.to, e.from, e.id);
+    }
+  }
+
+  const out: HeuristicFinding[] = [];
+  for (const node of nodes) {
+    if (
+      node.archetype === "entry" ||
+      node.presetId === "dlq" ||
+      node.profile.role === "replica" ||
+      node.profile.replicas > 1
+    ) {
+      continue;
+    }
+
+    const inSet = inNeighbors.get(node.id);
+    const outSet = outNeighbors.get(node.id);
+    const inCount = inSet?.size ?? 0;
+    const outCount = outSet?.size ?? 0;
+
+    const isSpof =
+      ((node.archetype === "router" ||
+        node.archetype === "broker" ||
+        node.archetype === "datastore") &&
+        inCount >= 1) ||
+      (node.archetype === "compute" && ((inCount >= 1 && outCount >= 1) || inCount >= 2));
+
+    if (!isSpof) continue;
+
+    // Router-redundancy exemption: skip nodes where every caller is a router fanning out to >= 2 targets.
+    if (inSet && inCount >= 1) {
+      const behindRedundantRouters = Array.from(inSet).every((inId) => {
+        const caller = nodeById.get(inId);
+        if (!caller || caller.archetype !== "router") return false;
+        return (outNeighbors.get(inId)?.size ?? 0) >= 2;
+      });
+      if (behindRedundantRouters) continue;
+    }
+
+    const confidence =
+      inCount >= 2 || node.archetype === "router" || node.archetype === "datastore" ? 0.88 : 0.78;
+    const edgeIds = Array.from(incomingEdgeIds.get(node.id) ?? []).sort((a, b) =>
+      a.localeCompare(b)
+    );
+    out.push({
+      id: `finding:single_point_of_failure:${node.id}`,
+      kind: "single_point_of_failure",
+      title: `Single Point of Failure: ${node.name}`,
+      fact: `${node.name} (${node.kind}, ${node.archetype}) runs with replicas=${node.profile.replicas} and serves ${inCount} incoming and ${outCount} outgoing non-replication dependency link(s).`,
+      confidence,
+      confidenceLevel: confidenceBucket(confidence),
+      evidence: [
+        `Replicas: ${node.profile.replicas}`,
+        `Archetype: ${node.archetype} (kind: ${node.kind})`,
+        `Dependencies: ${inCount} incoming, ${outCount} outgoing`,
+      ],
+      nodeIds: [node.id],
+      edgeIds,
+    });
+  }
+
+  return out;
+}
+
+function detectHotShardRisks(
+  topo: Topology,
+  _serviceMap: Map<string, Service>,
+  _resourceMap: Map<string, Resource>,
+  _containerMap: Map<string, Container>,
+  _containerByResource: Map<string, Container>,
+  board: DraftOverlay
+): HeuristicFinding[] {
+  const { nodes } = collectEvaluableNodes(topo, board);
+  const out: HeuristicFinding[] = [];
+
+  for (const node of nodes) {
+    const shards = node.profile.shards ?? 1;
+    const skew = node.profile.hotShardSkew ?? 0;
+    if (shards <= 1 || skew < 0.5) continue;
+
+    const skewPct = Math.round(skew * 100);
+    const idealPct = Math.round(100 / shards);
+    const confidence = skew >= 0.7 ? 0.92 : 0.8;
+
+    out.push({
+      id: `finding:hot_shard_risk:${node.id}`,
+      kind: "hot_shard_risk",
+      title: `Hot Shard Skew Risk: ${node.name}`,
+      fact: `${node.name} is configured with ${shards} shards and ${skewPct}% traffic hitting the hottest shard (ideal uniform share: ${idealPct}%).`,
+      confidence,
+      confidenceLevel: confidenceBucket(confidence),
+      evidence: [
+        `Shards: ${shards}`,
+        `Hot shard skew: ${skewPct}%`,
+        `Ideal uniform share: ${idealPct}%`,
+      ],
+      nodeIds: [node.id],
+      edgeIds: [],
+    });
+  }
+
+  return out;
+}
+
+function detectSingleAzExposure(
+  topo: Topology,
+  _serviceMap: Map<string, Service>,
+  _resourceMap: Map<string, Resource>,
+  _containerMap: Map<string, Container>,
+  board: DraftOverlay
+): HeuristicFinding[] {
+  const { nodes } = collectEvaluableNodes(topo, board);
+  const zonedNodes = nodes.filter((n) => n.archetype !== "entry" && n.zone && n.zone.trim() !== "");
+  if (zonedNodes.length < 2) return [];
+
+  const uniqueZones = new Set<string>();
+  for (const n of zonedNodes) {
+    uniqueZones.add(n.zone!.trim().toUpperCase());
+  }
+  if (uniqueZones.size !== 1) return [];
+
+  const displayZone = Array.from(uniqueZones)[0];
+  zonedNodes.sort((a, b) => (a.name !== b.name ? a.name.localeCompare(b.name) : a.id.localeCompare(b.id)));
+
+  const nodeIds = zonedNodes.map((n) => n.id).sort((a, b) => a.localeCompare(b));
+  const preview = zonedNodes.slice(0, 5).map((n) => n.name);
+  const summaryNames =
+    zonedNodes.length > 5 ? `${preview.join(", ")} +${zonedNodes.length - 5} more` : preview.join(", ");
+
+  const maxEvidence = 12;
+  const evidence = zonedNodes
+    .slice(0, maxEvidence)
+    .map((n) => `${n.name} (${n.kind}) is deployed in ${n.zone}`);
+  if (zonedNodes.length > maxEvidence) {
+    evidence.push(`...and ${zonedNodes.length - maxEvidence} more components in ${displayZone}`);
+  }
+
+  const confidence = zonedNodes.length >= 3 ? 0.9 : 0.78;
+  return [
+    {
+      id: "finding:single_az_exposure:summary",
+      kind: "single_az_exposure",
+      title: `Single Availability Zone Exposure (${displayZone})`,
+      fact: `${zonedNodes.length} zoned components (${summaryNames}) are all placed in availability zone ${displayZone} with no redundancy in another zone.`,
+      confidence,
+      confidenceLevel: confidenceBucket(confidence),
+      evidence,
+      nodeIds,
+      edgeIds: [],
+    },
+  ];
+}
+
 /**
  * Pure client-side structural heuristics mirroring backend AnalyzeHeuristics,
  * plus container-level blast radius detection for static Compose / Kubernetes maps.
+ * When a DraftOverlay board is supplied, also runs System Design resilience detectors
+ * (SPOF, hot shard skew, and single-AZ exposure).
  */
-export function analyzeClientHeuristics(topology: Topology): HeuristicFinding[] {
+export function analyzeClientHeuristics(
+  topology: Topology,
+  board?: DraftOverlay | null
+): HeuristicFinding[] {
   const serviceMap = new Map<string, Service>();
   for (const s of topology.services) {
     serviceMap.set(s.id, s);
@@ -590,6 +853,27 @@ export function analyzeClientHeuristics(topology: Topology): HeuristicFinding[] 
     ...detectDistributedCycles(topology, serviceMap, resourceMap),
     ...detectHighBlastRadius(topology, serviceMap, resourceMap, containerMap, containerByResource),
     ...detectUnownedServices(topology),
+    ...(board
+      ? [
+          ...detectSinglePointsOfFailure(
+            topology,
+            serviceMap,
+            resourceMap,
+            containerMap,
+            containerByResource,
+            board
+          ),
+          ...detectHotShardRisks(
+            topology,
+            serviceMap,
+            resourceMap,
+            containerMap,
+            containerByResource,
+            board
+          ),
+          ...detectSingleAzExposure(topology, serviceMap, resourceMap, containerMap, board),
+        ]
+      : []),
   ];
 
   findings.sort((a, b) => {

@@ -419,4 +419,312 @@ describe("evaluateArchitectureChallenge", () => {
     assert.equal(passRes.findingsDelta?.high_cross_team_coupling?.before, 1);
     assert.equal(passRes.findingsDelta?.high_cross_team_coupling?.after, 0);
   });
+
+  it("propagates board nodeMetaOverrides (e.g., CDN preset offload) into stressTestPass", () => {
+    const scenario: StressScenario = {
+      id: "cdn-spike",
+      name: "Edge Read Spike",
+      description: "High read traffic hitting CDN",
+      kind: "entry_spike",
+      entryNodeIds: ["n:cdn"],
+      targetRps: 2000,
+      readWriteRatio: 0.95,
+      coldStart: false,
+      retryStormEnabled: false,
+      chaos: { killedNodeIds: [], latencySpikeNodeIds: {} },
+    };
+
+    const withCdnPreset = makeBoard({
+      addedNodes: [
+        {
+          id: "n:cdn",
+          name: "Edge CDN",
+          kind: "cache",
+          presetId: "cdn",
+          x: 0,
+          y: 0,
+          simProfile: { capacityRps: 15000, baseLatencyMs: 5, replicas: 2, cacheHitRate: 0.85 },
+        },
+        {
+          id: "n:api",
+          name: "Origin API",
+          kind: "service",
+          x: 304,
+          y: 0,
+          simProfile: { capacityRps: 500, baseLatencyMs: 15, replicas: 1 },
+        },
+      ],
+      addedEdges: [
+        { id: "e1", from: "n:cdn", to: "n:api", kind: "http", direction: "out", sync: true },
+      ],
+    });
+
+    const withoutCdnPreset = makeBoard({
+      ...withCdnPreset,
+      addedNodes: withCdnPreset.addedNodes.map((n) =>
+        n.id === "n:cdn" ? { ...n, kind: "service" as const, presetId: undefined, simProfile: { capacityRps: 15000, baseLatencyMs: 5, replicas: 2 } } : n
+      ),
+    });
+
+    const challenge: ArchitectureChallenge = {
+      id: "ch-cdn-offload",
+      title: "Protect Origin with CDN",
+      description: "Keep origin error rate low using edge cache preset offload.",
+      mode: "stress-fix",
+      initialBoard: withoutCdnPreset,
+      stressScenarios: [scenario],
+      acceptanceCriteria: {
+        stressTestPass: {
+          scenarioId: "cdn-spike",
+          maxErrorRatePercent: 5,
+        },
+      },
+      hints: ["Put a CDN preset in front of the origin API."],
+    };
+
+    const failRes = evaluateArchitectureChallenge(withoutCdnPreset, challenge);
+    assert.equal(failRes.passed, false);
+
+    const passRes = evaluateArchitectureChallenge(withCdnPreset, challenge);
+    assert.equal(passRes.passed, true, JSON.stringify(passRes.checks));
+  });
+
+  it("evaluates mustSurviveChaosZones (fails single-AZ board, passes multi-AZ failover board)", () => {
+    const singleAzBoard = makeBoard({
+      addedNodes: [
+        {
+          id: "n:lb",
+          name: "Load Balancer",
+          kind: "service",
+          presetId: "load-balancer",
+          x: 0,
+          y: 60,
+          simProfile: { capacityRps: 8000, baseLatencyMs: 3, replicas: 2 },
+        },
+        {
+          id: "n:api-1",
+          name: "API (AZ-1)",
+          kind: "service",
+          zone: "AZ-1",
+          x: 304,
+          y: 60,
+          simProfile: { capacityRps: 1000, baseLatencyMs: 15, replicas: 2 },
+        },
+      ],
+      addedEdges: [
+        { id: "e1", from: "n:lb", to: "n:api-1", kind: "http", direction: "out", sync: true },
+      ],
+    });
+
+    const multiAzBoard = makeBoard({
+      addedNodes: [
+        {
+          id: "n:lb",
+          name: "Load Balancer",
+          kind: "service",
+          presetId: "load-balancer",
+          x: 0,
+          y: 60,
+          simProfile: { capacityRps: 8000, baseLatencyMs: 3, replicas: 2 },
+        },
+        {
+          id: "n:api-1",
+          name: "API (AZ-1)",
+          kind: "service",
+          zone: "az-1",
+          x: 304,
+          y: 0,
+          simProfile: { capacityRps: 1000, baseLatencyMs: 15, replicas: 2 },
+        },
+        {
+          id: "n:api-2",
+          name: "API (AZ-2)",
+          kind: "service",
+          zone: "AZ-2",
+          x: 304,
+          y: 120,
+          simProfile: { capacityRps: 1000, baseLatencyMs: 15, replicas: 2 },
+        },
+      ],
+      addedEdges: [
+        { id: "e1", from: "n:lb", to: "n:api-1", kind: "http", direction: "out", sync: true },
+        { id: "e2", from: "n:lb", to: "n:api-2", kind: "http", direction: "out", sync: true },
+      ],
+    });
+
+    const scenario: StressScenario = {
+      id: "az-outage",
+      name: "AZ-1 Outage",
+      description: "Verify failover when AZ-1 goes down",
+      kind: "spof_chaos",
+      entryNodeIds: [],
+      targetRps: 400,
+      readWriteRatio: 0.8,
+      coldStart: false,
+      retryStormEnabled: false,
+      chaos: { killedNodeIds: [], latencySpikeNodeIds: {} },
+    };
+
+    const challenge: ArchitectureChallenge = {
+      id: "ch-multi-az",
+      title: "Survive AZ-1 Outage",
+      description: "Maintain traffic across AZ failover.",
+      mode: "stress-fix",
+      initialBoard: singleAzBoard,
+      stressScenarios: [scenario],
+      acceptanceCriteria: {
+        stressTestPass: {
+          scenarioId: "az-outage",
+          maxErrorRatePercent: 5,
+          mustSurviveChaosZones: ["AZ-1"],
+        },
+      },
+      hints: ["Deploy redundant API and DB replicas in AZ-2."],
+    };
+
+    const failRes = evaluateArchitectureChallenge(singleAzBoard, challenge);
+    assert.equal(failRes.passed, false);
+    const singleAzCheck = failRes.checks.find((c) => c.id === "stressTestPass:chaosZone:AZ-1");
+    assert.equal(singleAzCheck?.passed, false);
+
+    const passRes = evaluateArchitectureChallenge(multiAzBoard, challenge);
+    assert.equal(passRes.passed, true, JSON.stringify(passRes.checks));
+    const multiAzCheck = passRes.checks.find((c) => c.id === "stressTestPass:chaosZone:AZ-1");
+    assert.equal(multiAzCheck?.passed, true);
+
+    const missingZoneChallenge: ArchitectureChallenge = {
+      ...challenge,
+      acceptanceCriteria: {
+        stressTestPass: {
+          scenarioId: "az-outage",
+          maxErrorRatePercent: 5,
+          mustSurviveChaosZones: ["AZ-3"],
+        },
+      },
+    };
+    const missingZoneRes = evaluateArchitectureChallenge(multiAzBoard, missingZoneChallenge);
+    assert.equal(missingZoneRes.passed, false);
+    assert.equal(
+      missingZoneRes.checks.find((c) => c.id === "stressTestPass:chaosZone:AZ-3")?.actual,
+      "no zoned nodes"
+    );
+  });
+
+  it("evaluates maxSinglePointsOfFailure, maxHotShardRisks, and maxSingleAzExposure", () => {
+    const riskyBoard = makeBoard({
+      addedContainers: [
+        { id: "c:pg", name: "PG", kind: "postgres", zone: "AZ-1", x: 304, y: 0, w: 224, h: 116 },
+      ],
+      addedNodes: [
+        {
+          id: "n:api",
+          name: "API",
+          kind: "service",
+          zone: "AZ-1",
+          x: 0,
+          y: 0,
+          simProfile: { replicas: 1 },
+        },
+        {
+          id: "n:client",
+          name: "Client",
+          kind: "service",
+          presetId: "client",
+          x: -304,
+          y: 0,
+        },
+        {
+          id: "n:tbl",
+          name: "orders",
+          kind: "table",
+          containerId: "c:pg",
+          zone: "AZ-1",
+          x: 334,
+          y: 40,
+          simProfile: { replicas: 1, shards: 4, hotShardSkew: 0.8 },
+        },
+      ],
+      addedEdges: [
+        { id: "e1", from: "n:client", to: "n:api", kind: "http", direction: "out" },
+        { id: "e2", from: "n:api", to: "n:tbl", kind: "db", direction: "out" },
+      ],
+    });
+
+    const resilientBoard = makeBoard({
+      addedContainers: [
+        { id: "c:pg", name: "PG AZ-1", kind: "postgres", zone: "AZ-1", x: 304, y: 0, w: 224, h: 116 },
+        { id: "c:pg2", name: "PG AZ-2", kind: "postgres", zone: "AZ-2", x: 304, y: 160, w: 224, h: 116 },
+      ],
+      addedNodes: [
+        {
+          id: "n:client",
+          name: "Client",
+          kind: "service",
+          presetId: "client",
+          x: -304,
+          y: 0,
+        },
+        {
+          id: "n:api",
+          name: "API",
+          kind: "service",
+          zone: "AZ-1",
+          x: 0,
+          y: 0,
+          simProfile: { replicas: 2 },
+        },
+        {
+          id: "n:tbl",
+          name: "orders",
+          kind: "table",
+          containerId: "c:pg",
+          zone: "AZ-1",
+          x: 334,
+          y: 40,
+          simProfile: { replicas: 2, shards: 4, hotShardSkew: 0.3 },
+        },
+        {
+          id: "n:tbl-rep",
+          name: "orders_rep",
+          kind: "table",
+          containerId: "c:pg2",
+          zone: "AZ-2",
+          x: 334,
+          y: 200,
+          simProfile: { replicas: 2, role: "replica" },
+        },
+      ],
+      addedEdges: [
+        { id: "e1", from: "n:client", to: "n:api", kind: "http", direction: "out" },
+        { id: "e2", from: "n:api", to: "n:tbl", kind: "db", direction: "out" },
+        { id: "e3", from: "n:tbl", to: "n:tbl-rep", kind: "replication", direction: "out" },
+      ],
+    });
+
+    const challenge: ArchitectureChallenge = {
+      id: "ch-resilience-1",
+      title: "Harden Resilience",
+      description: "Fix SPOFs, hot shard skew, and single-AZ exposure.",
+      mode: "refactor",
+      initialBoard: riskyBoard,
+      acceptanceCriteria: {
+        maxSinglePointsOfFailure: 0,
+        maxHotShardRisks: 0,
+        maxSingleAzExposure: 0,
+      },
+      hints: ["Add replicas, rebalance shard key, and deploy across two AZs."],
+    };
+
+    const failRes = evaluateArchitectureChallenge(riskyBoard, challenge);
+    assert.equal(failRes.passed, false);
+    assert.ok((failRes.findingsDelta?.single_point_of_failure?.after ?? 0) >= 1);
+    assert.equal(failRes.findingsDelta?.hot_shard_risk?.after, 1);
+    assert.equal(failRes.findingsDelta?.single_az_exposure?.after, 1);
+
+    const passRes = evaluateArchitectureChallenge(resilientBoard, challenge);
+    assert.equal(passRes.passed, true, JSON.stringify(passRes.checks));
+    assert.equal(passRes.findingsDelta?.single_point_of_failure?.after, 0);
+    assert.equal(passRes.findingsDelta?.hot_shard_risk?.after, 0);
+    assert.equal(passRes.findingsDelta?.single_az_exposure?.after, 0);
+  });
 });

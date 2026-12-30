@@ -1,8 +1,10 @@
 import { boardToTopology } from "./boardTopology.ts";
+import { analyzeClientHeuristics } from "./clientHeuristics.ts";
 import { computeHeuristicsDelta } from "./diff.ts";
 import {
   computeBreakingPointRps,
   extractBoardEdgeMeta,
+  extractBoardNodeMeta,
   extractBoardSimProfiles,
   generateStressScenarios,
   runStressRampUp,
@@ -55,6 +57,10 @@ function clampStudentProfile(p: {
   baseLatencyMs?: number;
   replicas?: number;
   cacheHitRate?: number;
+  shards?: number;
+  hotShardSkew?: number;
+  readRatio?: number;
+  role?: "primary" | "replica";
 }) {
   return {
     ...(typeof p.capacityRps === "number" && Number.isFinite(p.capacityRps)
@@ -69,6 +75,16 @@ function clampStudentProfile(p: {
     ...(typeof p.cacheHitRate === "number" && Number.isFinite(p.cacheHitRate)
       ? { cacheHitRate: Math.max(0, Math.min(0.99, p.cacheHitRate)) }
       : {}),
+    ...(typeof p.shards === "number" && Number.isFinite(p.shards)
+      ? { shards: Math.max(1, Math.min(64, Math.round(p.shards))) }
+      : {}),
+    ...(typeof p.hotShardSkew === "number" && Number.isFinite(p.hotShardSkew)
+      ? { hotShardSkew: Math.max(0, Math.min(1, p.hotShardSkew)) }
+      : {}),
+    ...(typeof p.readRatio === "number" && Number.isFinite(p.readRatio)
+      ? { readRatio: Math.max(0, Math.min(1, p.readRatio)) }
+      : {}),
+    ...(p.role === "primary" || p.role === "replica" ? { role: p.role } : {}),
   };
 }
 
@@ -86,10 +102,15 @@ function withBoardOverrides(scenario: StressScenario, board: DraftOverlay): Stre
     ...extractBoardEdgeMeta(board),
     ...(scenario.edgeMetaOverrides ?? {}),
   };
+  const nodeMetaOverrides = {
+    ...extractBoardNodeMeta(board),
+    ...(scenario.nodeMetaOverrides ?? {}),
+  };
   return {
     ...scenario,
     profileOverrides,
     edgeMetaOverrides,
+    nodeMetaOverrides,
   };
 }
 
@@ -104,7 +125,19 @@ export function evaluateArchitectureChallenge(
 ): ChallengeResult {
   const initialTopo = boardToTopology(challenge.initialBoard, liveBase);
   const currentTopo = boardToTopology(board, liveBase);
-  const delta = computeHeuristicsDelta(initialTopo, currentTopo);
+  const delta = computeHeuristicsDelta(initialTopo, currentTopo, challenge.initialBoard, board);
+  const initialFindings = analyzeClientHeuristics(initialTopo, challenge.initialBoard);
+  const currentFindings = analyzeClientHeuristics(currentTopo, board);
+
+  const countKind = (list: typeof initialFindings, kind: string) =>
+    list.filter((f) => f.kind === kind).length;
+
+  const spofBefore = countKind(initialFindings, "single_point_of_failure");
+  const spofAfter = countKind(currentFindings, "single_point_of_failure");
+  const hotShardBefore = countKind(initialFindings, "hot_shard_risk");
+  const hotShardAfter = countKind(currentFindings, "hot_shard_risk");
+  const singleAzBefore = countKind(initialFindings, "single_az_exposure");
+  const singleAzAfter = countKind(currentFindings, "single_az_exposure");
 
   const findingsDelta: Record<string, { before: number; after: number }> = {
     shared_db_table: {
@@ -126,6 +159,15 @@ export function evaluateArchitectureChallenge(
   };
 
   const criteria = challenge.acceptanceCriteria;
+  if (criteria.maxSinglePointsOfFailure !== undefined || spofBefore > 0 || spofAfter > 0) {
+    findingsDelta.single_point_of_failure = { before: spofBefore, after: spofAfter };
+  }
+  if (criteria.maxHotShardRisks !== undefined || hotShardBefore > 0 || hotShardAfter > 0) {
+    findingsDelta.hot_shard_risk = { before: hotShardBefore, after: hotShardAfter };
+  }
+  if (criteria.maxSingleAzExposure !== undefined || singleAzBefore > 0 || singleAzAfter > 0) {
+    findingsDelta.single_az_exposure = { before: singleAzBefore, after: singleAzAfter };
+  }
   const checks: ChallengeCheckResult[] = [];
   let breakingPointRps: { before?: number; after?: number } | undefined;
 
@@ -180,6 +222,36 @@ export function evaluateArchitectureChallenge(
       passed: actual <= criteria.maxBlastRadius,
       actual,
       expected: `<= ${criteria.maxBlastRadius}`,
+    });
+  }
+
+  if (criteria.maxSinglePointsOfFailure !== undefined) {
+    checks.push({
+      id: "maxSinglePointsOfFailure",
+      label: "Single Points of Failure",
+      passed: spofAfter <= criteria.maxSinglePointsOfFailure,
+      actual: spofAfter,
+      expected: `<= ${criteria.maxSinglePointsOfFailure}`,
+    });
+  }
+
+  if (criteria.maxHotShardRisks !== undefined) {
+    checks.push({
+      id: "maxHotShardRisks",
+      label: "Hot Shard Skew Risks",
+      passed: hotShardAfter <= criteria.maxHotShardRisks,
+      actual: hotShardAfter,
+      expected: `<= ${criteria.maxHotShardRisks}`,
+    });
+  }
+
+  if (criteria.maxSingleAzExposure !== undefined) {
+    checks.push({
+      id: "maxSingleAzExposure",
+      label: "Single-AZ Exposure",
+      passed: singleAzAfter <= criteria.maxSingleAzExposure,
+      actual: singleAzAfter,
+      expected: `<= ${criteria.maxSingleAzExposure}`,
     });
   }
 
@@ -303,6 +375,60 @@ export function evaluateArchitectureChallenge(
               targetExists &&
               (effectiveScenario.targetRps <= 0 || survivingRps > 0) &&
               survivorMaxErr <= errLimit,
+            actual,
+            expected: `<= ${errLimit}`,
+          });
+        }
+      }
+
+      if (st.mustSurviveChaosZones && st.mustSurviveChaosZones.length > 0) {
+        const errLimit = st.maxErrorRatePercent ?? 5;
+        const boardMeta = extractBoardNodeMeta(board);
+        const mergedMeta = effectiveScenario.nodeMetaOverrides ?? boardMeta;
+        const baselineKilledZones = effectiveScenario.chaos.killedZones ?? [];
+        for (const zone of st.mustSurviveChaosZones) {
+          const normalizedZone = zone.trim().toUpperCase();
+          const matchingZones = new Set<string>([zone]);
+          for (const meta of Object.values(mergedMeta)) {
+            if (meta?.zone && meta.zone.trim().toUpperCase() === normalizedZone) {
+              matchingZones.add(meta.zone.trim());
+            }
+          }
+          const chaosReport = runStressTest(currentTopo, {
+            ...effectiveScenario,
+            chaos: {
+              ...effectiveScenario.chaos,
+              killedZones: Array.from(new Set([...baselineKilledZones, ...matchingZones])),
+            },
+          });
+          let killedInZoneCount = 0;
+          let survivorMaxErr = 0;
+          let survivingRps = 0;
+          for (const [nodeId, metrics] of Object.entries(chaosReport.nodeMetrics)) {
+            const nodeZone = (mergedMeta[nodeId]?.zone ?? boardMeta[nodeId]?.zone)
+              ?.trim()
+              .toUpperCase();
+            if (nodeZone === normalizedZone && metrics.status === "killed") {
+              killedInZoneCount += 1;
+            }
+            if (metrics.status === "killed") continue;
+            if (metrics.errorRate > survivorMaxErr) survivorMaxErr = metrics.errorRate;
+            survivingRps += metrics.incomingRps;
+          }
+          const passed =
+            killedInZoneCount > 0 &&
+            (effectiveScenario.targetRps <= 0 || survivingRps > 0) &&
+            survivorMaxErr <= errLimit;
+          const actual =
+            killedInZoneCount === 0
+              ? "no zoned nodes"
+              : survivingRps <= 0 && effectiveScenario.targetRps > 0
+                ? "no traffic"
+                : Number(survivorMaxErr.toFixed(1));
+          checks.push({
+            id: `stressTestPass:chaosZone:${zone}`,
+            label: `Survive killZone(${zone}) err%`,
+            passed,
             actual,
             expected: `<= ${errLimit}`,
           });

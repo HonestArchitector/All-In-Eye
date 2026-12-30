@@ -122,6 +122,253 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
       };
     },
   },
+  {
+    id: "high-load-web",
+    name: "High-Load Web (CDN + LB + Read Replica)",
+    description: "Edge CDN offload, load-balanced web tier, and PostgreSQL primary/replica replication",
+    build: (x, y, s) => {
+      const clientId = `draft:client-${s}`;
+      const cdnId = `draft:cdn-${s}`;
+      const lbId = `draft:lb-${s}`;
+      const webApiId = `draft:web-api-${s}`;
+      const pgPrimaryContId = `draft:cont-pg-primary-${s}`;
+      const primaryDbId = `draft:primary-db-${s}`;
+      const pgReplicaContId = `draft:cont-pg-replica-${s}`;
+      const readReplicaId = `draft:read-replica-${s}`;
+      return {
+        containers: [
+          { id: pgPrimaryContId, name: "PostgreSQL Primary", kind: "postgres", zone: "AZ-1", x: x + 1224, y: y - 44, w: 224, h: 116 },
+          { id: pgReplicaContId, name: "PostgreSQL Replica", kind: "postgres", zone: "AZ-2", x: x + 1224, y: y + 116, w: 224, h: 116 },
+        ],
+        nodes: [
+          { id: clientId, name: "Client", kind: "service", presetId: "client", x, y: y + 60 },
+          {
+            id: cdnId,
+            name: "CDN",
+            kind: "cache",
+            presetId: "cdn",
+            x: x + 304,
+            y: y + 60,
+            simProfile: { capacityRps: 15000, baseLatencyMs: 5, replicas: 3, cacheHitRate: 0.85 },
+          },
+          {
+            id: lbId,
+            name: "Load Balancer",
+            kind: "service",
+            presetId: "load-balancer",
+            x: x + 608,
+            y: y + 60,
+            simProfile: { capacityRps: 8000, baseLatencyMs: 3, replicas: 2 },
+          },
+          {
+            id: webApiId,
+            name: "Web API",
+            kind: "service",
+            zone: "AZ-1",
+            x: x + 912,
+            y: y + 60,
+            simProfile: { capacityRps: 800, baseLatencyMs: 18, replicas: 3 },
+          },
+          {
+            id: primaryDbId,
+            name: "primary_db",
+            kind: "table",
+            containerId: pgPrimaryContId,
+            zone: "AZ-1",
+            x: x + 1254,
+            y: y - 4,
+            simProfile: { capacityRps: 400, baseLatencyMs: 25, replicas: 1, role: "primary" },
+          },
+          {
+            id: readReplicaId,
+            name: "read_replica",
+            kind: "table",
+            containerId: pgReplicaContId,
+            zone: "AZ-2",
+            x: x + 1254,
+            y: y + 156,
+            simProfile: { capacityRps: 400, baseLatencyMs: 25, replicas: 2, role: "replica" },
+          },
+        ],
+        edges: [
+          { id: `draft:e1-${s}`, from: clientId, to: cdnId, kind: "http", label: "HTTPS", protocol: "HTTP" },
+          { id: `draft:e2-${s}`, from: cdnId, to: lbId, kind: "http", label: "HTTPS", protocol: "HTTP" },
+          { id: `draft:e3-${s}`, from: lbId, to: webApiId, kind: "http", label: "HTTP", protocol: "HTTP" },
+          { id: `draft:e4-${s}`, from: webApiId, to: primaryDbId, kind: "db", label: "SQL", protocol: "PostgreSQL" },
+          { id: `draft:e5-${s}`, from: primaryDbId, to: readReplicaId, kind: "replication", label: "WAL sync", protocol: "PostgreSQL", sync: false },
+        ],
+      };
+    },
+  },
+  {
+    id: "cqrs-search-olap",
+    name: "CQRS + Search + OLAP Pipeline",
+    description: "Command/query split with sharded write store, CDC stream, search index, and OLAP store",
+    build: (x, y, s) => {
+      const gwId = `draft:gw-${s}`;
+      const writeApiId = `draft:write-api-${s}`;
+      const readApiId = `draft:read-api-${s}`;
+      const pgContId = `draft:cont-pg-${s}`;
+      const ordersWriteId = `draft:orders-write-${s}`;
+      const cdcId = `draft:cdc-${s}`;
+      const olapId = `draft:olap-${s}`;
+      const searchId = `draft:search-${s}`;
+      return {
+        containers: [
+          { id: pgContId, name: "PostgreSQL", kind: "postgres", x: x + 616, y: y - 60, w: 224, h: 116 },
+        ],
+        nodes: [
+          {
+            id: gwId,
+            name: "API Gateway",
+            kind: "endpoint",
+            presetId: "api-gateway",
+            x,
+            y: y + 60,
+            simProfile: { capacityRps: 4000, baseLatencyMs: 8, replicas: 2 },
+          },
+          {
+            id: writeApiId,
+            name: "Write API",
+            kind: "service",
+            x: x + 304,
+            y: y - 20,
+            simProfile: { capacityRps: 600, baseLatencyMs: 20, replicas: 2 },
+          },
+          {
+            id: readApiId,
+            name: "Read API",
+            kind: "service",
+            x: x + 304,
+            y: y + 140,
+            simProfile: { capacityRps: 1200, baseLatencyMs: 15, replicas: 2 },
+          },
+          {
+            id: ordersWriteId,
+            name: "orders_write",
+            kind: "table",
+            containerId: pgContId,
+            x: x + 646,
+            y: y - 20,
+            simProfile: { capacityRps: 500, baseLatencyMs: 25, replicas: 2, shards: 2, hotShardSkew: 0.35 },
+          },
+          {
+            id: cdcId,
+            name: "CDC Pipeline",
+            kind: "topic",
+            presetId: "cdc-pipeline",
+            x: x + 950,
+            y: y - 20,
+            simProfile: { capacityRps: 3000, baseLatencyMs: 12, replicas: 2 },
+          },
+          {
+            id: olapId,
+            name: "OLAP Store",
+            kind: "database",
+            presetId: "olap-store",
+            x: x + 1254,
+            y: y - 20,
+            simProfile: { capacityRps: 800, baseLatencyMs: 60, replicas: 2, shards: 2 },
+          },
+          {
+            id: searchId,
+            name: "Search Index",
+            kind: "database",
+            presetId: "search-index",
+            x: x + 1254,
+            y: y + 140,
+            simProfile: { capacityRps: 1200, baseLatencyMs: 25, replicas: 2, shards: 3 },
+          },
+        ],
+        edges: [
+          { id: `draft:e1-${s}`, from: gwId, to: writeApiId, kind: "http", label: "HTTPS", protocol: "HTTP" },
+          { id: `draft:e2-${s}`, from: gwId, to: readApiId, kind: "http", label: "HTTPS", protocol: "HTTP" },
+          { id: `draft:e3-${s}`, from: writeApiId, to: ordersWriteId, kind: "db", label: "INSERT", protocol: "PostgreSQL" },
+          { id: `draft:e4-${s}`, from: ordersWriteId, to: cdcId, kind: "queue", label: "CDC", protocol: "CDC", sync: false },
+          { id: `draft:e5-${s}`, from: cdcId, to: olapId, kind: "queue", label: "ingest", protocol: "Kafka", sync: false },
+          { id: `draft:e6-${s}`, from: cdcId, to: searchId, kind: "queue", label: "index", protocol: "Kafka", sync: false },
+          { id: `draft:e7-${s}`, from: readApiId, to: searchId, kind: "db", label: "query", protocol: "Elasticsearch" },
+        ],
+      };
+    },
+  },
+  {
+    id: "multi-az-failover",
+    name: "Multi-AZ Active-Active Failover",
+    description: "Dual-AZ active-active API and PostgreSQL replication eliminating SPOF and single-AZ risk",
+    build: (x, y, s) => {
+      const lbId = `draft:lb-${s}`;
+      const apiAz1Id = `draft:api-az1-${s}`;
+      const apiAz2Id = `draft:api-az2-${s}`;
+      const pgAz1ContId = `draft:cont-pg-az1-${s}`;
+      const dbAz1Id = `draft:db-az1-${s}`;
+      const pgAz2ContId = `draft:cont-pg-az2-${s}`;
+      const dbAz2Id = `draft:db-az2-${s}`;
+      return {
+        containers: [
+          { id: pgAz1ContId, name: "PostgreSQL (AZ-1)", kind: "postgres", zone: "AZ-1", x: x + 616, y: y - 40, w: 224, h: 116 },
+          { id: pgAz2ContId, name: "PostgreSQL (AZ-2)", kind: "postgres", zone: "AZ-2", x: x + 616, y: y + 120, w: 224, h: 116 },
+        ],
+        nodes: [
+          {
+            id: lbId,
+            name: "Load Balancer",
+            kind: "service",
+            presetId: "load-balancer",
+            x,
+            y: y + 64,
+            simProfile: { capacityRps: 8000, baseLatencyMs: 3, replicas: 2 },
+          },
+          {
+            id: apiAz1Id,
+            name: "API (AZ-1)",
+            kind: "service",
+            zone: "AZ-1",
+            x: x + 304,
+            y,
+            simProfile: { capacityRps: 800, baseLatencyMs: 18, replicas: 2 },
+          },
+          {
+            id: apiAz2Id,
+            name: "API (AZ-2)",
+            kind: "service",
+            zone: "AZ-2",
+            x: x + 304,
+            y: y + 160,
+            simProfile: { capacityRps: 800, baseLatencyMs: 18, replicas: 2 },
+          },
+          {
+            id: dbAz1Id,
+            name: "db_az1",
+            kind: "table",
+            containerId: pgAz1ContId,
+            zone: "AZ-1",
+            x: x + 646,
+            y,
+            simProfile: { capacityRps: 600, baseLatencyMs: 20, replicas: 2, role: "primary" },
+          },
+          {
+            id: dbAz2Id,
+            name: "db_az2",
+            kind: "table",
+            containerId: pgAz2ContId,
+            zone: "AZ-2",
+            x: x + 646,
+            y: y + 160,
+            simProfile: { capacityRps: 600, baseLatencyMs: 20, replicas: 2, role: "replica" },
+          },
+        ],
+        edges: [
+          { id: `draft:e1-${s}`, from: lbId, to: apiAz1Id, kind: "http", label: "HTTP", protocol: "HTTP" },
+          { id: `draft:e2-${s}`, from: lbId, to: apiAz2Id, kind: "http", label: "HTTP", protocol: "HTTP" },
+          { id: `draft:e3-${s}`, from: apiAz1Id, to: dbAz1Id, kind: "db", label: "SQL", protocol: "PostgreSQL" },
+          { id: `draft:e4-${s}`, from: apiAz2Id, to: dbAz1Id, kind: "db", label: "SQL", protocol: "PostgreSQL" },
+          { id: `draft:e5-${s}`, from: apiAz2Id, to: dbAz2Id, kind: "db", label: "SQL", protocol: "PostgreSQL" },
+          { id: `draft:e6-${s}`, from: dbAz1Id, to: dbAz2Id, kind: "replication", label: "async repl", protocol: "PostgreSQL", sync: false },
+        ],
+      };
+    },
+  },
 ];
 
 /**
@@ -318,6 +565,10 @@ export function inferDraftEdgeMeta(
   const fromKind = resolveKind(fromId);
   const toKind = resolveKind(toId);
 
+  const dbKinds = new Set(["postgres", "mysql", "mongodb", "table", "database"]);
+  if (fromKind && toKind && dbKinds.has(fromKind) && dbKinds.has(toKind)) {
+    return { label: "replication", protocol: "Replication", sync: false };
+  }
   if (toKind === "postgres" || toKind === "table" || toKind === "database") {
     return { label: "SQL", protocol: "PostgreSQL", sync: true };
   }

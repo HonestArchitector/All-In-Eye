@@ -1,7 +1,22 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { boardToTopology } from "./boardTopology.ts";
 import { analyzeClientHeuristics } from "./clientHeuristics.ts";
-import type { Topology } from "./types.ts";
+import type { DraftOverlay, Topology } from "./types.ts";
+
+function makeBoard(overrides: Partial<DraftOverlay>): DraftOverlay {
+  return {
+    id: "b-heur",
+    name: "Heuristics Board",
+    mode: "standalone",
+    removedEdges: [],
+    addedContainers: [],
+    addedNodes: [],
+    addedEdges: [],
+    notes: [],
+    ...overrides,
+  };
+}
 
 describe("analyzeClientHeuristics", () => {
   it("detects shared_db_table, orphan_resource, distributed_cycle, and high_blast_radius", () => {
@@ -280,5 +295,246 @@ describe("analyzeClientHeuristics", () => {
       edges: [],
     });
     assert.equal(ownedOnly.filter((f) => f.kind === "unowned_service").length, 0);
+  });
+
+  it("does not run board-only resilience detectors when board is omitted", () => {
+    const now = "2026-01-01T00:00:00Z";
+    const topo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:client", name: "client", source: "manual", hasSnapshot: false, lastSeen: now },
+        { id: "svc:api", name: "api", source: "manual", hasSnapshot: false, lastSeen: now },
+      ],
+      containers: [
+        {
+          id: "c:pg",
+          name: "PG",
+          kind: "postgres",
+          resources: [{ id: "r:tbl", containerId: "c:pg", name: "orders", kind: "table" }],
+        },
+      ],
+      edges: [
+        { id: "e1", from: "svc:client", to: "svc:api", kind: "http", direction: "out", count: 1, source: "manual" },
+        { id: "e2", from: "svc:api", to: "r:tbl", kind: "db", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+    const findings = analyzeClientHeuristics(topo);
+    assert.equal(findings.filter((f) => f.kind === "single_point_of_failure").length, 0);
+    assert.equal(findings.filter((f) => f.kind === "hot_shard_risk").length, 0);
+    assert.equal(findings.filter((f) => f.kind === "single_az_exposure").length, 0);
+  });
+
+  it("detects single_point_of_failure with exemptions for replicas, entry, dlq, replica role, and redundant router targets", () => {
+    const board = makeBoard({
+      addedContainers: [
+        { id: "c:pg", name: "PostgreSQL", kind: "postgres", x: 600, y: 0, w: 220, h: 160 },
+        { id: "c:kafka", name: "Kafka", kind: "kafka", x: 600, y: 200, w: 220, h: 120 },
+      ],
+      addedNodes: [
+        {
+          id: "n:client",
+          name: "Client",
+          kind: "service",
+          presetId: "client",
+          x: 0,
+          y: 0,
+          simProfile: { replicas: 1 },
+        },
+        {
+          id: "n:api",
+          name: "Orders API",
+          kind: "service",
+          x: 200,
+          y: 0,
+          simProfile: { replicas: 1 },
+        },
+        {
+          id: "n:db",
+          name: "orders_tbl",
+          kind: "table",
+          containerId: "c:pg",
+          x: 620,
+          y: 40,
+          simProfile: { replicas: 1, role: "primary" },
+        },
+        {
+          id: "n:db-rep",
+          name: "orders_replica",
+          kind: "table",
+          containerId: "c:pg",
+          x: 620,
+          y: 100,
+          simProfile: { replicas: 1, role: "replica" },
+        },
+        {
+          id: "n:db-ha",
+          name: "payments_tbl",
+          kind: "table",
+          containerId: "c:pg",
+          x: 620,
+          y: 140,
+          simProfile: { replicas: 2, role: "primary" },
+        },
+        {
+          id: "n:dlq",
+          name: "orders.dlq",
+          kind: "queue",
+          containerId: "c:kafka",
+          presetId: "dlq",
+          x: 620,
+          y: 240,
+          simProfile: { replicas: 1 },
+        },
+        {
+          id: "n:lb",
+          name: "LB",
+          kind: "service",
+          presetId: "load-balancer",
+          x: 0,
+          y: 300,
+          simProfile: { replicas: 2 },
+        },
+        {
+          id: "n:az1-api",
+          name: "API AZ-1",
+          kind: "service",
+          x: 250,
+          y: 260,
+          simProfile: { replicas: 1 },
+        },
+        {
+          id: "n:az2-api",
+          name: "API AZ-2",
+          kind: "service",
+          x: 250,
+          y: 340,
+          simProfile: { replicas: 1 },
+        },
+      ],
+      addedEdges: [
+        { id: "e1", from: "n:client", to: "n:api", kind: "http", direction: "out" },
+        { id: "e2", from: "n:api", to: "n:db", kind: "db", direction: "out" },
+        { id: "e3", from: "n:api", to: "n:db-ha", kind: "db", direction: "out" },
+        { id: "e4", from: "n:db", to: "n:db-rep", kind: "replication", direction: "out" },
+        { id: "e5", from: "n:api", to: "n:dlq", kind: "queue", direction: "out" },
+        { id: "e6", from: "n:lb", to: "n:az1-api", kind: "http", direction: "out" },
+        { id: "e7", from: "n:lb", to: "n:az2-api", kind: "http", direction: "out" },
+      ],
+    });
+
+    const topo = boardToTopology(board);
+    const spofs = analyzeClientHeuristics(topo, board).filter(
+      (f) => f.kind === "single_point_of_failure"
+    );
+    const spofNodeIds = new Set(spofs.flatMap((f) => f.nodeIds));
+
+    assert.ok(spofNodeIds.has("n:api"), "single-replica API in chain should be SPOF");
+    assert.ok(spofNodeIds.has("n:db"), "single-replica primary DB should be SPOF");
+    assert.ok(!spofNodeIds.has("n:client"), "entry client must not be SPOF");
+    assert.ok(!spofNodeIds.has("n:db-rep"), "replica role node must not be SPOF");
+    assert.ok(!spofNodeIds.has("n:db-ha"), "multi-replica DB must not be SPOF");
+    assert.ok(!spofNodeIds.has("n:dlq"), "DLQ preset must not be SPOF");
+    assert.ok(!spofNodeIds.has("n:az1-api"), "node behind multi-target router must not be SPOF");
+    assert.ok(!spofNodeIds.has("n:az2-api"), "node behind multi-target router must not be SPOF");
+
+    const dbSpof = spofs.find((f) => f.nodeIds.includes("n:db"));
+    assert.equal(dbSpof?.confidence, 0.88);
+    assert.deepEqual(dbSpof?.edgeIds, ["e2"]);
+  });
+
+  it("detects hot_shard_risk when shards > 1 and hotShardSkew >= 0.5", () => {
+    const skewedBoard = makeBoard({
+      addedNodes: [
+        {
+          id: "n:hot-db",
+          name: "Orders Sharded",
+          kind: "database",
+          x: 0,
+          y: 0,
+          simProfile: { shards: 4, hotShardSkew: 0.75 },
+        },
+        {
+          id: "n:mid-db",
+          name: "Events Sharded",
+          kind: "database",
+          x: 200,
+          y: 0,
+          simProfile: { shards: 2, hotShardSkew: 0.5 },
+        },
+        {
+          id: "n:even-db",
+          name: "Users Sharded",
+          kind: "database",
+          x: 400,
+          y: 0,
+          simProfile: { shards: 4, hotShardSkew: 0.49 },
+        },
+        {
+          id: "n:single-db",
+          name: "Unsharded DB",
+          kind: "database",
+          x: 600,
+          y: 0,
+          simProfile: { shards: 1, hotShardSkew: 0.9 },
+        },
+      ],
+    });
+
+    const findings = analyzeClientHeuristics(boardToTopology(skewedBoard), skewedBoard).filter(
+      (f) => f.kind === "hot_shard_risk"
+    );
+    assert.equal(findings.length, 2);
+
+    const hot = findings.find((f) => f.nodeIds.includes("n:hot-db"));
+    assert.equal(hot?.confidence, 0.92);
+    assert.ok(hot?.fact.includes("75%"));
+    assert.ok(hot?.fact.includes("25%"));
+
+    const mid = findings.find((f) => f.nodeIds.includes("n:mid-db"));
+    assert.equal(mid?.confidence, 0.8);
+    assert.ok(mid?.fact.includes("50%"));
+  });
+
+  it("detects single_az_exposure case-insensitively and ignores entry nodes or < 2 zoned nodes", () => {
+    const singleAz = makeBoard({
+      addedNodes: [
+        { id: "n:client", name: "Client", kind: "service", presetId: "client", zone: "AZ-2", x: 0, y: 0 },
+        { id: "n:api", name: "API", kind: "service", zone: "az-1", x: 200, y: 0 },
+        { id: "n:worker", name: "Worker", kind: "service", zone: "AZ-1", x: 200, y: 120 },
+      ],
+    });
+    const f1 = analyzeClientHeuristics(boardToTopology(singleAz), singleAz).filter(
+      (f) => f.kind === "single_az_exposure"
+    );
+    assert.equal(f1.length, 1);
+    assert.equal(f1[0].id, "finding:single_az_exposure:summary");
+    assert.equal(f1[0].confidence, 0.78);
+    assert.deepEqual(f1[0].nodeIds, ["n:api", "n:worker"]);
+
+    const multiAz = makeBoard({
+      addedNodes: [
+        { id: "n:api1", name: "API-1", kind: "service", zone: "AZ-1", x: 0, y: 0 },
+        { id: "n:api2", name: "API-2", kind: "service", zone: "AZ-2", x: 200, y: 0 },
+      ],
+    });
+    assert.equal(
+      analyzeClientHeuristics(boardToTopology(multiAz), multiAz).filter(
+        (f) => f.kind === "single_az_exposure"
+      ).length,
+      0
+    );
+
+    const oneZoned = makeBoard({
+      addedNodes: [
+        { id: "n:client", name: "Client", kind: "service", presetId: "client", zone: "AZ-1", x: 0, y: 0 },
+        { id: "n:api", name: "API", kind: "service", zone: "AZ-1", x: 200, y: 0 },
+      ],
+    });
+    assert.equal(
+      analyzeClientHeuristics(boardToTopology(oneZoned), oneZoned).filter(
+        (f) => f.kind === "single_az_exposure"
+      ).length,
+      0
+    );
   });
 });

@@ -38,6 +38,7 @@ export {
   DEFAULT_SIM_PROFILES,
   EDUCATIONAL_LOAD_MODEL_DISCLAIMER,
   extractBoardEdgeMeta,
+  extractBoardNodeMeta,
   extractBoardSimProfiles,
   formatStressBriefForAI,
   generateStressScenarios,
@@ -46,6 +47,19 @@ export {
   type PinnedStressBaseline,
   type StressBaselineDelta,
 } from "../domain/stressSimulator";
+export {
+  ARCHITECTURE_LAYER_LABELS,
+  ARCHITECTURE_PRESETS,
+  createDraftNodeFromPreset,
+  getArchitecturePreset,
+  getPresetsByLayer,
+  resolveNodeArchetype,
+  type ArchitecturePreset,
+} from "../domain/architecturePresets";
+export {
+  BOARD_TEMPLATES,
+  type BoardTemplate,
+} from "../domain/boardTemplates";
 export {
   captureObjectTemplateFromSelection,
 } from "../domain/userTemplates";
@@ -69,12 +83,14 @@ export type {
   ArchitectureAcceptanceCriteria,
   ArchitectureChallenge,
   ArchitectureChallengeMode,
+  ArchitectureLayer,
   ChallengeCheckResult,
   ChallengeResult,
   Container,
   ContainerKind,
   CrossTeamCouplingFinding,
   CrossTeamSharedDbFinding,
+  DatastoreRole,
   DraftContainer,
   DraftContainerKind,
   DraftEdge,
@@ -89,6 +105,8 @@ export type {
   FactModule,
   FactType,
   HeuristicFinding,
+  HeuristicKind,
+  NodeArchetype,
   NodePosition,
   NodeSimProfile,
   Resource,
@@ -101,6 +119,7 @@ export type {
   StressChaosConfig,
   StressEdgeMeta,
   StressEdgeMetrics,
+  StressNodeMeta,
   StressNodeMetrics,
   StressNodeStatus,
   StressRampUpFrame,
