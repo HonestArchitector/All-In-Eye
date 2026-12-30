@@ -304,6 +304,31 @@ export const TemplatesGridIcon: React.FC<IconProps> = ({ size = 15, color = "cur
   </svg>
 );
 
+export const LayersIcon: React.FC<IconProps> = ({ size = 15, color = "currentColor" }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path
+      d="M8 2.25L13.5 5.25L8 8.25L2.5 5.25L8 2.25Z"
+      stroke={color}
+      strokeWidth="1.45"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M2.5 8.15L8 11.15L13.5 8.15"
+      stroke={color}
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M2.5 11.05L8 14.05L13.5 11.05"
+      stroke={color}
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
 export const AutoLayoutIcon: React.FC<IconProps> = ({ size = 15, color = "currentColor" }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
     <rect x="2" y="2.5" width="4.5" height="4" rx="1" stroke={color} strokeWidth="1.4" />

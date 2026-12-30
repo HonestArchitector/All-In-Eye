@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AtlasCanvas } from "../components/AtlasCanvas";
+import { ScalingZoneSection, SIM_PROFILE_BOUNDS } from "../components/ScalingZoneSection";
 import { StressTestPanel, type StressNodeOption, type StressRunMode } from "../components/StressTestPanel";
 import { TeamTopologiesPanel } from "../components/TeamTopologiesPanel";
+import {
+  createDraftNodeFromPreset,
+  getArchitecturePreset,
+  resolveNodeArchetype,
+} from "../domain/architecturePresets";
 import {
   createBoardHistory,
   pushBoardHistory,
@@ -30,6 +36,7 @@ import {
   computeBreakingPointRps,
   createPinnedBaseline,
   extractBoardEdgeMeta,
+  extractBoardNodeMeta,
   extractBoardSimProfiles,
   findStressBreakingPoint,
   generateStressScenarios,
@@ -284,7 +291,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
       currentTopo
     );
     const merged = buildMergedDiffView(diff);
-    const heuristics = computeHeuristicsDelta(baseTopo, currentTopo);
+    const heuristics = computeHeuristicsDelta(baseTopo, currentTopo, null, activeBoard);
     const beforeBp = computeBreakingPointRps(baseTopo, baseBoardForCompare);
     const afterBp = computeBreakingPointRps(currentTopo, activeBoard);
     return { diff, merged, heuristics, beforeBp, afterBp };
@@ -389,6 +396,10 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
       edgeMetaOverrides: {
         ...extractBoardEdgeMeta(activeBoard),
         ...(base.edgeMetaOverrides ?? {}),
+      },
+      nodeMetaOverrides: {
+        ...extractBoardNodeMeta(activeBoard),
+        ...(base.nodeMetaOverrides ?? {}),
       },
     };
   }, [
@@ -516,6 +527,19 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
           ...prev.addedNodes,
           { id: nextId(kind === "service" ? "svc" : "res"), name, kind, x, y, containerId },
         ],
+      }));
+    },
+    [commitBoard]
+  );
+
+  const handleAddDraftPresetAt = useCallback(
+    (presetId: string, x: number, y: number, containerId?: string) => {
+      const id = nextId("preset");
+      const node = createDraftNodeFromPreset(presetId, { id, x, y, containerId });
+      if (!node) return;
+      commitBoard((prev) => ({
+        ...prev,
+        addedNodes: [...prev.addedNodes, node],
       }));
     },
     [commitBoard]
@@ -801,6 +825,17 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
       ? activeBoard.addedEdges.find((e) => e.id === selectedDraft.id)
       : undefined;
 
+  const zoneSuggestions = useMemo(() => {
+    const out: string[] = [];
+    for (const c of activeBoard.addedContainers ?? []) {
+      if (c.zone?.trim()) out.push(c.zone.trim());
+    }
+    for (const n of activeBoard.addedNodes) {
+      if (n.zone?.trim()) out.push(n.zone.trim());
+    }
+    return out;
+  }, [activeBoard.addedContainers, activeBoard.addedNodes]);
+
   const updateSimProfile = (
     targetKind: "node" | "container",
     id: string,
@@ -808,30 +843,53 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
   ) => {
     const clamped: Partial<NodeSimProfile> = { ...patch };
     if (clamped.capacityRps !== undefined && Number.isFinite(clamped.capacityRps)) {
-      clamped.capacityRps = Math.max(10, Math.min(20_000, clamped.capacityRps));
+      const [min, max] = SIM_PROFILE_BOUNDS.capacityRps;
+      clamped.capacityRps = Math.max(min, Math.min(max, clamped.capacityRps));
     }
     if (clamped.baseLatencyMs !== undefined && Number.isFinite(clamped.baseLatencyMs)) {
-      clamped.baseLatencyMs = Math.max(1, Math.min(10_000, clamped.baseLatencyMs));
+      const [min, max] = SIM_PROFILE_BOUNDS.baseLatencyMs;
+      clamped.baseLatencyMs = Math.max(min, Math.min(max, clamped.baseLatencyMs));
     }
     if (clamped.replicas !== undefined && Number.isFinite(clamped.replicas)) {
-      clamped.replicas = Math.max(1, Math.min(32, Math.round(clamped.replicas)));
+      const [min, max] = SIM_PROFILE_BOUNDS.replicas;
+      clamped.replicas = Math.max(min, Math.min(max, Math.round(clamped.replicas)));
     }
     if (clamped.cacheHitRate !== undefined && Number.isFinite(clamped.cacheHitRate)) {
-      clamped.cacheHitRate = Math.max(0, Math.min(0.99, clamped.cacheHitRate));
+      const [min, max] = SIM_PROFILE_BOUNDS.cacheHitRate;
+      clamped.cacheHitRate = Math.max(min, Math.min(max, clamped.cacheHitRate));
     }
+    if (clamped.shards !== undefined && Number.isFinite(clamped.shards)) {
+      const [min, max] = SIM_PROFILE_BOUNDS.shards;
+      clamped.shards = Math.max(min, Math.min(max, Math.round(clamped.shards)));
+    }
+    if (clamped.hotShardSkew !== undefined && Number.isFinite(clamped.hotShardSkew)) {
+      const [min, max] = SIM_PROFILE_BOUNDS.hotShardSkew;
+      clamped.hotShardSkew = Math.max(min, Math.min(max, clamped.hotShardSkew));
+    }
+    const applyPatch = (current?: NodeSimProfile): NodeSimProfile | undefined => {
+      const next: NodeSimProfile = { ...(current ?? {}) };
+      for (const [k, v] of Object.entries(clamped) as Array<[keyof NodeSimProfile, unknown]>) {
+        if (v === undefined || (typeof v === "number" && !Number.isFinite(v))) {
+          delete next[k];
+        } else {
+          (next as Record<string, unknown>)[k] = v;
+        }
+      }
+      return Object.keys(next).length > 0 ? next : undefined;
+    };
     commitBoard((prev) => {
       if (targetKind === "node") {
         return {
           ...prev,
           addedNodes: prev.addedNodes.map((n) =>
-            n.id === id ? { ...n, simProfile: { ...(n.simProfile ?? {}), ...clamped } } : n
+            n.id === id ? { ...n, simProfile: applyPatch(n.simProfile) } : n
           ),
         };
       }
       return {
         ...prev,
         addedContainers: (prev.addedContainers ?? []).map((c) =>
-          c.id === id ? { ...c, simProfile: { ...(c.simProfile ?? {}), ...clamped } } : c
+          c.id === id ? { ...c, simProfile: applyPatch(c.simProfile) } : c
         ),
       };
     });
@@ -974,6 +1032,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
           onMoveDraftNote={handleMoveDraftNote}
           onCommitMove={handleCommitMove}
           onAddDraftNodeAt={handleAddDraftNodeAt}
+          onAddDraftPresetAt={handleAddDraftPresetAt}
           onAddDraftContainerAt={handleAddDraftContainerAt}
           onAddDraftNoteAt={handleAddDraftNoteAt}
           onRenameDraftNode={(id, name) =>
@@ -1420,7 +1479,10 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
             <div className="aine-lab-inspector-title">
               <span>
                 {selectedNode
-                  ? `Node (${selectedNode.kind})`
+                  ? (() => {
+                      const preset = getArchitecturePreset(selectedNode.presetId);
+                      return `Node (${preset ? preset.shortLabel : selectedNode.kind})`;
+                    })()
                   : selectedContainer
                     ? `Container (${selectedContainer.kind})`
                     : "Edge"}
@@ -1455,6 +1517,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                   id="aie-lab-node-capacity"
                   name="labNodeCapacityRps"
                   type="number"
+                  min={SIM_PROFILE_BOUNDS.capacityRps[0]}
+                  max={SIM_PROFILE_BOUNDS.capacityRps[1]}
                   className="aine-lab-input"
                   value={selectedNode.simProfile?.capacityRps ?? ""}
                     placeholder="default"
@@ -1471,6 +1535,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                   id="aie-lab-node-latency"
                   name="labNodeBaseLatencyMs"
                   type="number"
+                  min={SIM_PROFILE_BOUNDS.baseLatencyMs[0]}
+                  max={SIM_PROFILE_BOUNDS.baseLatencyMs[1]}
                   className="aine-lab-input"
                   value={selectedNode.simProfile?.baseLatencyMs ?? ""}
                     placeholder="default"
@@ -1487,7 +1553,9 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                   id="aie-lab-node-replicas"
                   name="labNodeReplicas"
                   type="number"
-                  min={1}
+                  min={SIM_PROFILE_BOUNDS.replicas[0]}
+                  max={SIM_PROFILE_BOUNDS.replicas[1]}
+                  step={1}
                   className="aine-lab-input"
                   value={selectedNode.simProfile?.replicas ?? ""}
                     placeholder="default"
@@ -1500,13 +1568,13 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 </label>
                 {selectedNode.kind === "cache" && (
                   <label className="aine-lab-field">
-                    <span>Cache Hit Rate (0..1)</span>
+                    <span>Cache Hit Rate (0..0.99)</span>
                   <input
                     id="aie-lab-node-cache-hit"
                     name="labNodeCacheHitRate"
                     type="number"
-                    min={0}
-                    max={1}
+                    min={SIM_PROFILE_BOUNDS.cacheHitRate[0]}
+                    max={SIM_PROFILE_BOUNDS.cacheHitRate[1]}
                     step={0.05}
                     className="aine-lab-input"
                     value={selectedNode.simProfile?.cacheHitRate ?? ""}
@@ -1519,6 +1587,51 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                     />
                   </label>
                 )}
+                {(() => {
+                  const parentContainer = selectedNode.containerId
+                    ? (activeBoard.addedContainers ?? []).find(
+                        (c) => c.id === selectedNode.containerId
+                      )
+                    : undefined;
+                  const parentKind =
+                    parentContainer && parentContainer.kind !== "domain"
+                      ? parentContainer.kind
+                      : undefined;
+                  const isDatastore =
+                    resolveNodeArchetype(
+                      selectedNode.kind,
+                      parentKind,
+                      selectedNode.presetId
+                    ) === "datastore";
+                  return (
+                    <ScalingZoneSection
+                      selectionKey={`node:${selectedNode.id}`}
+                      idPrefix="lab-node"
+                      zone={selectedNode.zone}
+                      simProfile={selectedNode.simProfile}
+                      isDatastore={isDatastore}
+                      zoneSuggestions={zoneSuggestions}
+                      inputClassName="aine-lab-input"
+                      labelClassName="aine-lab-field"
+                      onZoneChange={(zone) =>
+                        commitBoard((prev) => ({
+                          ...prev,
+                          addedNodes: prev.addedNodes.map((n) =>
+                            n.id === selectedNode.id ? { ...n, zone } : n
+                          ),
+                        }))
+                      }
+                      onSimProfileChange={(simProfile) =>
+                        commitBoard((prev) => ({
+                          ...prev,
+                          addedNodes: prev.addedNodes.map((n) =>
+                            n.id === selectedNode.id ? { ...n, simProfile } : n
+                          ),
+                        }))
+                      }
+                    />
+                  );
+                })()}
                 <button
                   className="btn btn-sm btn-danger"
                   onClick={() => handleRemoveDraftNode(selectedNode.id)}
@@ -1553,6 +1666,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                     id="aie-lab-cont-capacity"
                     name="labContainerCapacityRps"
                     type="number"
+                    min={SIM_PROFILE_BOUNDS.capacityRps[0]}
+                    max={SIM_PROFILE_BOUNDS.capacityRps[1]}
                     className="aine-lab-input"
                     value={selectedContainer.simProfile?.capacityRps ?? ""}
                     placeholder="default"
@@ -1569,7 +1684,9 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                     id="aie-lab-cont-replicas"
                     name="labContainerReplicas"
                     type="number"
-                    min={1}
+                    min={SIM_PROFILE_BOUNDS.replicas[0]}
+                    max={SIM_PROFILE_BOUNDS.replicas[1]}
+                    step={1}
                     className="aine-lab-input"
                     value={selectedContainer.simProfile?.replicas ?? ""}
                     placeholder="default"
@@ -1582,13 +1699,13 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 </label>
                 {selectedContainer.kind === "redis" && (
                   <label className="aine-lab-field">
-                    <span>Cache Hit Rate (0..1)</span>
+                    <span>Cache Hit Rate (0..0.99)</span>
                     <input
                       id="aie-lab-cont-cache-hit"
                       name="labContainerCacheHitRate"
                       type="number"
-                      min={0}
-                      max={1}
+                      min={SIM_PROFILE_BOUNDS.cacheHitRate[0]}
+                      max={SIM_PROFILE_BOUNDS.cacheHitRate[1]}
                       step={0.05}
                       className="aine-lab-input"
                       value={selectedContainer.simProfile?.cacheHitRate ?? ""}
@@ -1601,6 +1718,46 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                     />
                   </label>
                 )}
+                {(() => {
+                  const contKind =
+                    selectedContainer.kind !== "domain"
+                      ? selectedContainer.kind
+                      : undefined;
+                  const isDatastore =
+                    resolveNodeArchetype(
+                      selectedContainer.kind,
+                      contKind,
+                      selectedContainer.presetId
+                    ) === "datastore";
+                  return (
+                    <ScalingZoneSection
+                      selectionKey={`container:${selectedContainer.id}`}
+                      idPrefix="lab-cont"
+                      zone={selectedContainer.zone}
+                      simProfile={selectedContainer.simProfile}
+                      isDatastore={isDatastore}
+                      zoneSuggestions={zoneSuggestions}
+                      inputClassName="aine-lab-input"
+                      labelClassName="aine-lab-field"
+                      onZoneChange={(zone) =>
+                        commitBoard((prev) => ({
+                          ...prev,
+                          addedContainers: (prev.addedContainers ?? []).map((c) =>
+                            c.id === selectedContainer.id ? { ...c, zone } : c
+                          ),
+                        }))
+                      }
+                      onSimProfileChange={(simProfile) =>
+                        commitBoard((prev) => ({
+                          ...prev,
+                          addedContainers: (prev.addedContainers ?? []).map((c) =>
+                            c.id === selectedContainer.id ? { ...c, simProfile } : c
+                          ),
+                        }))
+                      }
+                    />
+                  );
+                })()}
                 <button
                   className="btn btn-sm btn-danger"
                   onClick={() => handleRemoveDraftContainer(selectedContainer.id)}
@@ -1610,7 +1767,12 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
               </>
             )}
 
-            {selectedEdge && (
+            {selectedEdge && (() => {
+              const effectiveKind: EdgeKind = selectedEdge.kind ?? "http";
+              const effectiveSync =
+                selectedEdge.sync ??
+                (effectiveKind !== "queue" && effectiveKind !== "replication");
+              return (
               <>
                 <label className="aine-lab-field">
                   <span>Label / Operation</span>
@@ -1635,22 +1797,30 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                     id="aie-lab-edge-kind"
                     name="labEdgeKind"
                     className="aine-lab-input"
-                    value={selectedEdge.kind ?? "http"}
-                    onChange={(e) =>
+                    value={effectiveKind}
+                    onChange={(e) => {
+                      const nextKind = e.target.value as EdgeKind;
+                      const syncPatch: Partial<DraftEdge> =
+                        nextKind === "replication" || nextKind === "queue"
+                          ? { sync: false }
+                          : effectiveKind === "replication" || effectiveKind === "queue"
+                            ? { sync: true }
+                            : {};
                       commitBoard((prev) => ({
                         ...prev,
                         addedEdges: prev.addedEdges.map((ed) =>
                           ed.id === selectedEdge.id
-                            ? { ...ed, kind: e.target.value as EdgeKind }
+                            ? { ...ed, kind: nextKind, ...syncPatch }
                             : ed
                         ),
-                      }))
-                    }
+                      }));
+                    }}
                   >
                     <option value="http">HTTP</option>
                     <option value="db">DB</option>
                     <option value="cache">Cache</option>
                     <option value="queue">Queue</option>
+                    <option value="replication">Replication</option>
                     <option value="depends_on">Depends On</option>
                   </select>
                 </label>
@@ -1659,7 +1829,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                     id="aie-lab-edge-sync"
                     name="labEdgeSync"
                     type="checkbox"
-                    checked={selectedEdge.sync !== false}
+                    checked={effectiveSync}
                     onChange={(e) =>
                       commitBoard((prev) => ({
                         ...prev,
@@ -1671,6 +1841,11 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                   />
                   <span>Synchronous call</span>
                 </label>
+                {effectiveKind === "replication" && (
+                  <span className="inspector-inline-hint">
+                    Async by default; enable for sync quorum replication.
+                  </span>
+                )}
                 <label className="aine-lab-field">
                   <span>Timeout (ms)</span>
                   <input
@@ -1702,7 +1877,8 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                   Delete Edge
                 </button>
               </>
-            )}
+              );
+            })()}
           </aside>
         )}
       </div>

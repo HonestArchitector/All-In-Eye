@@ -1,13 +1,20 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ARCHITECTURE_LAYER_LABELS,
+  getPresetsByLayer,
+  type ArchitecturePreset,
+} from "../domain/architecturePresets";
 import { BOARD_TEMPLATES } from "../domain/boardTemplates";
 import type { UserObjectTemplate } from "../domain/userTemplates";
-import type { DraftContainerKind, DraftNode } from "../domain/types";
+import type { ArchitectureLayer, DraftContainerKind, DraftNode } from "../domain/types";
+import { useScrollFades } from "../hooks/useScrollFades";
 import {
   ArrowConnectIcon,
   AutoLayoutIcon,
   BoxNodeIcon,
   CommentPinIcon,
   FrameContainerIcon,
+  LayersIcon,
   NoteIcon,
   PointerIcon,
   RedoIcon,
@@ -21,9 +28,52 @@ export type BoardEditorTool =
   | "service"
   | "container"
   | "resource"
+  | "preset"
   | "connect"
   | "note"
   | "comment";
+
+const LAYER_ORDER: readonly ArchitectureLayer[] = [
+  "edge",
+  "routing",
+  "compute",
+  "storage",
+  "async",
+];
+
+export function getFilteredPresetGroups(
+  allowedPalette?: Array<DraftNode["kind"] | DraftContainerKind>
+): Array<{ layer: ArchitectureLayer; label: string; presets: ArchitecturePreset[] }> {
+  const allowedSet = allowedPalette ? new Set<string>(allowedPalette) : null;
+  const byLayer = getPresetsByLayer();
+  const groups: Array<{ layer: ArchitectureLayer; label: string; presets: ArchitecturePreset[] }> = [];
+  for (const layer of LAYER_ORDER) {
+    const list = byLayer[layer].filter((preset) => {
+      if (!allowedSet) return true;
+      return preset.targetType === "node"
+        ? Boolean(preset.nodeKind && allowedSet.has(preset.nodeKind))
+        : Boolean(preset.containerKind && allowedSet.has(preset.containerKind));
+    });
+    if (list.length > 0) {
+      groups.push({ layer, label: ARCHITECTURE_LAYER_LABELS[layer], presets: list });
+    }
+  }
+  return groups;
+}
+
+export function getFilteredTemplates(
+  allowedPalette?: Array<DraftNode["kind"] | DraftContainerKind>
+) {
+  if (!allowedPalette) return BOARD_TEMPLATES;
+  const allowedSet = new Set<string>(allowedPalette);
+  return BOARD_TEMPLATES.filter((tpl) => {
+    const built = tpl.build(0, 0, "check");
+    return (
+      built.containers.every((c) => allowedSet.has(c.kind)) &&
+      built.nodes.every((n) => allowedSet.has(n.kind))
+    );
+  });
+}
 
 interface BoardToolPaletteProps {
   activeTool: BoardEditorTool;
@@ -45,6 +95,10 @@ interface BoardToolPaletteProps {
   canSaveTemplate?: boolean;
   templatesOpen?: boolean;
   onToggleTemplates?: () => void;
+  activePresetId?: string | null;
+  onSelectPreset?: (presetId: string) => void;
+  presetsOpen?: boolean;
+  onTogglePresets?: () => void;
   canComment?: boolean;
   commentOnly?: boolean;
   shifted?: boolean;
@@ -91,15 +145,26 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
   canSaveTemplate = false,
   templatesOpen: controlledTemplatesOpen,
   onToggleTemplates,
+  activePresetId = null,
+  onSelectPreset,
+  presetsOpen: controlledPresetsOpen,
+  onTogglePresets,
   canComment = false,
   commentOnly = false,
   shifted = false,
   allowedPalette,
 }) => {
   const [localTemplatesOpen, setLocalTemplatesOpen] = useState(false);
+  const [localPresetsOpen, setLocalPresetsOpen] = useState(false);
   const [newTemplateName, setNewTemplateName] = useState("");
   const templatesRef = useRef<HTMLDivElement | null>(null);
+  const templatesBtnRef = useRef<HTMLButtonElement | null>(null);
+  const presetsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const presetsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const presetsScrollRef = useRef<HTMLDivElement | null>(null);
   const templatesOpen = controlledTemplatesOpen ?? localTemplatesOpen;
+  const presetsOpen = controlledPresetsOpen ?? localPresetsOpen;
+  const presetScrollFades = useScrollFades(presetsScrollRef, presetsOpen ? "open" : "closed");
   const allowedSet = useMemo(
     () => (allowedPalette ? new Set<string>(allowedPalette) : null),
     [allowedPalette]
@@ -113,49 +178,104 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
     : RESOURCE_KINDS;
   const allowContainer = filteredContainerKinds.length > 0;
   const allowResource = filteredResourceKinds.length > 0;
-  const filteredTemplates = useMemo(() => {
-    if (!allowedSet) return BOARD_TEMPLATES;
-    return BOARD_TEMPLATES.filter((tpl) => {
-      const built = tpl.build(0, 0, "check");
-      return (
-        built.containers.every((c) => allowedSet.has(c.kind)) &&
-        built.nodes.every((n) => allowedSet.has(n.kind))
-      );
-    });
-  }, [allowedSet]);
+  const filteredPresetGroups = useMemo(
+    () => getFilteredPresetGroups(allowedPalette),
+    [allowedPalette]
+  );
+  const totalFilteredPresets = useMemo(
+    () => filteredPresetGroups.reduce((sum, g) => sum + g.presets.length, 0),
+    [filteredPresetGroups]
+  );
+  const filteredTemplates = useMemo(
+    () => getFilteredTemplates(allowedPalette),
+    [allowedPalette]
+  );
+  const closeTemplates = useCallback(
+    (restoreFocus = false) => {
+      if (onToggleTemplates && templatesOpen) onToggleTemplates();
+      else setLocalTemplatesOpen(false);
+      if (restoreFocus) {
+        window.requestAnimationFrame(() => {
+          templatesBtnRef.current?.focus();
+        });
+      }
+    },
+    [onToggleTemplates, templatesOpen]
+  );
+  const closePresets = useCallback(
+    (restoreFocus = false) => {
+      if (onTogglePresets && presetsOpen) onTogglePresets();
+      else setLocalPresetsOpen(false);
+      if (restoreFocus) {
+        window.requestAnimationFrame(() => {
+          presetsBtnRef.current?.focus();
+        });
+      }
+    },
+    [onTogglePresets, presetsOpen]
+  );
   const toggleTemplates = () => {
+    if (!templatesOpen && presetsOpen) closePresets(false);
     if (onToggleTemplates) onToggleTemplates();
     else setLocalTemplatesOpen((v) => !v);
   };
-  const closeTemplates = () => {
-    if (onToggleTemplates && templatesOpen) onToggleTemplates();
-    else setLocalTemplatesOpen(false);
+  const togglePresets = () => {
+    if (!presetsOpen && templatesOpen) closeTemplates(false);
+    if (onTogglePresets) onTogglePresets();
+    else setLocalPresetsOpen((v) => !v);
   };
   const selectTool = (tool: BoardEditorTool) => {
-    closeTemplates();
+    closeTemplates(false);
+    closePresets(false);
     onSelectTool(tool);
   };
 
   useEffect(() => {
-    if (!templatesOpen) return;
+    if (!presetsOpen) return;
+    const raf = window.requestAnimationFrame(() => {
+      const pop = presetsPopoverRef.current;
+      if (!pop) return;
+      const preferred = activePresetId
+        ? pop.querySelector<HTMLButtonElement>(`[data-preset-id="${activePresetId}"]`)
+        : null;
+      const first = pop.querySelector<HTMLButtonElement>('[role="menuitem"]');
+      (preferred ?? first)?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [presetsOpen, activePresetId]);
+
+  useEffect(() => {
+    if (!templatesOpen && !presetsOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (templatesRef.current && !templatesRef.current.contains(e.target as Node)) {
-        closeTemplates();
+      const target = e.target as Node;
+      if (templatesOpen && templatesRef.current && !templatesRef.current.contains(target)) {
+        closeTemplates(false);
+      }
+      if (
+        presetsOpen &&
+        presetsPopoverRef.current &&
+        !presetsPopoverRef.current.contains(target) &&
+        !presetsBtnRef.current?.contains(target)
+      ) {
+        closePresets(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
         e.stopPropagation();
-        closeTemplates();
+        e.stopImmediatePropagation();
+        if (presetsOpen) closePresets(true);
+        if (templatesOpen) closeTemplates(true);
       }
     };
     window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
-  });
+  }, [templatesOpen, presetsOpen, closeTemplates, closePresets]);
 
   if (commentOnly) {
     return (
@@ -187,11 +307,11 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
   return (
     <aside className={`board-palette ${shifted ? "board-palette-shifted" : ""}`} aria-label="Board drawing tools">
       <button
-        className={`palette-btn ${activeTool === "select" && !templatesOpen ? "palette-btn-active" : ""}`}
+        className={`palette-btn ${activeTool === "select" && !templatesOpen && !presetsOpen ? "palette-btn-active" : ""}`}
         onClick={() => selectTool("select")}
         title="Select & Move (V)"
         aria-label="Select and move"
-        aria-pressed={activeTool === "select" && !templatesOpen}
+        aria-pressed={activeTool === "select" && !templatesOpen && !presetsOpen}
       >
         <PointerIcon size={15} />
         <span className="palette-kbd">V</span>
@@ -199,11 +319,11 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
 
       {allowService && (
         <button
-          className={`palette-btn ${activeTool === "service" ? "palette-btn-active" : ""}`}
+          className={`palette-btn ${activeTool === "service" && !presetsOpen && !templatesOpen ? "palette-btn-active" : ""}`}
           onClick={() => selectTool("service")}
           title="Place Service — click canvas to place (S)"
           aria-label="Place service"
-          aria-pressed={activeTool === "service"}
+          aria-pressed={activeTool === "service" && !presetsOpen && !templatesOpen}
         >
           <BoxNodeIcon size={15} />
           <span className="palette-kbd">S</span>
@@ -212,12 +332,12 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
 
       {allowContainer && (
         <button
-          className={`palette-btn ${activeTool === "container" && !templatesOpen ? "palette-btn-active" : ""}`}
+          className={`palette-btn ${activeTool === "container" && !templatesOpen && !presetsOpen ? "palette-btn-active" : ""}`}
           onClick={() => {
             if (!filteredContainerKinds.some((k) => k.value === containerKind)) {
               onContainerKindChange(filteredContainerKinds[0].value);
             }
-            if (activeTool === "container" && !templatesOpen) {
+            if (activeTool === "container" && !templatesOpen && !presetsOpen) {
               selectTool("select");
             } else {
               selectTool("container");
@@ -225,7 +345,7 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
           }}
           title="Place Container / Group (G)"
           aria-label="Place container or group"
-          aria-pressed={activeTool === "container" && !templatesOpen}
+          aria-pressed={activeTool === "container" && !templatesOpen && !presetsOpen}
         >
           <FrameContainerIcon size={15} />
           <span className="palette-kbd">G</span>
@@ -234,12 +354,12 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
 
       {allowResource && (
         <button
-          className={`palette-btn ${activeTool === "resource" && !templatesOpen ? "palette-btn-active" : ""}`}
+          className={`palette-btn ${activeTool === "resource" && !templatesOpen && !presetsOpen ? "palette-btn-active" : ""}`}
           onClick={() => {
             if (!filteredResourceKinds.some((k) => k.value === resourceKind)) {
               onResourceKindChange(filteredResourceKinds[0].value);
             }
-            if (activeTool === "resource" && !templatesOpen) {
+            if (activeTool === "resource" && !templatesOpen && !presetsOpen) {
               selectTool("select");
             } else {
               selectTool("resource");
@@ -247,7 +367,7 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
           }}
           title="Place Resource — Table, Topic or Cache (R)"
           aria-label="Place resource"
-          aria-pressed={activeTool === "resource" && !templatesOpen}
+          aria-pressed={activeTool === "resource" && !templatesOpen && !presetsOpen}
         >
           <ResourceDiamondIcon size={15} />
           <span className="palette-kbd">R</span>
@@ -291,9 +411,30 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
 
       <div className="palette-sep" />
 
+      {totalFilteredPresets > 0 && (
+        <button
+          ref={presetsBtnRef}
+          className={`palette-btn ${presetsOpen || activeTool === "preset" ? "palette-btn-active" : ""}`}
+          onClick={togglePresets}
+          title="Add Architecture Component (P)"
+          aria-label={
+            activeTool === "preset" && !presetsOpen
+              ? "Add architecture component (P, armed)"
+              : "Add architecture component (P)"
+          }
+          aria-keyshortcuts="P"
+          aria-expanded={presetsOpen}
+          aria-haspopup="menu"
+        >
+          <LayersIcon size={15} />
+          <span className="palette-kbd">P</span>
+        </button>
+      )}
+
       {filteredTemplates.length > 0 && (
         <div ref={templatesRef} style={{ position: "relative" }}>
           <button
+            ref={templatesBtnRef}
             className={`palette-btn ${templatesOpen ? "palette-btn-active" : ""}`}
             onClick={toggleTemplates}
             title="Insert Architecture Pattern Template (T)"
@@ -441,7 +582,97 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
         <RedoIcon size={15} />
       </button>
 
-      {!templatesOpen && activeTool === "container" && allowContainer && (
+      {presetsOpen && totalFilteredPresets > 0 && (
+        <div
+          ref={presetsPopoverRef}
+          className="palette-preset-picker"
+          role="menu"
+          aria-label="Architecture Components"
+          onKeyDown={(e) => {
+            const pop = presetsPopoverRef.current;
+            if (!pop) return;
+            const items = Array.from(
+              pop.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
+            );
+            if (items.length === 0) return;
+            const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              items[(currentIdx + 1) % items.length].focus();
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              items[currentIdx <= 0 ? items.length - 1 : currentIdx - 1].focus();
+            } else if (e.key === "Home") {
+              e.preventDefault();
+              items[0].focus();
+            } else if (e.key === "End") {
+              e.preventDefault();
+              items[items.length - 1].focus();
+            } else if (e.key === "Tab") {
+              closePresets(false);
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              closePresets(true);
+            }
+          }}
+        >
+          <div className="palette-preset-header">
+            <span>Architecture Components</span>
+            <span className="palette-preset-esc-hint">Esc</span>
+          </div>
+          <div
+            className={`palette-preset-scroll-wrap ${presetScrollFades.hasScrollTop ? "has-scroll-top" : ""} ${presetScrollFades.hasScrollBottom ? "has-scroll-bottom" : ""}`}
+          >
+            <div
+              ref={presetsScrollRef}
+              className="palette-preset-scroll"
+              onScroll={presetScrollFades.onScroll}
+            >
+              {filteredPresetGroups.map(({ layer, label, presets }) => {
+                const headingId = `aie-preset-layer-${layer}`;
+                return (
+                  <div
+                    key={layer}
+                    role="group"
+                    aria-labelledby={headingId}
+                    className="palette-preset-layer"
+                  >
+                    <div id={headingId} className="palette-preset-layer-label">
+                      {label}
+                    </div>
+                    <div className="palette-preset-grid">
+                      {presets.map((preset) => {
+                        const isArmed = activeTool === "preset" && activePresetId === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            role="menuitem"
+                            data-preset-id={preset.id}
+                            title={`${preset.name} — ${preset.description}`}
+                            className={`palette-preset-btn ${isArmed ? "palette-preset-btn-active" : ""}`}
+                            onClick={() => {
+                              onSelectPreset?.(preset.id);
+                              closePresets(false);
+                              onSelectTool("preset");
+                            }}
+                          >
+                            <span className="palette-preset-name">{preset.name}</span>
+                            <span className="palette-preset-chip">{preset.shortLabel}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!templatesOpen && !presetsOpen && activeTool === "container" && allowContainer && (
         <div className="palette-subpicker">
           <div className="dropdown-label">Container Type</div>
           {filteredContainerKinds.map((k) => (
@@ -458,7 +689,7 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
         </div>
       )}
 
-      {!templatesOpen && activeTool === "resource" && allowResource && (
+      {!templatesOpen && !presetsOpen && activeTool === "resource" && allowResource && (
         <div className="palette-subpicker">
           <div className="dropdown-label">Resource Type</div>
           {filteredResourceKinds.map((k) => (

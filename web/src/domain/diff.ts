@@ -238,6 +238,9 @@ export interface HeuristicsDiffSummary {
   orphanResources: HeuristicsDiffMetric;
   maxBlastRadius: HeuristicsDiffMetric;
   totalFindings: HeuristicsDiffMetric;
+  singlePointsOfFailure?: HeuristicsDiffMetric;
+  hotShardRisks?: HeuristicsDiffMetric;
+  singleAzExposure?: HeuristicsDiffMetric;
 }
 
 function makeMetric(before: number, after: number): HeuristicsDiffMetric {
@@ -290,5 +293,17 @@ export function computeHeuristicsDelta(
     ),
     maxBlastRadius: makeMetric(computeMaxBlastRadius(base), computeMaxBlastRadius(target)),
     totalFindings: makeMetric(baseFindings.length, targetFindings.length),
+    singlePointsOfFailure: makeMetric(
+      countKind(baseFindings, "single_point_of_failure"),
+      countKind(targetFindings, "single_point_of_failure")
+    ),
+    hotShardRisks: makeMetric(
+      countKind(baseFindings, "hot_shard_risk"),
+      countKind(targetFindings, "hot_shard_risk")
+    ),
+    singleAzExposure: makeMetric(
+      countKind(baseFindings, "single_az_exposure"),
+      countKind(targetFindings, "single_az_exposure")
+    ),
   };
 }

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { getArchitecturePreset, resolveNodeArchetype } from "../domain/architecturePresets";
 import { computeBlastRadius, inferEdgeProtocol } from "../domain/blastRadius";
 import type { HeuristicsDiffMetric, HeuristicsDiffSummary } from "../domain/diff";
 import { getEdgeHealthStatus } from "../domain/edgeHealth";
@@ -11,6 +12,7 @@ import {
 import { getServiceActivityStatus } from "../domain/serviceStatus";
 import { safeExternalUrl } from "../domain/url";
 import { useScrollFades } from "../hooks/useScrollFades";
+import { ScalingZoneSection, SIM_PROFILE_BOUNDS } from "./ScalingZoneSection";
 import type {
   BoardComment,
   BoardStatus,
@@ -109,7 +111,7 @@ const DRAFT_CONTAINER_KINDS: DraftContainerKind[] = [
   "domain",
 ];
 
-const DRAFT_EDGE_KINDS: EdgeKind[] = ["http", "db", "cache", "queue", "depends_on"];
+const DRAFT_EDGE_KINDS: EdgeKind[] = ["http", "db", "cache", "queue", "replication", "depends_on"];
 
 const DRAFT_EDGE_DIRECTIONS: EdgeDirection[] = ["out", "in", "both"];
 
@@ -390,10 +392,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
         delete next[key];
       } else {
         const bounds: Record<NumericBaseSimKey, [number, number]> = {
-          capacityRps: [10, 50_000],
-          baseLatencyMs: [1, 10_000],
-          replicas: [1, 64],
-          cacheHitRate: [0, 0.99],
+          capacityRps: [SIM_PROFILE_BOUNDS.capacityRps[0], SIM_PROFILE_BOUNDS.capacityRps[1]],
+          baseLatencyMs: [SIM_PROFILE_BOUNDS.baseLatencyMs[0], SIM_PROFILE_BOUNDS.baseLatencyMs[1]],
+          replicas: [SIM_PROFILE_BOUNDS.replicas[0], SIM_PROFILE_BOUNDS.replicas[1]],
+          cacheHitRate: [SIM_PROFILE_BOUNDS.cacheHitRate[0], SIM_PROFILE_BOUNDS.cacheHitRate[1]],
         };
         const [min, max] = bounds[key];
         const clamped = Math.max(min, Math.min(max, value));
@@ -420,7 +422,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
               id={`aie-${idPrefix}-capacity-rps`}
               name="capacityRps"
               type="number"
-              min={1}
+              min={SIM_PROFILE_BOUNDS.capacityRps[0]}
+              max={SIM_PROFILE_BOUNDS.capacityRps[1]}
               step="any"
               style={fieldStyle}
               placeholder="auto"
@@ -434,7 +437,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
               id={`aie-${idPrefix}-base-latency`}
               name="baseLatencyMs"
               type="number"
-              min={0}
+              min={SIM_PROFILE_BOUNDS.baseLatencyMs[0]}
+              max={SIM_PROFILE_BOUNDS.baseLatencyMs[1]}
               step="any"
               style={fieldStyle}
               placeholder="auto"
@@ -456,7 +460,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
               id={`aie-${idPrefix}-replicas`}
               name="replicas"
               type="number"
-              min={1}
+              min={SIM_PROFILE_BOUNDS.replicas[0]}
+              max={SIM_PROFILE_BOUNDS.replicas[1]}
               step={1}
               style={fieldStyle}
               placeholder="1"
@@ -466,13 +471,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
           </label>
           {showCacheHitRate && (
             <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11 }}>
-              <span className="muted">Cache Hit Rate (0..1)</span>
+              <span className="muted">Cache Hit Rate (0..0.99)</span>
               <input
                 id={`aie-${idPrefix}-cache-hit-rate`}
                 name="cacheHitRate"
                 type="number"
-                min={0}
-                max={1}
+                min={SIM_PROFILE_BOUNDS.cacheHitRate[0]}
+                max={SIM_PROFILE_BOUNDS.cacheHitRate[1]}
                 step={0.05}
                 style={fieldStyle}
                 placeholder="0.8"
@@ -498,13 +503,31 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
       color: "var(--text)",
     };
 
+    const zoneSuggestions: string[] = [];
+    for (const c of activeBoard.addedContainers ?? []) {
+      if (c.zone?.trim()) zoneSuggestions.push(c.zone.trim());
+    }
+    for (const n of activeBoard.addedNodes) {
+      if (n.zone?.trim()) zoneSuggestions.push(n.zone.trim());
+    }
+
     if (selectedDraft.kind === "node") {
       const node = activeBoard.addedNodes.find((n) => n.id === selectedDraft.id);
       if (!node) return null;
+      const preset = getArchitecturePreset(node.presetId);
+      const parentContainer = node.containerId
+        ? (activeBoard.addedContainers ?? []).find((c) => c.id === node.containerId)
+        : undefined;
+      const parentKind =
+        parentContainer && parentContainer.kind !== "domain"
+          ? parentContainer.kind
+          : undefined;
+      const isDatastore =
+        resolveNodeArchetype(node.kind, parentKind, node.presetId) === "datastore";
       return wrapInspector(
         <div className="inspector-header">
           <div>
-            <span className="pill">Draft · {node.kind}</span>
+            <span className="pill">Draft · {preset ? preset.shortLabel : node.kind}</span>
             <h3>{node.name}</h3>
           </div>
           <button className="btn-icon" onClick={onClose} title="Hide Inspector">
@@ -568,6 +591,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
             onUpdateDraftNode?.(node.id, { simProfile }),
             "draft-node"
           )}
+          <ScalingZoneSection
+            selectionKey={`node:${node.id}`}
+            idPrefix="draft-node"
+            zone={node.zone}
+            simProfile={node.simProfile}
+            isDatastore={isDatastore}
+            zoneSuggestions={zoneSuggestions}
+            onZoneChange={(zone) => onUpdateDraftNode?.(node.id, { zone })}
+            onSimProfileChange={(simProfile) => onUpdateDraftNode?.(node.id, { simProfile })}
+          />
           {renderChaosActions(node.id)}
           <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
             {onDuplicateDraftNode && (
@@ -599,6 +632,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
     if (selectedDraft.kind === "container") {
       const cont = (activeBoard.addedContainers ?? []).find((c) => c.id === selectedDraft.id);
       if (!cont) return null;
+      const contKind = cont.kind !== "domain" ? cont.kind : undefined;
+      const isDatastore =
+        resolveNodeArchetype(cont.kind, contKind, cont.presetId) === "datastore";
       return wrapInspector(
         <div className="inspector-header">
           <div>
@@ -647,6 +683,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
             onUpdateDraftContainer?.(cont.id, { simProfile }),
             "draft-cont"
           )}
+          <ScalingZoneSection
+            selectionKey={`container:${cont.id}`}
+            idPrefix="draft-cont"
+            zone={cont.zone}
+            simProfile={cont.simProfile}
+            isDatastore={isDatastore}
+            zoneSuggestions={zoneSuggestions}
+            onZoneChange={(zone) => onUpdateDraftContainer?.(cont.id, { zone })}
+            onSimProfileChange={(simProfile) => onUpdateDraftContainer?.(cont.id, { simProfile })}
+          />
           {renderChaosActions(cont.id)}
           {onDeleteDraftItem && (
             <button
@@ -667,7 +713,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
       const edge = activeBoard.addedEdges.find((e) => e.id === selectedDraft.id);
       if (!edge) return null;
       const effectiveKind: EdgeKind = edge.kind ?? "http";
-      const effectiveSync = edge.sync ?? effectiveKind !== "queue";
+      const effectiveSync =
+        edge.sync ?? (effectiveKind !== "queue" && effectiveKind !== "replication");
       return wrapInspector(
         <div className="inspector-header">
           <div>
@@ -702,9 +749,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                   name="draftEdgeKind"
                   style={inputStyle}
                   value={effectiveKind}
-                  onChange={(e) =>
-                    onUpdateDraftEdge?.(edge.id, { kind: e.target.value as EdgeKind })
-                  }
+                  onChange={(e) => {
+                    const nextKind = e.target.value as EdgeKind;
+                    const patch: Partial<Omit<DraftEdge, "id">> = { kind: nextKind };
+                    if (nextKind === "replication" || nextKind === "queue") {
+                      patch.sync = false;
+                    } else if (effectiveKind === "replication" || effectiveKind === "queue") {
+                      patch.sync = true;
+                    }
+                    onUpdateDraftEdge?.(edge.id, patch);
+                  }}
                 >
                   {DRAFT_EDGE_KINDS.map((k) => (
                     <option key={k} value={k}>
@@ -785,6 +839,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                 />
               </label>
             </div>
+            {effectiveKind === "replication" && (
+              <span className="inspector-inline-hint">
+                Async by default; enable for sync quorum replication.
+              </span>
+            )}
           </div>
           {onDeleteDraftItem && (
             <button
@@ -850,6 +909,36 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
         { label: "Distributed Cycles", metric: diffHeuristicsDelta.distributedCycles },
         { label: "Orphan Topics / Queues", metric: diffHeuristicsDelta.orphanResources },
         { label: "Max Blast Radius", metric: diffHeuristicsDelta.maxBlastRadius },
+        ...(diffHeuristicsDelta.singlePointsOfFailure &&
+        (diffHeuristicsDelta.singlePointsOfFailure.before > 0 ||
+          diffHeuristicsDelta.singlePointsOfFailure.after > 0)
+          ? [
+              {
+                label: "Single Points of Failure",
+                metric: diffHeuristicsDelta.singlePointsOfFailure,
+              },
+            ]
+          : []),
+        ...(diffHeuristicsDelta.hotShardRisks &&
+        (diffHeuristicsDelta.hotShardRisks.before > 0 ||
+          diffHeuristicsDelta.hotShardRisks.after > 0)
+          ? [
+              {
+                label: "Hot Shard Risks",
+                metric: diffHeuristicsDelta.hotShardRisks,
+              },
+            ]
+          : []),
+        ...(diffHeuristicsDelta.singleAzExposure &&
+        (diffHeuristicsDelta.singleAzExposure.before > 0 ||
+          diffHeuristicsDelta.singleAzExposure.after > 0)
+          ? [
+              {
+                label: "Single-AZ Exposure",
+                metric: diffHeuristicsDelta.singleAzExposure,
+              },
+            ]
+          : []),
         { label: "Total Findings", metric: diffHeuristicsDelta.totalFindings },
       ];
       return wrapInspector(

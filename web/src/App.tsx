@@ -39,6 +39,11 @@ const TeamTopologiesPanel = React.lazy(() =>
 const TelemetryDrawer = React.lazy(() =>
   import("./components/TelemetryDrawer").then((m) => ({ default: m.TelemetryDrawer }))
 );
+import {
+  ARCHITECTURE_LAYER_LABELS,
+  ARCHITECTURE_PRESETS,
+  getArchitecturePreset,
+} from "./domain/architecturePresets";
 import type { CommandPaletteItem } from "./domain/commandPalette";
 import { loadLocalBoards, normalizeTeamInteractions, normalizeTeams } from "./domain/boardStorage";
 import { boardToTopology, isBlankBoardMode } from "./domain/boardTopology";
@@ -59,6 +64,7 @@ import {
   computeBreakingPointRps,
   createPinnedBaseline,
   extractBoardEdgeMeta,
+  extractBoardNodeMeta,
   extractBoardSimProfiles,
   findStressBreakingPoint,
   generateStressScenarios,
@@ -669,25 +675,31 @@ export const App: React.FC = () => {
     [activeDiff]
   );
 
-  const diffHeuristicsDelta = useMemo(
-    () => (activeDiff ? computeHeuristicsDelta(activeDiff.base, activeDiff.target) : null),
-    [activeDiff]
-  );
-
-  const diffBreakingPointDelta = useMemo(() => {
-    if (!activeDiff) return null;
-    const findBoardForRef = (refId: string): DraftOverlay | null => {
+  const findBoardForRef = useCallback(
+    (refId: string): DraftOverlay | null => {
       if (!refId.startsWith("board:")) return null;
       const bid = refId.slice("board:".length);
       return board.boards.find((b) => b.id === bid) ?? null;
-    };
+    },
+    [board.boards]
+  );
+
+  const diffHeuristicsDelta = useMemo(() => {
+    if (!activeDiff) return null;
+    const baseBoard = findBoardForRef(activeDiff.from.id);
+    const targetBoard = findBoardForRef(activeDiff.to.id);
+    return computeHeuristicsDelta(activeDiff.base, activeDiff.target, baseBoard, targetBoard);
+  }, [activeDiff, findBoardForRef]);
+
+  const diffBreakingPointDelta = useMemo(() => {
+    if (!activeDiff) return null;
     const baseBoard = findBoardForRef(activeDiff.from.id);
     const targetBoard = findBoardForRef(activeDiff.to.id);
     const before = computeBreakingPointRps(activeDiff.base, baseBoard);
     const after = computeBreakingPointRps(activeDiff.target, targetBoard);
     if (before === null && after === null) return null;
     return { before, after };
-  }, [activeDiff, board.boards]);
+  }, [activeDiff, findBoardForRef]);
 
   const effectiveTopology = mergedDiffView
     ? mergedDiffView.topology
@@ -759,6 +771,7 @@ export const App: React.FC = () => {
       },
       profileOverrides: extractBoardSimProfiles(activeDiff ? null : board.activeBoard),
       edgeMetaOverrides: extractBoardEdgeMeta(activeDiff ? null : board.activeBoard),
+      nodeMetaOverrides: extractBoardNodeMeta(activeDiff ? null : board.activeBoard),
     };
   }, [
     activeDiff,
@@ -942,13 +955,17 @@ export const App: React.FC = () => {
 
   const activeFindings = useMemo(() => {
     if (board.activeBoard && !activeDiff) {
-      return analyzeClientHeuristics(boardToTopology(board.activeBoard, topology));
+      return analyzeClientHeuristics(
+        boardToTopology(board.activeBoard, topology),
+        board.activeBoard
+      );
     }
     if (activeDiff) {
-      return analyzeClientHeuristics(activeDiff.target);
+      const targetBoard = findBoardForRef(activeDiff.to.id);
+      return analyzeClientHeuristics(activeDiff.target, targetBoard);
     }
     return findings;
-  }, [activeDiff, board.activeBoard, findings, topology]);
+  }, [activeDiff, board.activeBoard, findBoardForRef, findings, topology]);
 
   const domainSummaries = useMemo(
     () => extractDomains(effectiveTopology.services),
@@ -1743,6 +1760,44 @@ export const App: React.FC = () => {
 
   const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
     const items: CommandPaletteItem[] = [];
+    const presetItems: CommandPaletteItem[] = [];
+
+    if (!isReadOnly && board.activeBoard && !sharedView) {
+      for (const p of ARCHITECTURE_PRESETS) {
+        const cap = p.defaultSimProfile.capacityRps;
+        const formatCap =
+          cap !== undefined
+            ? cap >= 1000
+              ? cap % 1000 === 0
+                ? `${cap / 1000}k rps`
+                : `${(cap / 1000).toFixed(1)}k rps`
+              : `${cap} rps`
+            : "";
+        const replicas = p.defaultSimProfile.replicas ?? 1;
+        const shards = p.defaultSimProfile.shards ?? 1;
+        const metaParts = [ARCHITECTURE_LAYER_LABELS[p.layer]];
+        if (formatCap) metaParts.push(formatCap);
+        metaParts.push(`×${replicas}`);
+        if (shards > 1) metaParts.push(`${shards}sh`);
+        presetItems.push({
+          id: `preset:${p.id}`,
+          group: "preset",
+          label: `Add ${p.name}`,
+          subtitle: metaParts.join(" · "),
+          badge: p.shortLabel,
+          keywords: [p.shortLabel, p.layer, ...p.keywords],
+        });
+      }
+    }
+
+    const isEmptyStandaloneBoard =
+      isBlankBoard &&
+      (board.activeBoard?.addedNodes.length ?? 0) === 0 &&
+      (board.activeBoard?.addedContainers?.length ?? 0) === 0;
+
+    if (isEmptyStandaloneBoard && presetItems.length > 0) {
+      items.push(...presetItems);
+    }
 
     for (const svc of effectiveTopology.services) {
       const subtitle = [svc.domain, svc.owner].filter(Boolean).join(" · ") || svc.language || undefined;
@@ -1777,6 +1832,10 @@ export const App: React.FC = () => {
         subtitle: `${d.serviceCount} ${d.serviceCount === 1 ? "service" : "services"}`,
         keywords: ["domain", "namespace"],
       });
+    }
+
+    if (!isEmptyStandaloneBoard && presetItems.length > 0) {
+      items.push(...presetItems);
     }
 
     if (!isEmpty) {
@@ -1939,6 +1998,8 @@ export const App: React.FC = () => {
   }, [
     effectiveTopology,
     domainSummaries,
+    isReadOnly,
+    board.activeBoard,
     isEmpty,
     isBlankBoard,
     explorerOpen,
@@ -1997,6 +2058,20 @@ export const App: React.FC = () => {
         setActiveDomain(domainName);
         setSearch("");
         showToast(`Drilled into domain: ${domainName}`);
+        return;
+      }
+
+      if (item.group === "preset") {
+        const presetId = item.id.slice("preset:".length);
+        const preset = getArchitecturePreset(presetId);
+        const id = board.handleQuickAddPreset(presetId);
+        if (id && preset) {
+          setSelection(null);
+          setSelectedDraft({ kind: "node", id });
+          setInspectorOpen(true);
+          setCenterNodeRequest({ id, seq: Date.now() });
+          showToast(`Added ${preset.name}`);
+        }
         return;
       }
 
@@ -2578,6 +2653,7 @@ export const App: React.FC = () => {
                 )
               }
               onAddDraftNodeAt={board.handleAddDraftNodeAt}
+              onAddDraftPresetAt={board.handleAddPresetNodeAt}
               onAddDraftContainerAt={board.handleAddDraftContainerAt}
               onAddDraftNoteAt={board.handleAddDraftNoteAt}
               onRenameDraftNode={(id, name) =>

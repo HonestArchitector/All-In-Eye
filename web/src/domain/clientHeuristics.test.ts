@@ -537,4 +537,62 @@ describe("analyzeClientHeuristics", () => {
       0
     );
   });
+
+  it("QA-3: exempts a container whose resources are all replicas from SPOF", () => {
+    const board = makeBoard({
+      addedContainers: [
+        { id: "c:pg-rep", name: "PG Replica", kind: "postgres", x: 300, y: 0, w: 220, h: 120 },
+      ],
+      addedNodes: [
+        { id: "n:api", name: "API", kind: "service", x: 0, y: 0, simProfile: { replicas: 2 } },
+        {
+          id: "n:rep-tbl",
+          name: "orders_rep",
+          kind: "table",
+          containerId: "c:pg-rep",
+          x: 320,
+          y: 40,
+          simProfile: { replicas: 1, role: "replica" },
+        },
+      ],
+      addedEdges: [
+        { id: "e1", from: "n:api", to: "c:pg-rep", kind: "db", direction: "out" },
+      ],
+    });
+    const spofs = analyzeClientHeuristics(boardToTopology(board), board).filter(
+      (f) => f.kind === "single_point_of_failure"
+    );
+    assert.ok(!spofs.some((f) => f.nodeIds.includes("c:pg-rep")));
+  });
+
+  it("QA-4: single bidirectional edge between two leaf services does not flag either as SPOF", () => {
+    const board = makeBoard({
+      addedNodes: [
+        { id: "n:a", name: "Service A", kind: "service", x: 0, y: 0, simProfile: { replicas: 1 } },
+        { id: "n:b", name: "Service B", kind: "service", x: 240, y: 0, simProfile: { replicas: 1 } },
+      ],
+      addedEdges: [
+        { id: "e:ab", from: "n:a", to: "n:b", kind: "http", direction: "both" },
+      ],
+    });
+    const spofs = analyzeClientHeuristics(boardToTopology(board), board).filter(
+      (f) => f.kind === "single_point_of_failure"
+    );
+    assert.equal(spofs.length, 0);
+  });
+
+  it("QA-5: single container and child resource inheriting same zone are not double-counted for single_az_exposure", () => {
+    const board = makeBoard({
+      addedContainers: [
+        { id: "c:pg", name: "PG", kind: "postgres", zone: "AZ-1", x: 200, y: 0, w: 220, h: 120 },
+      ],
+      addedNodes: [
+        { id: "n:tbl", name: "orders", kind: "table", containerId: "c:pg", x: 220, y: 40 },
+      ],
+    });
+    const singleAz = analyzeClientHeuristics(boardToTopology(board), board).filter(
+      (f) => f.kind === "single_az_exposure"
+    );
+    assert.equal(singleAz.length, 0);
+  });
 });

@@ -4,7 +4,7 @@ import {
   type CommandPaletteGroup,
   type CommandPaletteItem,
 } from "../domain/commandPalette";
-import { ContainerIcon, SearchIcon, ServiceIcon } from "./Icons";
+import { ContainerIcon, LayersIcon, SearchIcon, ServiceIcon } from "./Icons";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -17,6 +17,7 @@ const GROUP_LABELS: Record<CommandPaletteGroup, string> = {
   service: "Services",
   resource: "Resources",
   domain: "Domains",
+  preset: "Add Component",
   action: "Commands",
 };
 
@@ -213,13 +214,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                         onClose();
                       }}
                     >
-                      <span className="cmdk-item-icon" aria-hidden="true">
+                      <span
+                        className={`cmdk-item-icon ${group === "preset" && !isActive ? "cmdk-item-icon-preset" : ""}`}
+                        aria-hidden="true"
+                      >
                         {group === "service" ? (
                           <ServiceIcon size={14} color={isActive ? "var(--accent)" : "var(--muted)"} />
                         ) : group === "resource" ? (
                           <ContainerIcon kind="other" size={14} color={isActive ? "var(--accent)" : "var(--muted)"} />
                         ) : group === "domain" ? (
                           <span className="cmdk-domain-dot" />
+                        ) : group === "preset" ? (
+                          <LayersIcon size={14} color={isActive ? "var(--accent)" : "currentColor"} />
                         ) : (
                           <span className="cmdk-action-glyph">&rsaquo;</span>
                         )}
@@ -227,11 +233,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                       <span className="cmdk-item-text">
                         <span className="cmdk-item-label">{item.label}</span>
                         {item.subtitle && (
-                          <span className="cmdk-item-subtitle">{item.subtitle}</span>
+                          <span className="cmdk-item-subtitle" title={item.subtitle}>
+                            {item.subtitle}
+                          </span>
                         )}
                       </span>
                       <span className="cmdk-item-meta">
-                        {item.badge && <span className="cmdk-badge">{item.badge}</span>}
+                        {item.badge && (
+                          <span
+                            className={`cmdk-badge ${group === "preset" ? "cmdk-badge-preset" : ""}`}
+                          >
+                            {item.badge}
+                          </span>
+                        )}
                         {item.shortcut && <kbd className="cmdk-kbd">{item.shortcut}</kbd>}
                       </span>
                     </button>

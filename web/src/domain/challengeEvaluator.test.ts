@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { BOARD_TEMPLATES } from "./boardTemplates.ts";
 import {
   evaluateArchitectureChallenge,
   formatChallengeResultForAI,
@@ -726,5 +727,51 @@ describe("evaluateArchitectureChallenge", () => {
     assert.equal(passRes.findingsDelta?.single_point_of_failure?.after, 0);
     assert.equal(passRes.findingsDelta?.hot_shard_risk?.after, 0);
     assert.equal(passRes.findingsDelta?.single_az_exposure?.after, 0);
+  });
+
+  it("multi-az-failover template survives mustSurviveChaosZones AZ-1 and AZ-2 at 400 RPS", () => {
+    const tpl = BOARD_TEMPLATES.find((t) => t.id === "multi-az-failover");
+    assert.ok(tpl, "multi-az-failover template should exist");
+    const built = tpl.build(80, 80, "qa");
+    const board = makeBoard({
+      addedContainers: built.containers,
+      addedNodes: built.nodes,
+      addedEdges: built.edges,
+    });
+
+    const scenario: StressScenario = {
+      id: "multi-az-chaos",
+      name: "Multi-AZ Outage",
+      description: "Verify AZ-1 and AZ-2 failover at 400 RPS",
+      kind: "spof_chaos",
+      entryNodeIds: [],
+      targetRps: 400,
+      readWriteRatio: 0.8,
+      coldStart: false,
+      retryStormEnabled: false,
+      chaos: { killedNodeIds: [], latencySpikeNodeIds: {} },
+    };
+
+    const challenge: ArchitectureChallenge = {
+      id: "ch-tpl-multi-az",
+      title: "Multi-AZ Template Check",
+      description: "Template must survive either AZ outage.",
+      mode: "stress-fix",
+      initialBoard: board,
+      stressScenarios: [scenario],
+      acceptanceCriteria: {
+        stressTestPass: {
+          scenarioId: "multi-az-chaos",
+          maxErrorRatePercent: 5,
+          mustSurviveChaosZones: ["AZ-1", "AZ-2"],
+        },
+      },
+      hints: [],
+    };
+
+    const res = evaluateArchitectureChallenge(board, challenge);
+    assert.equal(res.passed, true, JSON.stringify(res.checks));
+    assert.equal(res.checks.find((c) => c.id === "stressTestPass:chaosZone:AZ-1")?.passed, true);
+    assert.equal(res.checks.find((c) => c.id === "stressTestPass:chaosZone:AZ-2")?.passed, true);
   });
 });

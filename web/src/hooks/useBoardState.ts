@@ -12,6 +12,7 @@ import {
   applyBulkDeleteToBoard,
   applyBulkMoveToBoard,
 } from "../domain/boardInteractions";
+import { createDraftNodeFromPreset } from "../domain/architecturePresets";
 import {
   autoLayoutDraftOverlay,
   BOARD_TEMPLATES,
@@ -703,6 +704,42 @@ export function useBoardState({
     [updateActiveBoard]
   );
 
+  const handleAddPresetNodeAt = useCallback(
+    (presetId: string, x: number, y: number, containerId?: string): string | null => {
+      if (readOnly) return null;
+      const targetId = activeBoardIdRef.current;
+      const current = targetId ? boardsRef.current.find((b) => b.id === targetId) : undefined;
+      if (!current) return null;
+      const baseId = `draft:node:${Date.now()}`;
+      const existing = new Set(current.addedNodes.map((n) => n.id));
+      let id = baseId;
+      let suffix = 1;
+      while (existing.has(id)) {
+        id = `${baseId}-${suffix++}`;
+      }
+      const node = createDraftNodeFromPreset(presetId, { id, x, y, containerId });
+      if (!node) return null;
+      updateActiveBoard((prev) => ({
+        ...prev,
+        addedNodes: [...prev.addedNodes, node],
+      }));
+      return id;
+    },
+    [readOnly, updateActiveBoard]
+  );
+
+  const handleQuickAddPreset = useCallback(
+    (presetId: string): string | null => {
+      if (readOnly) return null;
+      const targetId = activeBoardIdRef.current;
+      const current = targetId ? boardsRef.current.find((b) => b.id === targetId) : undefined;
+      if (!current) return null;
+      const origin = findTemplateInsertOrigin(current) ?? { x: 160, y: 120 };
+      return handleAddPresetNodeAt(presetId, origin.x, origin.y);
+    },
+    [handleAddPresetNodeAt, readOnly]
+  );
+
   const handleAddDraftContainerAt = useCallback(
     (name: string, kind: DraftContainerKind, x: number, y: number) => {
       const id = `draft:cont:${Date.now()}`;
@@ -1177,6 +1214,8 @@ export function useBoardState({
     handleMoveNode,
     handleCommitMove,
     handleAddDraftNodeAt,
+    handleAddPresetNodeAt,
+    handleQuickAddPreset,
     handleAddDraftContainerAt,
     handleAddDraftNoteAt,
     handleSpawnAndConnect,

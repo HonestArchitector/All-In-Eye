@@ -630,7 +630,7 @@ function detectSinglePointsOfFailure(
   topo: Topology,
   _serviceMap: Map<string, Service>,
   _resourceMap: Map<string, Resource>,
-  _containerMap: Map<string, Container>,
+  containerMap: Map<string, Container>,
   _containerByResource: Map<string, Container>,
   board: DraftOverlay
 ): HeuristicFinding[] {
@@ -683,17 +683,28 @@ function detectSinglePointsOfFailure(
       continue;
     }
 
+    const container = containerMap.get(node.id);
+    if (
+      container &&
+      container.resources.length > 0 &&
+      container.resources.every((r) => nodeById.get(r.id)?.profile.role === "replica")
+    ) {
+      continue;
+    }
+
     const inSet = inNeighbors.get(node.id);
     const outSet = outNeighbors.get(node.id);
     const inCount = inSet?.size ?? 0;
     const outCount = outSet?.size ?? 0;
+    const distinctPeers = new Set([...(inSet ?? []), ...(outSet ?? [])]).size;
 
     const isSpof =
       ((node.archetype === "router" ||
         node.archetype === "broker" ||
         node.archetype === "datastore") &&
         inCount >= 1) ||
-      (node.archetype === "compute" && ((inCount >= 1 && outCount >= 1) || inCount >= 2));
+      (node.archetype === "compute" &&
+        ((inCount >= 1 && outCount >= 1 && distinctPeers >= 2) || inCount >= 2));
 
     if (!isSpof) continue;
 
@@ -777,10 +788,24 @@ function detectSingleAzExposure(
   _serviceMap: Map<string, Service>,
   _resourceMap: Map<string, Resource>,
   _containerMap: Map<string, Container>,
+  containerByResource: Map<string, Container>,
   board: DraftOverlay
 ): HeuristicFinding[] {
-  const { nodes } = collectEvaluableNodes(topo, board);
-  const zonedNodes = nodes.filter((n) => n.archetype !== "entry" && n.zone && n.zone.trim() !== "");
+  const { nodes, nodeById } = collectEvaluableNodes(topo, board);
+  const zonedNodes = nodes.filter((n) => {
+    if (n.archetype === "entry" || !n.zone || n.zone.trim() === "") return false;
+    const parentContainer = containerByResource.get(n.id);
+    if (parentContainer) {
+      const parentNode = nodeById.get(parentContainer.id);
+      if (
+        parentNode?.zone &&
+        parentNode.zone.trim().toUpperCase() === n.zone.trim().toUpperCase()
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
   if (zonedNodes.length < 2) return [];
 
   const uniqueZones = new Set<string>();
@@ -871,7 +896,14 @@ export function analyzeClientHeuristics(
             containerByResource,
             board
           ),
-          ...detectSingleAzExposure(topology, serviceMap, resourceMap, containerMap, board),
+          ...detectSingleAzExposure(
+            topology,
+            serviceMap,
+            resourceMap,
+            containerMap,
+            containerByResource,
+            board
+          ),
         ]
       : []),
   ];

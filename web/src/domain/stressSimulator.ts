@@ -383,7 +383,7 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
   const directedEdges = resolveDirectedEdges(topology, nodes, scenario.edgeMetaOverrides);
   const killedSet = new Set(scenario.chaos?.killedNodeIds ?? []);
   const killedZonesSet = new Set(
-    (scenario.chaos?.killedZones ?? []).map((z) => z.trim()).filter(Boolean)
+    (scenario.chaos?.killedZones ?? []).map((z) => z.trim().toUpperCase()).filter(Boolean)
   );
   const readWriteRatio = clamp(scenario.readWriteRatio, 0, 1);
 
@@ -417,7 +417,8 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
     readRpsMap.set(node.id, 0);
     writeRpsMap.set(node.id, 0);
     queueLagMap.set(node.id, 0);
-    if (node.zone && killedZonesSet.has(node.zone)) {
+    const normalizedZone = node.zone?.trim().toUpperCase();
+    if (normalizedZone && killedZonesSet.has(normalizedZone)) {
       killedSet.add(node.id);
       addReason(reasonsMap, node.id, "killed");
       addReason(reasonsMap, node.id, "az_outage");
@@ -593,60 +594,77 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
       dbRatio: number,
       onTarget?: (de: DirectedEdge) => void
     ): void => {
+      const sendToEdge = (de: DirectedEdge, rpsForTarget: number, ratioForTarget: number): void => {
+        onTarget?.(de);
+        const revisited = path.has(de.to);
+        const forwarded = revisited ? rpsForTarget * 0.5 : rpsForTarget;
+        addEdgeRps(de.edge.id, forwarded);
+        const nextPath = new Set(path);
+        nextPath.add(de.to);
+        if (!revisited) {
+          propagate(de.to, forwarded, ratioForTarget, depth + 1, nextPath);
+        } else {
+          incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
+        }
+      };
+
       const primaries = targets.filter((de) => nodes.get(de.to)?.profile.role !== "replica");
       const replicas = targets.filter((de) => nodes.get(de.to)?.profile.role === "replica");
       if (primaries.length > 0 && replicas.length > 0) {
         const dbRead = totalRps * dbRatio;
         const dbWrite = totalRps * (1 - dbRatio);
+        const healthyPrimaries = primaries.filter((de) => !killedSet.has(de.to));
         const healthyReplicas = replicas.filter((de) => !killedSet.has(de.to));
-        const readCount = primaries.length + healthyReplicas.length;
-        const readShare = readCount > 0 ? dbRead / readCount : 0;
-        const writeShare = dbWrite / primaries.length;
 
+        if (healthyPrimaries.length > 0) {
+          const readCount = healthyPrimaries.length + healthyReplicas.length;
+          const readShare = readCount > 0 ? dbRead / readCount : 0;
+          const writeShare = dbWrite / healthyPrimaries.length;
+
+          for (const de of healthyPrimaries) {
+            const targetTotal = writeShare + readShare;
+            const targetReadRatio = targetTotal > 0 ? readShare / targetTotal : 0;
+            sendToEdge(de, targetTotal, targetReadRatio);
+          }
+          for (const de of healthyReplicas) {
+            sendToEdge(de, readShare, 1);
+          }
+          return;
+        }
+
+        if (healthyReplicas.length > 0) {
+          const promoted = healthyReplicas[0];
+          addReason(reasonsMap, promoted.to, "failover_promoted");
+          const readShare = dbRead / healthyReplicas.length;
+
+          for (let i = 0; i < healthyReplicas.length; i += 1) {
+            const de = healthyReplicas[i];
+            const targetTotal = (i === 0 ? dbWrite : 0) + readShare;
+            const targetReadRatio = targetTotal > 0 ? readShare / targetTotal : 0;
+            sendToEdge(de, targetTotal, targetReadRatio);
+          }
+          return;
+        }
+
+        // Total outage: route writes + reads to primaries so errors cascade upstream.
+        const readShare = dbRead / primaries.length;
+        const writeShare = dbWrite / primaries.length;
         for (const de of primaries) {
-          onTarget?.(de);
           const targetTotal = writeShare + readShare;
           const targetReadRatio = targetTotal > 0 ? readShare / targetTotal : 0;
-          const revisited = path.has(de.to);
-          const forwarded = revisited ? targetTotal * 0.5 : targetTotal;
-          addEdgeRps(de.edge.id, forwarded);
-          const nextPath = new Set(path);
-          nextPath.add(de.to);
-          if (!revisited) {
-            propagate(de.to, forwarded, targetReadRatio, depth + 1, nextPath);
-          } else {
-            incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
-          }
-        }
-        for (const de of healthyReplicas) {
-          onTarget?.(de);
-          const revisited = path.has(de.to);
-          const forwarded = revisited ? readShare * 0.5 : readShare;
-          addEdgeRps(de.edge.id, forwarded);
-          const nextPath = new Set(path);
-          nextPath.add(de.to);
-          if (!revisited) {
-            propagate(de.to, forwarded, 1, depth + 1, nextPath);
-          } else {
-            incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
-          }
+          sendToEdge(de, targetTotal, targetReadRatio);
         }
         return;
       }
 
-      const perDbRps = totalRps / targets.length;
-      for (const de of targets) {
-        onTarget?.(de);
-        const revisited = path.has(de.to);
-        const forwarded = revisited ? perDbRps * 0.5 : perDbRps;
-        addEdgeRps(de.edge.id, forwarded);
-        const nextPath = new Set(path);
-        nextPath.add(de.to);
-        if (!revisited) {
-          propagate(de.to, forwarded, dbRatio, depth + 1, nextPath);
-        } else {
-          incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
-        }
+      const healthyTargets = targets.filter((de) => !killedSet.has(de.to));
+      const activeTargets =
+        healthyTargets.length > 0 && healthyTargets.length < targets.length
+          ? healthyTargets
+          : targets;
+      const perDbRps = totalRps / activeTargets.length;
+      for (const de of activeTargets) {
+        sendToEdge(de, perDbRps, dbRatio);
       }
     };
 

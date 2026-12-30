@@ -170,5 +170,91 @@ describe("computeTopologyDiff and computeHeuristicsDelta", () => {
     assert.equal(delta.distributedCycles.after, 0);
     assert.equal(delta.distributedCycles.delta, -1);
     assert.equal(delta.orphanResources.after, 0);
+    // Backward compatibility when boards are omitted: resilience metrics default to 0
+    assert.deepEqual(delta.singlePointsOfFailure, { before: 0, after: 0, delta: 0 });
+    assert.deepEqual(delta.hotShardRisks, { before: 0, after: 0, delta: 0 });
+    assert.deepEqual(delta.singleAzExposure, { before: 0, after: 0, delta: 0 });
+  });
+
+  it("QA-6: computes singlePointsOfFailure, hotShardRisks, and singleAzExposure when boards are passed", () => {
+    const riskyBoard: DraftOverlay = {
+      id: "risky",
+      name: "Risky",
+      mode: "standalone",
+      removedEdges: [],
+      addedContainers: [
+        { id: "c:pg", name: "PG", kind: "postgres", zone: "AZ-1", x: 300, y: 0, w: 220, h: 120 },
+      ],
+      addedNodes: [
+        { id: "n:client", name: "Client", kind: "service", presetId: "client", x: 0, y: 0 },
+        { id: "n:api", name: "API", kind: "service", zone: "AZ-1", x: 160, y: 0, simProfile: { replicas: 1 } },
+        {
+          id: "n:tbl",
+          name: "orders",
+          kind: "table",
+          containerId: "c:pg",
+          x: 320,
+          y: 40,
+          simProfile: { replicas: 1, shards: 4, hotShardSkew: 0.8 },
+        },
+      ],
+      addedEdges: [
+        { id: "e1", from: "n:client", to: "n:api", kind: "http", direction: "out" },
+        { id: "e2", from: "n:api", to: "n:tbl", kind: "db", direction: "out" },
+      ],
+      notes: [],
+    };
+
+    const hardenedBoard: DraftOverlay = {
+      id: "hardened",
+      name: "Hardened",
+      mode: "standalone",
+      removedEdges: [],
+      addedContainers: [
+        { id: "c:pg1", name: "PG AZ-1", kind: "postgres", zone: "AZ-1", x: 300, y: 0, w: 220, h: 120 },
+        { id: "c:pg2", name: "PG AZ-2", kind: "postgres", zone: "AZ-2", x: 300, y: 160, w: 220, h: 120 },
+      ],
+      addedNodes: [
+        { id: "n:client", name: "Client", kind: "service", presetId: "client", x: 0, y: 0 },
+        { id: "n:api", name: "API", kind: "service", zone: "AZ-1", x: 160, y: 0, simProfile: { replicas: 2 } },
+        {
+          id: "n:tbl",
+          name: "orders",
+          kind: "table",
+          containerId: "c:pg1",
+          x: 320,
+          y: 40,
+          simProfile: { replicas: 2, shards: 4, hotShardSkew: 0.3 },
+        },
+        {
+          id: "n:tbl-rep",
+          name: "orders_rep",
+          kind: "table",
+          containerId: "c:pg2",
+          x: 320,
+          y: 200,
+          simProfile: { replicas: 2, role: "replica" },
+        },
+      ],
+      addedEdges: [
+        { id: "e1", from: "n:client", to: "n:api", kind: "http", direction: "out" },
+        { id: "e2", from: "n:api", to: "n:tbl", kind: "db", direction: "out" },
+        { id: "e3", from: "n:tbl", to: "n:tbl-rep", kind: "replication", direction: "out" },
+      ],
+      notes: [],
+    };
+
+    const delta = computeHeuristicsDelta(
+      boardToTopology(riskyBoard),
+      boardToTopology(hardenedBoard),
+      riskyBoard,
+      hardenedBoard
+    );
+
+    assert.equal(delta.singlePointsOfFailure?.before, 2);
+    assert.equal(delta.singlePointsOfFailure?.after, 0);
+    assert.equal(delta.singlePointsOfFailure?.delta, -2);
+    assert.deepEqual(delta.hotShardRisks, { before: 1, after: 0, delta: -1 });
+    assert.deepEqual(delta.singleAzExposure, { before: 1, after: 0, delta: -1 });
   });
 });

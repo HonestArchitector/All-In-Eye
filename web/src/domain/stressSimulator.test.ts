@@ -653,4 +653,157 @@ describe("stressSimulator", () => {
     assert.deepEqual(meta["n:tbl"], { zone: "AZ-1" });
     assert.deepEqual(meta["n:rep"], { zone: "AZ-2" });
   });
+
+  it("QA-2: killedZones matching is case-insensitive and trimmed", () => {
+    const topo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:lb", name: "lb", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:a1", name: "api-az1", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:a2", name: "api-az2", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [],
+      edges: [
+        { id: "e1", from: "svc:lb", to: "svc:a1", kind: "http", direction: "out", count: 1, source: "manual" },
+        { id: "e2", from: "svc:lb", to: "svc:a2", kind: "http", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+
+    const report = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:lb"],
+        targetRps: 400,
+        nodeMetaOverrides: {
+          "svc:lb": { presetId: "load-balancer" },
+          "svc:a1": { zone: " AZ-1 " },
+          "svc:a2": { zone: "az-2" },
+        },
+        profileOverrides: {
+          "svc:a1": { capacityRps: 1000, replicas: 1 },
+          "svc:a2": { capacityRps: 1000, replicas: 1 },
+        },
+        chaos: { killedNodeIds: [], killedZones: ["az-1"], latencySpikeNodeIds: {} },
+      })
+    );
+
+    assert.equal(report.nodeMetrics["svc:a1"].status, "killed");
+    assert.ok(report.nodeMetrics["svc:a1"].reasons.includes("az_outage"));
+    assert.equal(report.nodeMetrics["svc:a2"].status, "healthy");
+    assert.equal(report.nodeMetrics["svc:a2"].incomingRps, 400);
+    assert.equal(report.nodeMetrics["svc:lb"].status, "healthy");
+  });
+
+  it("QA-1: primary+replica automatic failover promotes replica, cascades on total outage, and fails over active-active primaries", () => {
+    const splitTopo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:api", name: "api", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [
+        {
+          id: "cont:pg",
+          name: "postgres",
+          kind: "postgres",
+          resources: [
+            { id: "res:p1", containerId: "cont:pg", name: "primary_1", kind: "table" },
+            { id: "res:r1", containerId: "cont:pg", name: "replica_1", kind: "table" },
+          ],
+        },
+      ],
+      edges: [
+        { id: "e:p1", from: "svc:api", to: "res:p1", kind: "db", direction: "out", count: 1, source: "manual" },
+        { id: "e:r1", from: "svc:api", to: "res:r1", kind: "db", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+
+    const splitProfiles = {
+      "svc:api": { capacityRps: 2000, replicas: 1 },
+      "res:p1": { capacityRps: 1000, replicas: 1, role: "primary" as const },
+      "res:r1": { capacityRps: 1000, replicas: 1, role: "replica" as const },
+    };
+
+    // Primary killed -> replica promoted, 0% error on API and promoted replica
+    const promoted = runStressTest(
+      splitTopo,
+      baseScenario({
+        targetRps: 400,
+        readWriteRatio: 0.75,
+        profileOverrides: splitProfiles,
+        chaos: { killedNodeIds: ["res:p1"], latencySpikeNodeIds: {} },
+      })
+    );
+    assert.equal(promoted.nodeMetrics["res:p1"].status, "killed");
+    assert.equal(promoted.nodeMetrics["res:p1"].incomingRps, 0);
+    assert.equal(promoted.nodeMetrics["res:r1"].status, "healthy");
+    assert.equal(promoted.nodeMetrics["res:r1"].incomingRps, 400);
+    assert.ok(promoted.nodeMetrics["res:r1"].reasons.includes("failover_promoted"));
+    assert.equal(promoted.nodeMetrics["svc:api"].errorRate, 0);
+    assert.equal(promoted.nodeMetrics["svc:api"].status, "healthy");
+
+    // Both primary and replica killed -> total outage cascades 100% error to API
+    const totalOutage = runStressTest(
+      splitTopo,
+      baseScenario({
+        targetRps: 400,
+        readWriteRatio: 0.75,
+        profileOverrides: splitProfiles,
+        chaos: { killedNodeIds: ["res:p1", "res:r1"], latencySpikeNodeIds: {} },
+      })
+    );
+    assert.equal(totalOutage.nodeMetrics["res:p1"].status, "killed");
+    assert.equal(totalOutage.nodeMetrics["res:r1"].status, "killed");
+    assert.equal(totalOutage.nodeMetrics["svc:api"].errorRate, 100);
+    assert.equal(totalOutage.overallStatus, "critical");
+
+    // Active-active peer failover with cache + 2 primaries (fallback branch of forwardDbEdges)
+    const activeActiveTopo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:api", name: "api", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [
+        {
+          id: "cont:redis",
+          name: "redis",
+          kind: "redis",
+          resources: [{ id: "res:cache", containerId: "cont:redis", name: "cache", kind: "cache" }],
+        },
+        {
+          id: "cont:pg",
+          name: "postgres",
+          kind: "postgres",
+          resources: [
+            { id: "res:p1", containerId: "cont:pg", name: "primary_1", kind: "table" },
+            { id: "res:p2", containerId: "cont:pg", name: "primary_2", kind: "table" },
+          ],
+        },
+      ],
+      edges: [
+        { id: "e:cache", from: "svc:api", to: "res:cache", kind: "cache", direction: "out", count: 1, source: "manual" },
+        { id: "e:p1", from: "svc:api", to: "res:p1", kind: "db", direction: "out", count: 1, source: "manual" },
+        { id: "e:p2", from: "svc:api", to: "res:p2", kind: "db", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+
+    const peerFailover = runStressTest(
+      activeActiveTopo,
+      baseScenario({
+        targetRps: 500,
+        readWriteRatio: 0.5,
+        profileOverrides: {
+          "svc:api": { capacityRps: 2000, replicas: 1 },
+          "res:cache": { capacityRps: 5000, replicas: 1, cacheHitRate: 0.8 },
+          "res:p1": { capacityRps: 1000, replicas: 1, role: "primary" as const },
+          "res:p2": { capacityRps: 1000, replicas: 1, role: "primary" as const },
+        },
+        chaos: { killedNodeIds: ["res:p1"], latencySpikeNodeIds: {} },
+      })
+    );
+    assert.equal(peerFailover.nodeMetrics["res:p1"].status, "killed");
+    assert.equal(peerFailover.nodeMetrics["res:p1"].incomingRps, 0);
+    assert.equal(peerFailover.nodeMetrics["res:p2"].status, "healthy");
+    assert.equal(peerFailover.nodeMetrics["res:p2"].incomingRps, 300);
+    assert.equal(peerFailover.nodeMetrics["svc:api"].errorRate, 0);
+  });
 });

@@ -1,4 +1,4 @@
-import type { Container, Edge, Service, Topology } from "./types";
+import type { Container, Edge, Service, Topology } from "./types.ts";
 
 export interface FocusTarget {
   type: "service" | "resource";

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { getArchitecturePreset } from "../domain/architecturePresets";
 import { sanitizeColorToken } from "../domain/boardStorage";
 import {
   computeMinContainerSize,
@@ -54,7 +55,12 @@ import {
   type WorldBounds,
 } from "../layout/viewport";
 import { ATLAS_THEME_TOKENS } from "../theme/tokens";
-import { BoardToolPalette, type BoardEditorTool } from "./BoardToolPalette";
+import {
+  BoardToolPalette,
+  getFilteredPresetGroups,
+  getFilteredTemplates,
+  type BoardEditorTool,
+} from "./BoardToolPalette";
 import { DraftToolbar } from "./DraftToolbar";
 import { FitScreenIcon, MinusIcon, PlusIcon, SvgContainerGlyph, SvgResourceGlyph } from "./Icons";
 import type { Selection } from "./InspectorPanel";
@@ -101,6 +107,7 @@ interface AtlasCanvasProps {
   onMoveDraftNote: (id: string, pos: NodePosition) => void;
   onMoveDraftContainer?: (id: string, pos: NodePosition) => void;
   onAddDraftNodeAt?: (name: string, kind: DraftNode["kind"], x: number, y: number, containerId?: string) => void;
+  onAddDraftPresetAt?: (presetId: string, x: number, y: number, containerId?: string) => void;
   onAddDraftContainerAt?: (name: string, kind: DraftContainerKind, x: number, y: number) => void;
   onAddDraftNoteAt?: (text: string, x: number, y: number) => void;
   onRenameDraftNode?: (id: string, name: string) => void;
@@ -223,6 +230,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
   onMoveDraftNote,
   onMoveDraftContainer,
   onAddDraftNodeAt,
+  onAddDraftPresetAt,
   onAddDraftContainerAt,
   onAddDraftNoteAt,
   onRenameDraftNode,
@@ -305,6 +313,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [activeTool, setActiveTool] = useState<BoardEditorTool>("select");
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [presetsOpen, setPresetsOpen] = useState(false);
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [containerKind, setContainerKind] = useState<DraftContainerKind>("postgres");
   const [resourceKind, setResourceKind] = useState<Exclude<DraftNode["kind"], "service">>("table");
   const [hideResolvedPins, setHideResolvedPins] = useState(false);
@@ -395,6 +405,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
     if ((currStress && !prev.stress) || (currTeams && !prev.teams)) {
       setActiveTool("select");
       setTemplatesOpen(false);
+      setPresetsOpen(false);
     }
     prevOverlayModesRef.current = { stress: currStress, teams: currTeams };
   }, [stressReport, teamsEnabled]);
@@ -516,6 +527,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
       if (e.key === "Escape") {
         setActiveTool("select");
         setTemplatesOpen(false);
+        setPresetsOpen(false);
         setSelectedDraft(null);
         setInlineEdit(null);
         setConnectPreview(null);
@@ -588,7 +600,16 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
           setActiveTool("note");
           break;
         case "t":
-          setTemplatesOpen((v) => !v);
+          if (getFilteredTemplates(allowedPalette).length > 0) {
+            setPresetsOpen(false);
+            setTemplatesOpen((v) => !v);
+          }
+          break;
+        case "p":
+          if (getFilteredPresetGroups(allowedPalette).length > 0) {
+            setTemplatesOpen(false);
+            setPresetsOpen((v) => !v);
+          }
           break;
       }
     };
@@ -1546,8 +1567,10 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
       onAddDraftNodeAt?.("New Service", "service", sx, sy);
       setActiveTool("select");
     } else if (tool === "resource") {
-      const containerHit = (draft.addedContainers ?? []).find(
-        (c) => worldX >= c.x && worldX <= c.x + c.w && worldY >= c.y && worldY <= c.y + c.h
+      const containerHit = findContainingDraftContainer(
+        worldX,
+        worldY,
+        draft.addedContainers ?? []
       );
       const labelMap: Record<Exclude<DraftNode["kind"], "service">, string> = {
         table: "new_table",
@@ -1558,6 +1581,14 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
         database: "new_db",
       };
       onAddDraftNodeAt?.(labelMap[resourceKind], resourceKind, sx, sy, containerHit?.id);
+      setActiveTool("select");
+    } else if (tool === "preset" && activePresetId) {
+      const preset = getArchitecturePreset(activePresetId);
+      const containerHit =
+        preset?.nodeKind !== "service"
+          ? findContainingDraftContainer(worldX, worldY, draft.addedContainers ?? [])
+          : undefined;
+      onAddDraftPresetAt?.(activePresetId, sx, sy, containerHit?.id);
       setActiveTool("select");
     } else if (tool === "container") {
       const names: Record<DraftContainerKind, string> = {
@@ -2230,13 +2261,46 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
           onDeleteUserTemplate={onDeleteUserTemplate}
           canSaveTemplate={(draft.addedNodes.length > 0 || (draft.addedContainers?.length ?? 0) > 0)}
           templatesOpen={templatesOpen}
-          onToggleTemplates={() => setTemplatesOpen((v) => !v)}
+          onToggleTemplates={() => {
+            setPresetsOpen(false);
+            setTemplatesOpen((v) => !v);
+          }}
+          activePresetId={activePresetId}
+          onSelectPreset={(presetId) => setActivePresetId(presetId)}
+          presetsOpen={presetsOpen}
+          onTogglePresets={() => {
+            setTemplatesOpen(false);
+            setPresetsOpen((v) => !v);
+          }}
           canComment={canComment}
           commentOnly={readOnly && canComment}
           shifted={explorerOpen}
           allowedPalette={allowedPalette}
         />
       )}
+
+      {!readOnly && activeTool === "preset" && activePresetId && (() => {
+        const armedPreset = getArchitecturePreset(activePresetId);
+        if (!armedPreset) return null;
+        const centerLeft =
+          safeInsets.left !== safeInsets.right
+            ? `calc(50% + ${(safeInsets.left - safeInsets.right) / 2}px)`
+            : undefined;
+        const maxChipWidth = `calc(100% - ${Math.max(140, safeInsets.left + safeInsets.right + 24)}px)`;
+        return (
+          <div
+            className="preset-armed-chip"
+            role="status"
+            aria-live="polite"
+            style={{ left: centerLeft, maxWidth: maxChipWidth }}
+          >
+            <span className="preset-armed-dot" aria-hidden="true" />
+            <span>
+              Placing: <strong>{armedPreset.name}</strong> ({armedPreset.shortLabel}) · Click canvas · Esc to cancel
+            </span>
+          </div>
+        );
+      })()}
 
       {!readOnly &&
         layout.services.length === 0 &&
@@ -2259,7 +2323,10 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => setTemplatesOpen(true)}
+                onClick={() => {
+                  setPresetsOpen(false);
+                  setTemplatesOpen(true);
+                }}
               >
                 Pattern Templates (T)
               </button>
