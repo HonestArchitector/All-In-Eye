@@ -704,6 +704,11 @@ export interface StressEdgeMeta {
   timeoutMs?: number;
 }
 
+export interface StressNodeMeta {
+  presetId?: string;
+  zone?: string;
+}
+
 export interface StressScenario {
   id: string;
   name: string;
@@ -717,6 +722,7 @@ export interface StressScenario {
   chaos: StressChaosConfig;
   profileOverrides?: Record<string, NodeSimProfile>;
   edgeMetaOverrides?: Record<string, StressEdgeMeta>;
+  nodeMetaOverrides?: Record<string, StressNodeMeta>;
 }
 
 export type StressNodeStatus = "healthy" | "degraded" | "critical" | "killed";
@@ -755,6 +761,7 @@ export type StressBottleneckCause =
   | "killed"
   | "write_heavy"
   | "cold_start"
+  | "hot_shard"
   | "retry_storm"
   | "consumer_lag"
   | "timeout_breach"

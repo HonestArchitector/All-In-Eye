@@ -3,13 +3,14 @@ import { describe, it } from "node:test";
 import {
   computeStressBaselineDelta,
   createPinnedBaseline,
+  extractBoardNodeMeta,
   formatStressBriefForAI,
   generateStressScenarios,
   findStressBreakingPoint,
   runStressRampUp,
   runStressTest,
 } from "./stressSimulator.ts";
-import type { StressScenario, Topology } from "./types.ts";
+import type { DraftOverlay, StressScenario, Topology } from "./types.ts";
 
 function makeCacheDbTopology(): Topology {
   return {
@@ -367,5 +368,289 @@ describe("stressSimulator", () => {
     assert.equal(maskedRegression.verdict, "regressed");
     assert.equal(maskedRegression.breakingPointDelta, 2);
     assert.ok(maskedRegression.errorRateDelta > 0 || maskedRegression.p95DeltaMs > 0);
+  });
+
+  it("CDN inline edge_cache offloads reads when warm and hits origin on coldStart", () => {
+    const topo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:client", name: "client", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:cdn", name: "cdn", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:origin", name: "origin", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [],
+      edges: [
+        { id: "e1", from: "svc:client", to: "svc:cdn", kind: "http", direction: "out", count: 1, source: "manual" },
+        { id: "e2", from: "svc:cdn", to: "svc:origin", kind: "http", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+    const meta = {
+      "svc:client": { presetId: "client" },
+      "svc:cdn": { presetId: "cdn" },
+    };
+    const profiles = {
+      "svc:cdn": { cacheHitRate: 0.85 },
+      "svc:origin": { capacityRps: 400, replicas: 1, baseLatencyMs: 20 },
+    };
+
+    const warm = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:client"],
+        targetRps: 1000,
+        readWriteRatio: 0.9,
+        coldStart: false,
+        nodeMetaOverrides: meta,
+        profileOverrides: profiles,
+      })
+    );
+    assert.equal(warm.nodeMetrics["svc:origin"].status, "healthy");
+    assert.ok(warm.nodeMetrics["svc:origin"].incomingRps < 260, `Expected < 260 RPS, got ${warm.nodeMetrics["svc:origin"].incomingRps}`);
+
+    const cold = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:client"],
+        targetRps: 1000,
+        readWriteRatio: 0.9,
+        coldStart: true,
+        nodeMetaOverrides: meta,
+        profileOverrides: profiles,
+      })
+    );
+    assert.equal(cold.nodeMetrics["svc:origin"].status, "critical");
+    assert.ok(cold.nodeMetrics["svc:origin"].incomingRps > 900);
+    assert.equal(cold.firstBottleneck?.causeCode, "cold_start");
+  });
+
+  it("Load Balancer splits traffic evenly and fails over when 1 of 2 targets is killed", () => {
+    const topo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:lb", name: "lb", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:api1", name: "api-1", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:api2", name: "api-2", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [],
+      edges: [
+        { id: "e1", from: "svc:lb", to: "svc:api1", kind: "http", direction: "out", count: 1, source: "manual" },
+        { id: "e2", from: "svc:lb", to: "svc:api2", kind: "http", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+    const meta = { "svc:lb": { presetId: "load-balancer" } };
+    const profiles = {
+      "svc:api1": { capacityRps: 1200, replicas: 1 },
+      "svc:api2": { capacityRps: 1200, replicas: 1 },
+    };
+
+    const healthy = runStressTest(
+      topo,
+      baseScenario({ entryNodeIds: ["svc:lb"], targetRps: 800, nodeMetaOverrides: meta, profileOverrides: profiles })
+    );
+    assert.equal(healthy.nodeMetrics["svc:api1"].incomingRps, 400);
+    assert.equal(healthy.nodeMetrics["svc:api2"].incomingRps, 400);
+    assert.equal(healthy.nodeMetrics["svc:lb"].status, "healthy");
+
+    const oneDown = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:lb"],
+        targetRps: 800,
+        nodeMetaOverrides: meta,
+        profileOverrides: profiles,
+        chaos: { killedNodeIds: ["svc:api2"], latencySpikeNodeIds: {} },
+      })
+    );
+    assert.equal(oneDown.nodeMetrics["svc:api1"].incomingRps, 800);
+    assert.equal(oneDown.nodeMetrics["svc:api2"].status, "killed");
+    assert.equal(oneDown.nodeMetrics["svc:lb"].errorRate, 0);
+    assert.equal(oneDown.nodeMetrics["svc:lb"].status, "healthy");
+
+    const bothDown = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:lb"],
+        targetRps: 800,
+        nodeMetaOverrides: meta,
+        profileOverrides: profiles,
+        chaos: { killedNodeIds: ["svc:api1", "svc:api2"], latencySpikeNodeIds: {} },
+      })
+    );
+    assert.equal(bothDown.nodeMetrics["svc:lb"].errorRate, 100);
+    assert.equal(bothDown.nodeMetrics["svc:lb"].status, "critical");
+  });
+
+  it("Primary -> Read Replica splits reads, fails over back to primary, and still saturates on write-heavy", () => {
+    const topo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:api", name: "api", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [
+        {
+          id: "cont:pg",
+          name: "postgres",
+          kind: "postgres",
+          resources: [
+            { id: "res:primary", containerId: "cont:pg", name: "orders_primary", kind: "database" },
+            { id: "res:replica", containerId: "cont:pg", name: "orders_replica", kind: "database" },
+          ],
+        },
+      ],
+      edges: [
+        { id: "e:db", from: "svc:api", to: "res:primary", kind: "db", direction: "out", count: 1, source: "manual" },
+        { id: "e:repl", from: "res:primary", to: "res:replica", kind: "replication", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+    const profiles = {
+      "svc:api": { capacityRps: 2000, replicas: 1 },
+      "res:primary": { capacityRps: 450, replicas: 1, role: "primary" as const },
+      "res:replica": { capacityRps: 450, replicas: 1, role: "replica" as const },
+    };
+
+    const readHeavy = runStressTest(
+      topo,
+      baseScenario({ targetRps: 600, readWriteRatio: 0.9, profileOverrides: profiles })
+    );
+    assert.equal(readHeavy.nodeMetrics["res:primary"].status, "healthy");
+    assert.equal(readHeavy.nodeMetrics["res:replica"].status, "healthy");
+    assert.equal(readHeavy.nodeMetrics["res:primary"].incomingRps, 330);
+    assert.equal(readHeavy.nodeMetrics["res:replica"].incomingRps, 330);
+
+    const replicaDown = runStressTest(
+      topo,
+      baseScenario({
+        targetRps: 600,
+        readWriteRatio: 0.9,
+        profileOverrides: profiles,
+        chaos: { killedNodeIds: ["res:replica"], latencySpikeNodeIds: {} },
+      })
+    );
+    assert.equal(replicaDown.nodeMetrics["res:replica"].status, "killed");
+    assert.equal(replicaDown.nodeMetrics["res:primary"].incomingRps, 600);
+    assert.ok(replicaDown.nodeMetrics["res:primary"].errorRate < 100);
+    assert.equal(replicaDown.nodeMetrics["res:primary"].status, "critical");
+
+    const writeHeavy = runStressTest(
+      topo,
+      baseScenario({ targetRps: 600, readWriteRatio: 0.1, profileOverrides: profiles })
+    );
+    assert.equal(writeHeavy.nodeMetrics["res:primary"].status, "critical");
+    assert.ok(writeHeavy.nodeMetrics["res:primary"].incomingRps > 500);
+  });
+
+  it("Sharding scales total capacity while hotShardSkew flags hot_shard bottleneck", () => {
+    const topo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:api", name: "api", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [
+        {
+          id: "cont:pg",
+          name: "postgres",
+          kind: "postgres",
+          resources: [{ id: "res:db", containerId: "cont:pg", name: "events", kind: "database" }],
+        },
+      ],
+      edges: [
+        { id: "e:db", from: "svc:api", to: "res:db", kind: "db", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+
+    const uniform = runStressTest(
+      topo,
+      baseScenario({
+        targetRps: 800,
+        readWriteRatio: 0.8,
+        profileOverrides: {
+          "svc:api": { capacityRps: 2000, replicas: 1 },
+          "res:db": { capacityRps: 400, replicas: 1, shards: 4, hotShardSkew: 0 },
+        },
+      })
+    );
+    assert.equal(uniform.nodeMetrics["res:db"].effectiveCapacityRps, 1600);
+    assert.equal(uniform.nodeMetrics["res:db"].utilization, 0.5);
+    assert.equal(uniform.nodeMetrics["res:db"].status, "healthy");
+
+    const skewed = runStressTest(
+      topo,
+      baseScenario({
+        targetRps: 800,
+        readWriteRatio: 0.8,
+        profileOverrides: {
+          "svc:api": { capacityRps: 2000, replicas: 1 },
+          "res:db": { capacityRps: 400, replicas: 1, shards: 4, hotShardSkew: 0.7 },
+        },
+      })
+    );
+    assert.equal(skewed.nodeMetrics["res:db"].status, "critical");
+    assert.ok(skewed.nodeMetrics["res:db"].reasons.includes("hot_shard_skew"));
+    assert.equal(skewed.firstBottleneck?.causeCode, "hot_shard");
+    assert.equal(skewed.nodeMetrics["res:db"].utilization, 1.4);
+  });
+
+  it("Chaos Kill AZ kills all nodes in the targeted zone while other AZ survives", () => {
+    const topo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:lb", name: "lb", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:a1", name: "api-az1", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:a2", name: "api-az2", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [],
+      edges: [
+        { id: "e1", from: "svc:lb", to: "svc:a1", kind: "http", direction: "out", count: 1, source: "manual" },
+        { id: "e2", from: "svc:lb", to: "svc:a2", kind: "http", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+
+    const report = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:lb"],
+        targetRps: 600,
+        nodeMetaOverrides: {
+          "svc:lb": { presetId: "load-balancer" },
+          "svc:a1": { zone: "AZ-1" },
+          "svc:a2": { zone: "AZ-2" },
+        },
+        profileOverrides: {
+          "svc:a1": { capacityRps: 1000, replicas: 1 },
+          "svc:a2": { capacityRps: 1000, replicas: 1 },
+        },
+        chaos: { killedNodeIds: [], killedZones: ["AZ-1"], latencySpikeNodeIds: {} },
+      })
+    );
+
+    assert.equal(report.nodeMetrics["svc:a1"].status, "killed");
+    assert.ok(report.nodeMetrics["svc:a1"].reasons.includes("az_outage"));
+    assert.equal(report.nodeMetrics["svc:a2"].status, "healthy");
+    assert.equal(report.nodeMetrics["svc:a2"].incomingRps, 600);
+    assert.equal(report.nodeMetrics["svc:lb"].status, "healthy");
+    assert.equal(report.firstBottleneck?.nodeId, "svc:a1");
+  });
+
+  it("extractBoardNodeMeta extracts presetId/zone and inherits container zone", () => {
+    const board: DraftOverlay = {
+      id: "b1",
+      name: "Multi-AZ",
+      addedContainers: [
+        { id: "c:pg", name: "pg-cluster", kind: "postgres", zone: "AZ-1" },
+      ],
+      addedNodes: [
+        { id: "n:cdn", name: "CDN", kind: "cache", presetId: "cdn", zone: "edge" },
+        { id: "n:tbl", name: "orders", kind: "database", containerId: "c:pg" },
+        { id: "n:rep", name: "orders_rep", kind: "database", containerId: "c:pg", zone: "AZ-2" },
+      ],
+      addedEdges: [],
+      removedNodeIds: [],
+      removedEdgeIds: [],
+    };
+    const meta = extractBoardNodeMeta(board);
+    assert.deepEqual(meta["c:pg"], { zone: "AZ-1" });
+    assert.deepEqual(meta["n:cdn"], { presetId: "cdn", zone: "edge" });
+    assert.deepEqual(meta["n:tbl"], { zone: "AZ-1" });
+    assert.deepEqual(meta["n:rep"], { zone: "AZ-2" });
   });
 });

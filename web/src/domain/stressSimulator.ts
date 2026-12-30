@@ -1,8 +1,10 @@
+import { resolveNodeArchetype } from "./architecturePresets.ts";
 import { computeBlastRadius } from "./blastRadius.ts";
 import { analyzeClientHeuristics } from "./clientHeuristics.ts";
 import {
   clamp,
   extractBoardEdgeMeta,
+  extractBoardNodeMeta,
   extractBoardSimProfiles,
   isBrokerKind,
   isCacheKind,
@@ -16,12 +18,14 @@ import type {
   DraftOverlay,
   Edge,
   EdgeKind,
+  NodeArchetype,
   NodeSimProfile,
   ResourceKind,
   StressBottleneck,
   StressBottleneckCause,
   StressEdgeMeta,
   StressEdgeMetrics,
+  StressNodeMeta,
   StressNodeMetrics,
   StressNodeStatus,
   StressRampUpFrame,
@@ -34,6 +38,7 @@ import type {
 export {
   DEFAULT_SIM_PROFILES,
   extractBoardEdgeMeta,
+  extractBoardNodeMeta,
   extractBoardSimProfiles,
 } from "./stressProfiles.ts";
 export {
@@ -52,6 +57,9 @@ interface NodeInfo {
   name: string;
   kind: string;
   containerKind?: ContainerKind;
+  archetype: NodeArchetype;
+  presetId?: string;
+  zone?: string;
   isService: boolean;
   isCache: boolean;
   isDb: boolean;
@@ -70,24 +78,54 @@ interface DirectedEdge {
 
 const MAX_PROPAGATION_DEPTH = 12;
 
+function calcEffectiveCapacity(profile: ResolvedNodeSimProfile): number {
+  const shards = profile.shards && profile.shards > 1 ? profile.shards : 1;
+  return Math.max(1, profile.capacityRps * profile.replicas * shards);
+}
+
+function computeEffectiveUtilization(
+  node: NodeInfo,
+  rps: number
+): { utilization: number; isHotShard: boolean } {
+  const avgUtil = rps / node.effectiveCapacityRps;
+  const shards = node.profile.shards && node.profile.shards > 1 ? node.profile.shards : 1;
+  if (shards <= 1) {
+    return { utilization: avgUtil, isHotShard: false };
+  }
+  const skew = node.profile.hotShardSkew ?? 0;
+  const hotFraction = Math.max(1 / shards, skew);
+  const perShardCap = Math.max(1, node.profile.capacityRps * node.profile.replicas);
+  const hotShardUtil = (rps * hotFraction) / perShardCap;
+  const isHotShard = hotShardUtil > avgUtil * 1.15 && hotShardUtil >= 0.8;
+  return { utilization: Math.max(avgUtil, hotShardUtil), isHotShard };
+}
+
 function indexTopologyNodes(
   topology: Topology,
-  profileOverrides?: Record<string, NodeSimProfile>
+  profileOverrides?: Record<string, NodeSimProfile>,
+  nodeMetaOverrides?: Record<string, StressNodeMeta>
 ): Map<string, NodeInfo> {
   const nodes = new Map<string, NodeInfo>();
 
   for (const svc of topology.services) {
-    const profile = resolveProfile("service", undefined, profileOverrides?.[svc.id]);
+    const meta = nodeMetaOverrides?.[svc.id];
+    const presetId = meta?.presetId;
+    const zone = meta?.zone?.trim() || undefined;
+    const profile = resolveProfile("service", undefined, profileOverrides?.[svc.id], presetId);
+    const archetype = resolveNodeArchetype("service", undefined, presetId);
     nodes.set(svc.id, {
       id: svc.id,
       name: svc.name,
       kind: "service",
+      archetype,
+      ...(presetId ? { presetId } : {}),
+      ...(zone ? { zone } : {}),
       isService: true,
       isCache: false,
       isDb: false,
       isBroker: false,
       profile,
-      effectiveCapacityRps: Math.max(1, profile.capacityRps * profile.replicas),
+      effectiveCapacityRps: calcEffectiveCapacity(profile),
     });
   }
 
@@ -99,39 +137,53 @@ function indexTopologyNodes(
 
   for (const cont of topology.containers) {
     const contKind = cont.kind;
+    const contMeta = nodeMetaOverrides?.[cont.id];
+    const contZone = contMeta?.zone?.trim() || undefined;
     if (cont.resources.length === 0 || edgeRefs.has(cont.id)) {
       if (!nodes.has(cont.id)) {
-        const profile = resolveProfile(contKind, contKind, profileOverrides?.[cont.id]);
+        const presetId = contMeta?.presetId;
+        const profile = resolveProfile(contKind, contKind, profileOverrides?.[cont.id], presetId);
+        const archetype = resolveNodeArchetype(contKind, contKind, presetId);
         nodes.set(cont.id, {
           id: cont.id,
           name: cont.name,
           kind: contKind,
           containerKind: contKind,
+          archetype,
+          ...(presetId ? { presetId } : {}),
+          ...(contZone ? { zone: contZone } : {}),
           isService: false,
           isCache: isCacheKind(contKind, contKind),
           isDb: isDbKind(contKind, contKind),
           isBroker: isBrokerKind(contKind, contKind),
           profile,
-          effectiveCapacityRps: Math.max(1, profile.capacityRps * profile.replicas),
+          effectiveCapacityRps: calcEffectiveCapacity(profile),
         });
       }
     }
     for (const res of cont.resources) {
       if (nodes.has(res.id)) continue;
+      const resMeta = nodeMetaOverrides?.[res.id];
+      const presetId = resMeta?.presetId;
+      const zone = resMeta?.zone?.trim() || contZone;
       // Prefer resource-level override, fall back to parent container override if present
       const override = profileOverrides?.[res.id] ?? profileOverrides?.[cont.id];
-      const profile = resolveProfile(res.kind as ResourceKind, contKind, override);
+      const profile = resolveProfile(res.kind as ResourceKind, contKind, override, presetId);
+      const archetype = resolveNodeArchetype(res.kind, contKind, presetId);
       nodes.set(res.id, {
         id: res.id,
         name: res.name,
         kind: res.kind,
         containerKind: contKind,
+        archetype,
+        ...(presetId ? { presetId } : {}),
+        ...(zone ? { zone } : {}),
         isService: false,
         isCache: isCacheKind(res.kind, contKind),
         isDb: isDbKind(res.kind, contKind),
         isBroker: isBrokerKind(res.kind, contKind),
         profile,
-        effectiveCapacityRps: Math.max(1, profile.capacityRps * profile.replicas),
+        effectiveCapacityRps: calcEffectiveCapacity(profile),
       });
     }
   }
@@ -151,7 +203,7 @@ function resolveDirectedEdges(
     const meta = edgeMetaOverrides?.[e.id];
     const from = e.direction === "in" ? e.to : e.from;
     const to = e.direction === "in" ? e.from : e.to;
-    const defaultSync = e.kind !== "queue";
+    const defaultSync = e.kind !== "queue" && e.kind !== "replication";
     result.push({
       edge: e,
       from,
@@ -233,6 +285,12 @@ function classifyCause(reasons: Set<string>, killed: boolean): {
   causeCode: StressBottleneckCause;
   primaryCause: string;
 } {
+  if (reasons.has("az_outage")) {
+    return {
+      causeCode: "killed",
+      primaryCause: "AZ Outage: availability zone disabled (Kill AZ)",
+    };
+  }
   if (killed || reasons.has("killed")) {
     return {
       causeCode: "killed",
@@ -243,6 +301,12 @@ function classifyCause(reasons: Set<string>, killed: boolean): {
     return {
       causeCode: "cold_start",
       primaryCause: "Cold Start / Thundering Herd: cache misses hit the DB directly",
+    };
+  }
+  if (reasons.has("hot_shard_skew")) {
+    return {
+      causeCode: "hot_shard",
+      primaryCause: "Hot-Shard Skew: uneven partition key saturates a single shard",
     };
   }
   if (reasons.has("write_heavy_bypass")) {
@@ -315,9 +379,12 @@ function edgeStatus(
  * queue consumer lag, chaos kill-node, latency spikes, and timeout breaches.
  */
 export function runStressTest(topology: Topology, scenario: StressScenario): StressReport {
-  const nodes = indexTopologyNodes(topology, scenario.profileOverrides);
+  const nodes = indexTopologyNodes(topology, scenario.profileOverrides, scenario.nodeMetaOverrides);
   const directedEdges = resolveDirectedEdges(topology, nodes, scenario.edgeMetaOverrides);
   const killedSet = new Set(scenario.chaos?.killedNodeIds ?? []);
+  const killedZonesSet = new Set(
+    (scenario.chaos?.killedZones ?? []).map((z) => z.trim()).filter(Boolean)
+  );
   const readWriteRatio = clamp(scenario.readWriteRatio, 0, 1);
 
   const outgoing = new Map<string, DirectedEdge[]>();
@@ -345,13 +412,17 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
   const edgeRpsMap = new Map<string, number>();
   const reasonsMap = new Map<string, Set<string>>();
 
-  for (const nodeId of nodes.keys()) {
-    incomingRps.set(nodeId, 0);
-    readRpsMap.set(nodeId, 0);
-    writeRpsMap.set(nodeId, 0);
-    queueLagMap.set(nodeId, 0);
-    if (killedSet.has(nodeId)) {
-      addReason(reasonsMap, nodeId, "killed");
+  for (const node of nodes.values()) {
+    incomingRps.set(node.id, 0);
+    readRpsMap.set(node.id, 0);
+    writeRpsMap.set(node.id, 0);
+    queueLagMap.set(node.id, 0);
+    if (node.zone && killedZonesSet.has(node.zone)) {
+      killedSet.add(node.id);
+      addReason(reasonsMap, node.id, "killed");
+      addReason(reasonsMap, node.id, "az_outage");
+    } else if (killedSet.has(node.id)) {
+      addReason(reasonsMap, node.id, "killed");
     }
   }
 
@@ -389,8 +460,85 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
     // Killed node stops forwarding traffic (except caller-side cache fallthrough handled by parent)
     if (killedSet.has(nodeId)) return;
 
-    const outs = outgoing.get(nodeId);
+    let outs = outgoing.get(nodeId);
     if (!outs || outs.length === 0) return;
+
+    // Archetype: edge_cache (CDN inline offload — cache-aside leaves have outs.length === 0)
+    if (node.archetype === "edge_cache") {
+      const hitRate = scenario.coldStart
+        ? 0.05
+        : clamp(node.profile.cacheHitRate ?? 0.85, 0, 0.99);
+      const missReadRps = rpsRead * (1 - hitRate);
+      const forwardedTotal = rpsWrite + missReadRps;
+      const forwardedRatio = forwardedTotal > 0 ? missReadRps / forwardedTotal : 0;
+      const healthyOuts = outs.filter((de) => !killedSet.has(de.to));
+      const targets = healthyOuts.length > 0 ? healthyOuts : outs;
+      const perTarget = forwardedTotal / targets.length;
+      for (const de of targets) {
+        if (scenario.coldStart && rpsRead > 0) {
+          addReason(reasonsMap, de.to, "cold_start_thundering_herd");
+        }
+        const revisited = path.has(de.to);
+        const forwarded = revisited ? perTarget * 0.5 : perTarget;
+        addEdgeRps(de.edge.id, forwarded);
+        const nextPath = new Set(path);
+        nextPath.add(de.to);
+        if (!revisited) {
+          propagate(de.to, forwarded, forwardedRatio, depth + 1, nextPath);
+        } else {
+          incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
+        }
+      }
+      return;
+    }
+
+    // Archetype: router (Load Balancer / API Gateway / Rate Limiter with healthy-target failover)
+    if (node.archetype === "router") {
+      const healthyOuts = outs.filter((de) => !killedSet.has(de.to));
+      const targets = healthyOuts.length > 0 ? healthyOuts : outs;
+      const perTarget = rps / targets.length;
+      for (const de of targets) {
+        const revisited = path.has(de.to);
+        const forwarded = revisited ? perTarget * 0.5 : perTarget;
+        addEdgeRps(de.edge.id, forwarded);
+        const nextPath = new Set(path);
+        nextPath.add(de.to);
+        if (!revisited) {
+          propagate(de.to, forwarded, rRatio, depth + 1, nextPath);
+        } else {
+          incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
+        }
+      }
+      return;
+    }
+
+    // Datastore replication: Primary -> Read Replica(s) via "replication" edge
+    if (node.archetype === "datastore") {
+      const replEdges = outs.filter((de) => de.edge.kind === "replication" && !path.has(de.to));
+      if (replEdges.length > 0) {
+        const healthyRepls = replEdges.filter((de) => !killedSet.has(de.to));
+        const offloadedRead =
+          healthyRepls.length > 0 && rpsRead > 0
+            ? rpsRead * (healthyRepls.length / (1 + healthyRepls.length))
+            : 0;
+        if (offloadedRead > 0) {
+          incomingRps.set(nodeId, Math.max(0, (incomingRps.get(nodeId) ?? 0) - offloadedRead));
+          readRpsMap.set(nodeId, Math.max(0, (readRpsMap.get(nodeId) ?? 0) - offloadedRead));
+        }
+        const readPerReplica = healthyRepls.length > 0 ? offloadedRead / healthyRepls.length : 0;
+        for (const de of replEdges) {
+          if (killedSet.has(de.to)) continue;
+          const replicaTotal = readPerReplica + rpsWrite;
+          const replicaReadRatio = replicaTotal > 0 ? readPerReplica / replicaTotal : 0;
+          addEdgeRps(de.edge.id, replicaTotal);
+          const nextPath = new Set(path);
+          nextPath.add(de.to);
+          propagate(de.to, replicaTotal, replicaReadRatio, depth + 1, nextPath);
+        }
+        outs = outs.filter((de) => de.edge.kind !== "replication");
+        if (outs.length === 0) return;
+      }
+    }
 
     // Special case: broker / queue / topic buffers bursts and computes consumer lag
     if (node.isBroker) {
@@ -439,6 +587,69 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
       (de) => !cacheEdges.includes(de) && !dbEdges.includes(de)
     );
 
+    const forwardDbEdges = (
+      targets: DirectedEdge[],
+      totalRps: number,
+      dbRatio: number,
+      onTarget?: (de: DirectedEdge) => void
+    ): void => {
+      const primaries = targets.filter((de) => nodes.get(de.to)?.profile.role !== "replica");
+      const replicas = targets.filter((de) => nodes.get(de.to)?.profile.role === "replica");
+      if (primaries.length > 0 && replicas.length > 0) {
+        const dbRead = totalRps * dbRatio;
+        const dbWrite = totalRps * (1 - dbRatio);
+        const healthyReplicas = replicas.filter((de) => !killedSet.has(de.to));
+        const readCount = primaries.length + healthyReplicas.length;
+        const readShare = readCount > 0 ? dbRead / readCount : 0;
+        const writeShare = dbWrite / primaries.length;
+
+        for (const de of primaries) {
+          onTarget?.(de);
+          const targetTotal = writeShare + readShare;
+          const targetReadRatio = targetTotal > 0 ? readShare / targetTotal : 0;
+          const revisited = path.has(de.to);
+          const forwarded = revisited ? targetTotal * 0.5 : targetTotal;
+          addEdgeRps(de.edge.id, forwarded);
+          const nextPath = new Set(path);
+          nextPath.add(de.to);
+          if (!revisited) {
+            propagate(de.to, forwarded, targetReadRatio, depth + 1, nextPath);
+          } else {
+            incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
+          }
+        }
+        for (const de of healthyReplicas) {
+          onTarget?.(de);
+          const revisited = path.has(de.to);
+          const forwarded = revisited ? readShare * 0.5 : readShare;
+          addEdgeRps(de.edge.id, forwarded);
+          const nextPath = new Set(path);
+          nextPath.add(de.to);
+          if (!revisited) {
+            propagate(de.to, forwarded, 1, depth + 1, nextPath);
+          } else {
+            incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
+          }
+        }
+        return;
+      }
+
+      const perDbRps = totalRps / targets.length;
+      for (const de of targets) {
+        onTarget?.(de);
+        const revisited = path.has(de.to);
+        const forwarded = revisited ? perDbRps * 0.5 : perDbRps;
+        addEdgeRps(de.edge.id, forwarded);
+        const nextPath = new Set(path);
+        nextPath.add(de.to);
+        if (!revisited) {
+          propagate(de.to, forwarded, dbRatio, depth + 1, nextPath);
+        } else {
+          incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
+        }
+      }
+    };
+
     if (cacheEdges.length > 0 && dbEdges.length > 0) {
       let missReadRps = 0;
       const readPerCache = rpsRead / cacheEdges.length;
@@ -465,9 +676,8 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
 
       const dbTotalRps = rpsWrite + missReadRps;
       const dbRatio = dbTotalRps > 0 ? missReadRps / dbTotalRps : 0;
-      const perDbRps = dbTotalRps / dbEdges.length;
 
-      for (const de of dbEdges) {
+      forwardDbEdges(dbEdges, dbTotalRps, dbRatio, (de) => {
         if (anyCacheKilled) {
           addReason(reasonsMap, de.to, "cache_killed_fallthrough");
         } else if (scenario.coldStart && rpsRead > 0) {
@@ -476,29 +686,50 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
         if (rRatio < 0.5 && rpsWrite > 0) {
           addReason(reasonsMap, de.to, "write_heavy_bypass");
         }
-        addEdgeRps(de.edge.id, perDbRps);
-        const nextPath = new Set(path);
-        nextPath.add(de.to);
-        propagate(de.to, perDbRps, dbRatio, depth + 1, nextPath);
-      }
+      });
     } else {
       // Standard fan-out across cache/db edges when only one side exists
-      for (const de of [...cacheEdges, ...dbEdges]) {
+      for (const de of cacheEdges) {
         const revisited = path.has(de.to);
         const forwarded = revisited ? rps * 0.5 : rps;
-        if (de.edge.kind === "db" || nodes.get(de.to)?.isDb) {
-          if (rRatio < 0.5 && rpsWrite > 0) {
-            addReason(reasonsMap, de.to, "write_heavy_bypass");
-          }
-        }
         addEdgeRps(de.edge.id, forwarded);
         const nextPath = new Set(path);
         nextPath.add(de.to);
         if (!revisited) {
           propagate(de.to, forwarded, rRatio, depth + 1, nextPath);
         } else {
-          // Apply damped load to cycle target without recursing infinitely
           incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
+        }
+      }
+      if (dbEdges.length > 0) {
+        const hasSplitRoles =
+          dbEdges.some((de) => nodes.get(de.to)?.profile.role === "replica") &&
+          dbEdges.some((de) => nodes.get(de.to)?.profile.role !== "replica");
+        if (hasSplitRoles) {
+          forwardDbEdges(dbEdges, rps, rRatio, (de) => {
+            if (rRatio < 0.5 && rpsWrite > 0 && nodes.get(de.to)?.profile.role !== "replica") {
+              addReason(reasonsMap, de.to, "write_heavy_bypass");
+            }
+          });
+        } else {
+          for (const de of dbEdges) {
+            const revisited = path.has(de.to);
+            const forwarded = revisited ? rps * 0.5 : rps;
+            if (de.edge.kind === "db" || nodes.get(de.to)?.isDb) {
+              if (rRatio < 0.5 && rpsWrite > 0) {
+                addReason(reasonsMap, de.to, "write_heavy_bypass");
+              }
+            }
+            addEdgeRps(de.edge.id, forwarded);
+            const nextPath = new Set(path);
+            nextPath.add(de.to);
+            if (!revisited) {
+              propagate(de.to, forwarded, rRatio, depth + 1, nextPath);
+            } else {
+              // Apply damped load to cycle target without recursing infinitely
+              incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
+            }
+          }
         }
       }
     }
@@ -531,7 +762,10 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
   const evaluateAllSelf = () => {
     for (const node of nodes.values()) {
       const rps = incomingRps.get(node.id) ?? 0;
-      const u = rps / node.effectiveCapacityRps;
+      const { utilization: u, isHotShard } = computeEffectiveUtilization(node, rps);
+      if (isHotShard) {
+        addReason(reasonsMap, node.id, "hot_shard_skew");
+      }
       const spike = sanitizeNonNeg(scenario.chaos?.latencySpikeNodeIds?.[node.id]);
       const { p95LatencyMs, errorRate } = evaluateQueueingCurve(
         u,
@@ -656,7 +890,7 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
 
   for (const node of nodes.values()) {
     const rps = incomingRps.get(node.id) ?? 0;
-    const util = rps / node.effectiveCapacityRps;
+    const { utilization: util } = computeEffectiveUtilization(node, rps);
     const p95 = totalP95.get(node.id) ?? 0;
     const err = totalErr.get(node.id) ?? 0;
     const lag = queueLagMap.get(node.id) ?? 0;
@@ -726,7 +960,9 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
     const isPureCascade =
       reasons.has("upstream_cascade") &&
       !reasons.has("killed") &&
+      !reasons.has("az_outage") &&
       !reasons.has("cold_start_thundering_herd") &&
+      !reasons.has("hot_shard_skew") &&
       !reasons.has("write_heavy_bypass") &&
       !reasons.has("retry_storm") &&
       !reasons.has("queue_consumer_lag") &&
@@ -761,8 +997,9 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
     healthy: 1,
   };
   const causePriority: Record<StressBottleneckCause, number> = {
-    killed: 7,
-    cold_start: 6,
+    killed: 8,
+    cold_start: 7,
+    hot_shard: 6,
     write_heavy: 5,
     retry_storm: 4,
     consumer_lag: 3,
@@ -826,7 +1063,7 @@ export function runStressRampUp(
   options?: { frames?: number; maxRps?: number }
 ): StressRampUpResult {
   const frameCount = Math.max(10, Math.min(15, options?.frames ?? 12));
-  const nodes = indexTopologyNodes(topology, scenario.profileOverrides);
+  const nodes = indexTopologyNodes(topology, scenario.profileOverrides, scenario.nodeMetaOverrides);
   const capacities = Array.from(nodes.values()).map((n) => n.effectiveCapacityRps);
   const minCapacity = capacities.length > 0 ? Math.min(...capacities) : 400;
 
@@ -905,7 +1142,8 @@ export function computeBreakingPointRps(
   }
   const profileOverrides = extractBoardSimProfiles(board);
   const edgeMetaOverrides = extractBoardEdgeMeta(board);
-  const nodes = indexTopologyNodes(topology, profileOverrides);
+  const nodeMetaOverrides = extractBoardNodeMeta(board);
+  const nodes = indexTopologyNodes(topology, profileOverrides, nodeMetaOverrides);
   const directedEdges = resolveDirectedEdges(topology, nodes, edgeMetaOverrides);
   const entryNodeIds = detectEntryNodeIds(nodes, directedEdges);
   const maxCap = Math.max(
@@ -925,6 +1163,7 @@ export function computeBreakingPointRps(
     chaos: { killedNodeIds: [], latencySpikeNodeIds: {} },
     profileOverrides,
     edgeMetaOverrides,
+    nodeMetaOverrides,
   };
   return runStressRampUp(topology, scenario, { frames: 12, maxRps: Math.min(20000, maxCap) })
     .breakingPointRps;
@@ -1023,7 +1262,8 @@ export function generateStressScenarios(
 ): StressScenario[] {
   const profileOverrides = extractBoardSimProfiles(board);
   const edgeMetaOverrides = extractBoardEdgeMeta(board);
-  const nodes = indexTopologyNodes(topology, profileOverrides);
+  const nodeMetaOverrides = extractBoardNodeMeta(board);
+  const nodes = indexTopologyNodes(topology, profileOverrides, nodeMetaOverrides);
   const directedEdges = resolveDirectedEdges(topology, nodes, edgeMetaOverrides);
   const entryNodeIds = detectEntryNodeIds(nodes, directedEdges);
 
@@ -1047,6 +1287,7 @@ export function generateStressScenarios(
       chaos: { killedNodeIds: [], latencySpikeNodeIds: {} },
       profileOverrides,
       edgeMetaOverrides,
+      nodeMetaOverrides,
     },
   ];
 
@@ -1069,6 +1310,7 @@ export function generateStressScenarios(
         chaos: { killedNodeIds: [], latencySpikeNodeIds: {} },
         profileOverrides,
         edgeMetaOverrides,
+        nodeMetaOverrides,
       });
     }
   } else {
@@ -1096,6 +1338,7 @@ export function generateStressScenarios(
         chaos: { killedNodeIds: [], latencySpikeNodeIds: {} },
         profileOverrides,
         edgeMetaOverrides,
+        nodeMetaOverrides,
       });
     }
   }
@@ -1121,6 +1364,7 @@ export function generateStressScenarios(
       },
       profileOverrides,
       edgeMetaOverrides,
+      nodeMetaOverrides,
     });
   }
 
@@ -1152,6 +1396,7 @@ export function generateStressScenarios(
       },
       profileOverrides,
       edgeMetaOverrides,
+      nodeMetaOverrides,
     });
   }
 

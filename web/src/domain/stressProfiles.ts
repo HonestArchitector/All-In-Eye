@@ -1,9 +1,11 @@
+import { getArchitecturePreset } from "./architecturePresets.ts";
 import type {
   ContainerKind,
   DatastoreRole,
   DraftOverlay,
   NodeSimProfile,
   StressEdgeMeta,
+  StressNodeMeta,
 } from "./types.ts";
 
 export type ResolvedNodeSimProfile = Required<
@@ -72,12 +74,17 @@ export function isBrokerKind(kind: string, containerKind?: ContainerKind): boole
 export function resolveProfile(
   kind: string,
   containerKind: ContainerKind | undefined,
-  override?: NodeSimProfile
+  override?: NodeSimProfile,
+  presetId?: string
 ): ResolvedNodeSimProfile {
-  const base =
+  const kindBase =
     DEFAULT_SIM_PROFILES[kind] ??
     (containerKind ? DEFAULT_SIM_PROFILES[containerKind] : undefined) ??
     DEFAULT_SIM_PROFILES.other;
+  const preset = getArchitecturePreset(presetId);
+  const base: ResolvedNodeSimProfile = preset
+    ? { ...kindBase, ...preset.defaultSimProfile }
+    : kindBase;
   const capacityRps =
     override?.capacityRps !== undefined &&
     Number.isFinite(override.capacityRps) &&
@@ -101,27 +108,21 @@ export function resolveProfile(
       ? clamp(override.cacheHitRate, 0, 0.99)
       : base.cacheHitRate;
   const out: ResolvedNodeSimProfile = { capacityRps, baseLatencyMs, replicas, cacheHitRate };
-  if (
-    override?.shards !== undefined &&
-    Number.isFinite(override.shards) &&
-    override.shards >= 1
-  ) {
-    out.shards = Math.min(256, Math.max(1, Math.floor(override.shards)));
+  const rawShards = override?.shards ?? base.shards;
+  if (rawShards !== undefined && Number.isFinite(rawShards) && rawShards >= 1) {
+    out.shards = Math.min(256, Math.max(1, Math.floor(rawShards)));
   }
-  if (
-    override?.hotShardSkew !== undefined &&
-    Number.isFinite(override.hotShardSkew)
-  ) {
-    out.hotShardSkew = clamp(override.hotShardSkew, 0, 1);
+  const rawHotShardSkew = override?.hotShardSkew ?? base.hotShardSkew;
+  if (rawHotShardSkew !== undefined && Number.isFinite(rawHotShardSkew)) {
+    out.hotShardSkew = clamp(rawHotShardSkew, 0, 1);
   }
-  if (
-    override?.readRatio !== undefined &&
-    Number.isFinite(override.readRatio)
-  ) {
-    out.readRatio = clamp(override.readRatio, 0, 1);
+  const rawReadRatio = override?.readRatio ?? base.readRatio;
+  if (rawReadRatio !== undefined && Number.isFinite(rawReadRatio)) {
+    out.readRatio = clamp(rawReadRatio, 0, 1);
   }
-  if (override?.role !== undefined && VALID_ROLES.has(override.role)) {
-    out.role = override.role;
+  const rawRole = override?.role ?? base.role;
+  if (rawRole !== undefined && VALID_ROLES.has(rawRole)) {
+    out.role = rawRole;
   }
   return out;
 }
@@ -160,6 +161,41 @@ export function extractBoardEdgeMeta(
       out[de.id] = {
         sync: de.sync,
         timeoutMs: de.timeoutMs,
+      };
+    }
+  }
+  return out;
+}
+
+/**
+ * Extracts per-node presetId and availability zone metadata from a DraftOverlay.
+ * Draft nodes without an explicit zone inherit the zone of their parent container.
+ */
+export function extractBoardNodeMeta(
+  board?: DraftOverlay | null
+): Record<string, StressNodeMeta> {
+  const out: Record<string, StressNodeMeta> = {};
+  if (!board) return out;
+  const containerZoneMap = new Map<string, string>();
+  for (const dc of board.addedContainers ?? []) {
+    const presetId = dc.presetId?.trim() || undefined;
+    const zone = dc.zone?.trim() || undefined;
+    if (zone) containerZoneMap.set(dc.id, zone);
+    if (presetId || zone) {
+      out[dc.id] = {
+        ...(presetId ? { presetId } : {}),
+        ...(zone ? { zone } : {}),
+      };
+    }
+  }
+  for (const dn of board.addedNodes ?? []) {
+    const presetId = dn.presetId?.trim() || undefined;
+    const explicitZone = dn.zone?.trim() || undefined;
+    const zone = explicitZone ?? (dn.containerId ? containerZoneMap.get(dn.containerId) : undefined);
+    if (presetId || zone) {
+      out[dn.id] = {
+        ...(presetId ? { presetId } : {}),
+        ...(zone ? { zone } : {}),
       };
     }
   }
