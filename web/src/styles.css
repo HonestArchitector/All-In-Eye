@@ -123,7 +123,10 @@ textarea {
 
 button:focus-visible,
 [role="button"]:focus-visible,
-a:focus-visible {
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -4117,5 +4120,113 @@ a:focus-visible {
   font-size: 10.5px;
   line-height: 1.3;
   color: var(--muted);
+}
+
+/* Edge Resilience Policy section */
+.inspector-collapsible-summary--resilience {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 124px;
+  background: rgba(13, 148, 136, 0.1);
+  color: #0f766e;
+  border-color: rgba(13, 148, 136, 0.3);
+}
+
+[data-theme="dark"] .inspector-collapsible-summary--resilience {
+  background: rgba(45, 212, 191, 0.12);
+  color: #5eead4;
+  border-color: rgba(45, 212, 191, 0.32);
+}
+
+.edge-resilience-body {
+  display: flex;
+  flex-direction: column;
+  margin-top: 6px;
+}
+
+.edge-resilience-group {
+  border: 0;
+  margin: 0;
+  padding: 7px 0;
+  min-width: 0;
+  border-top: 1px dashed var(--border);
+}
+
+.edge-resilience-group:first-child {
+  border-top: 0;
+  padding-top: 4px;
+}
+
+.edge-resilience-group:last-child {
+  padding-bottom: 2px;
+}
+
+.edge-resilience-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.edge-resilience-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.edge-resilience-code {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(13, 148, 136, 0.1);
+  color: #0f766e;
+  border: 1px solid rgba(13, 148, 136, 0.25);
+}
+
+[data-theme="dark"] .edge-resilience-code {
+  background: rgba(45, 212, 191, 0.12);
+  color: #5eead4;
+  border-color: rgba(45, 212, 191, 0.3);
+}
+
+.edge-resilience-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 8px;
+  margin-top: 6px;
+  min-width: 0;
+}
+
+.edge-resilience-grid > label {
+  min-width: 0;
+}
+
+.edge-resilience-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  min-width: 0;
+}
+
+.edge-resilience-field input,
+.edge-resilience-field select {
+  min-width: 0;
 }
 

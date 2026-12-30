@@ -72,6 +72,15 @@ import {
   truncateText,
 } from "./canvas/canvasGeometry";
 import {
+  formatDraftEdgePill,
+  formatStressEdgeFlags,
+  getDraftEdgePillColors,
+  isCircuitBreakerOpen,
+  shouldShowStressParticles,
+  TRIPPED_BREAKER_DASH,
+  type DraftEdgePillInfo,
+} from "./canvas/edgeResilienceVisuals";
+import {
   badgePillColors,
   formatNodeSystemBadges,
   isZoneKilled,
@@ -901,6 +910,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
           showPill: boolean;
           pillLabel: string;
           pillW: number;
+          pill: DraftEdgePillInfo;
           simEdge?: StressEdgeMetrics;
         }>,
         resolvedDraftBadges: new Map<string, { x: number; y: number }>(),
@@ -956,18 +966,18 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
         if (!geom) return null;
         const isEdgeSel = selectedDraft?.kind === "edge" && selectedDraft.id === de.id;
         const simEdge = stressReport?.edgeMetrics[de.id];
-        const baseLabel = de.label || de.protocol || de.kind || "double-click";
-        const simSuffix = simEdge
-          ? simEdge.timeoutBreached
-            ? ` · TIMEOUT`
-            : simEdge.rps > 0
-              ? ` · ${Math.round(simEdge.rps)}/s ${Math.round(simEdge.p95LatencyMs)}ms`
-              : ""
-          : "";
-        const pillLabel = `${baseLabel}${simSuffix}`;
-        const showPill = Boolean(de.label || de.protocol || de.kind || isEdgeSel || simSuffix);
-        const pillW = Math.max(76, Math.round(pillLabel.length * 6.4 + 16));
-        return { edge: de, geom, isEdgeSel, showPill, pillLabel, pillW, simEdge };
+        const pill = formatDraftEdgePill(de, simEdge);
+        const showPill = pill.showPill || isEdgeSel;
+        return {
+          edge: de,
+          geom,
+          isEdgeSel,
+          showPill,
+          pillLabel: pill.pillLabel,
+          pillW: pill.pillW,
+          pill,
+          simEdge,
+        };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
@@ -991,9 +1001,9 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
         x: e.geom.labelX,
         y: e.geom.labelY,
         w: e.pillW,
-        h: 18,
-        isCritical: false,
-        priority: e.isEdgeSel ? 5 : 0,
+        h: 19,
+        isCritical: e.pill.priority >= 12,
+        priority: e.isEdgeSel ? Math.max(e.pill.priority, 5) : e.pill.priority,
       }));
 
     const resolvedDraftBadges = resolveEdgeLabelPositions(
@@ -1126,7 +1136,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
         x: de.geom.labelX,
         y: de.geom.labelY,
       };
-      linkObstacles.push({ x: pos.x - de.pillW / 2, y: pos.y - 9, w: de.pillW, h: 18 });
+      linkObstacles.push({ x: pos.x - de.pillW / 2, y: pos.y - 9.5, w: de.pillW, h: 19 });
     }
     const placedLinkPills: Rect[] = [];
 
@@ -1394,7 +1404,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
             x: geom.labelX,
             y: geom.labelY,
           };
-          include(badgePos.x - pillW / 2, badgePos.y - 9, badgePos.x + pillW / 2, badgePos.y + 9);
+          include(badgePos.x - pillW / 2, badgePos.y - 9.5, badgePos.x + pillW / 2, badgePos.y + 9.5);
         }
       }
     }
@@ -3116,74 +3126,92 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
 
             const isReplication = edge.kind === "replication";
             const replColor = theme === "light" ? "#0d9488" : "#2dd4bf";
+            const cbOpen = !removed && !isDiffAdded && isCircuitBreakerOpen(simEdge);
+            const stressFlags = formatStressEdgeFlags(simEdge);
             const isStressWarnOrCrit =
               liveFlowActive && (edgeHealth.status === "degraded" || edgeHealth.status === "critical");
             const stroke = removed
               ? "#ef4444"
               : isDiffAdded
                 ? "#10b981"
-                : isFindingHighlighted
-                  ? findingColor
-                  : selected
-                    ? edgeActiveColor
-                    : isStressWarnOrCrit
-                      ? liveStatusColor
-                      : isReplication
-                        ? replColor
-                        : liveFlowActive
-                          ? highlighted && edgeHealth.status === "healthy"
-                            ? edgeActiveColor
-                            : liveStatusColor
-                          : highlighted
-                            ? edgeActiveColor
-                            : edgeColor;
+                : cbOpen
+                  ? tokens.edgeHealth.critical
+                  : isFindingHighlighted
+                    ? findingColor
+                    : selected
+                      ? edgeActiveColor
+                      : isStressWarnOrCrit
+                        ? liveStatusColor
+                        : isReplication
+                          ? replColor
+                          : liveFlowActive
+                            ? highlighted && edgeHealth.status === "healthy"
+                              ? edgeActiveColor
+                              : liveStatusColor
+                            : highlighted
+                              ? edgeActiveColor
+                              : edgeColor;
             const markerEnd = removed
               ? "url(#arrow-removed)"
               : isDiffAdded
                 ? "url(#arrow-added)"
-                : isStressWarnOrCrit
-                  ? `url(#arrow-${edgeHealth.status}-end)`
-                  : selected
-                    ? "url(#arrow-active-end)"
-                    : isReplication && !isFindingHighlighted
-                      ? "url(#arrow-replication)"
-                      : liveFlowActive
-                        ? highlighted && edgeHealth.status === "healthy"
-                          ? "url(#arrow-active-end)"
-                          : `url(#arrow-${edgeHealth.status}-end)`
-                        : highlighted
-                          ? "url(#arrow-active-end)"
-                          : "url(#arrow-end)";
+                : cbOpen
+                  ? "url(#arrow-critical-end)"
+                  : isStressWarnOrCrit
+                    ? `url(#arrow-${edgeHealth.status}-end)`
+                    : selected
+                      ? "url(#arrow-active-end)"
+                      : isReplication && !isFindingHighlighted
+                        ? "url(#arrow-replication)"
+                        : liveFlowActive
+                          ? highlighted && edgeHealth.status === "healthy"
+                            ? "url(#arrow-active-end)"
+                            : `url(#arrow-${edgeHealth.status}-end)`
+                          : highlighted
+                            ? "url(#arrow-active-end)"
+                            : "url(#arrow-end)";
             const markerStart =
               edge.direction === "both" && !removed
-                ? liveFlowActive
-                  ? highlighted && edgeHealth.status === "healthy"
-                    ? "url(#arrow-active-start)"
-                    : `url(#arrow-${edgeHealth.status}-start)`
-                  : highlighted
-                    ? "url(#arrow-active-start)"
-                    : "url(#arrow-start)"
+                ? cbOpen
+                  ? "url(#arrow-critical-start)"
+                  : liveFlowActive
+                    ? highlighted && edgeHealth.status === "healthy"
+                      ? "url(#arrow-active-start)"
+                      : `url(#arrow-${edgeHealth.status}-start)`
+                    : highlighted
+                      ? "url(#arrow-active-start)"
+                      : "url(#arrow-start)"
                 : undefined;
 
             const flowClassName =
-              liveFlowActive && !lowDetail ? `edge-flow-${edgeHealth.status}` : undefined;
+              cbOpen ? undefined : liveFlowActive && !lowDetail ? `edge-flow-${edgeHealth.status}` : undefined;
             const edgeStrokeWidth = highlighted || isFindingHighlighted
               ? 2.4
-              : liveFlowActive && edgeHealth.status === "critical"
+              : cbOpen || (liveFlowActive && edgeHealth.status === "critical")
                 ? 2.1
                 : liveFlowActive
                   ? 1.75
                   : 1.6;
             const edgeDashArray = removed
               ? "6 4"
-              : isReplication
-                ? "2.5 4"
-                : isFindingHighlighted
-                  ? "7 4"
-                  : liveFlowActive
-                    ? "6 5"
-                    : undefined;
-            const edgeLineCap = isReplication ? "butt" : "round";
+              : cbOpen
+                ? TRIPPED_BREAKER_DASH
+                : isReplication
+                  ? "2.5 4"
+                  : isFindingHighlighted
+                    ? "7 4"
+                    : liveFlowActive
+                      ? "6 5"
+                      : undefined;
+            const edgeLineCap = cbOpen ? "butt" : isReplication ? "butt" : "round";
+            const liveTooltipBase =
+              rawBadge && badge && rawBadge !== badge
+                ? `${rawBadge} — ${edgeHealth.reason}`
+                : edgeHealth.reason;
+            const liveTooltip =
+              stressFlags.length > 0
+                ? `${liveTooltipBase}\n${stressFlags.join(" · ")}`
+                : liveTooltipBase;
 
             return (
               <g
@@ -3194,11 +3222,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                   handleEdgeClick(edge);
                 }}
               >
-                <title>
-                  {rawBadge && badge && rawBadge !== badge
-                    ? `${rawBadge} — ${edgeHealth.reason}`
-                    : edgeHealth.reason}
-                </title>
+                <title>{liveTooltip}</title>
                 <path d={geom.d} fill="none" stroke="transparent" strokeWidth={14} />
                 <path
                   d={geom.d}
@@ -3219,7 +3243,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                   strokeLinecap={edgeLineCap}
                   strokeLinejoin="round"
                   strokeDasharray={edgeDashArray}
-                  opacity={removed ? 0.75 : dimmed || stressEdgeHoverDim ? 0.28 : 0.92}
+                  opacity={removed ? 0.75 : cbOpen ? (dimmed || stressEdgeHoverDim ? 0.34 : 0.92) : dimmed || stressEdgeHoverDim ? 0.28 : 0.92}
                   markerEnd={markerEnd}
                   markerStart={markerStart}
                 />
@@ -3232,7 +3256,14 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     : simEdge?.status === "degraded"
                       ? tokens.edgeHealth.degraded
                       : tokens.edgeHealth.healthy,
-                  Boolean(simEdge && showEdgeFlow && !lowDetail && !prefersReducedMotion && !removed)
+                  Boolean(
+                    simEdge &&
+                      showEdgeFlow &&
+                      !lowDetail &&
+                      !prefersReducedMotion &&
+                      !removed &&
+                      shouldShowStressParticles(simEdge)
+                  )
                 )}
               </g>
             );
@@ -3826,13 +3857,14 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
 
           {/* 4.8. Board Added Edge Paths (below draft nodes so strokes never cover card text) */}
           {renderDraftLayer &&
-            draftEdgeLayout.routedDraftEdges.map(({ edge: de, geom, isEdgeSel, simEdge }) => {
+            draftEdgeLayout.routedDraftEdges.map(({ edge: de, geom, isEdgeSel, pill, simEdge }) => {
               const badgePos = draftEdgeLayout.resolvedDraftBadges.get(de.id) ?? {
                 x: geom.labelX,
                 y: geom.labelY,
               };
               const isReplication = de.kind === "replication";
               const replColor = theme === "light" ? "#0d9488" : "#2dd4bf";
+              const cbOpen = isCircuitBreakerOpen(simEdge);
               const isStressWarnOrCrit =
                 simEdge?.status === "degraded" || simEdge?.status === "critical";
               const simEdgeColor = simEdge
@@ -3844,7 +3876,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                 : isStandaloneDesignBoard
                   ? edgeColor
                   : "#10b981";
-              const edgeStrokeWidth = isEdgeSel ? 2.8 : simEdge?.status === "critical" ? 2.3 : isStandaloneDesignBoard ? 1.7 : 2;
+              const edgeStrokeWidth = isEdgeSel ? 2.8 : cbOpen || simEdge?.status === "critical" ? 2.3 : isStandaloneDesignBoard ? 1.7 : 2;
               const isDraftEdgeConnectedHover =
                 Boolean(stressReport) &&
                 hoveredNodeId !== null &&
@@ -3852,11 +3884,13 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               const draftStressDim =
                 Boolean(stressReport) && hoveredNodeId !== null && !isDraftEdgeConnectedHover && !isEdgeSel;
               const simFlowClass =
-                simEdge && showEdgeFlow && !lowDetail && (simEdge.rps > 0 || simEdge.status !== "healthy")
-                  ? `edge-flow-${simEdge.status}`
-                  : undefined;
+                cbOpen
+                  ? undefined
+                  : simEdge && showEdgeFlow && !lowDetail && (simEdge.rps > 0 || simEdge.status !== "healthy")
+                    ? `edge-flow-${simEdge.status}`
+                    : undefined;
               const marker =
-                simEdge?.status === "critical"
+                cbOpen || simEdge?.status === "critical"
                   ? "url(#arrow-critical-end)"
                   : simEdge?.status === "degraded"
                     ? "url(#arrow-degraded-end)"
@@ -3891,6 +3925,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     }
                   }}
                 >
+                  <title>{pill.tooltip}</title>
                   {/* Wide transparent hit area for easy edge clicking */}
                   <path d={geom.d} fill="none" stroke="transparent" strokeWidth={14} />
                   {/* Canvas background halo separates crossing edges cleanly */}
@@ -3908,25 +3943,35 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     d={geom.d}
                     className={simFlowClass}
                     fill="none"
-                    stroke={isEdgeSel ? tokens.accent : isReplication && !isStressWarnOrCrit ? replColor : simEdgeColor}
+                    stroke={
+                      cbOpen
+                        ? tokens.edgeHealth.critical
+                        : isEdgeSel
+                          ? tokens.accent
+                          : isReplication && !isStressWarnOrCrit
+                            ? replColor
+                            : simEdgeColor
+                    }
                     strokeWidth={isDraftEdgeConnectedHover ? edgeStrokeWidth + 0.6 : edgeStrokeWidth}
-                    strokeLinecap={isReplication ? "butt" : "round"}
+                    strokeLinecap={cbOpen ? "butt" : isReplication ? "butt" : "round"}
                     strokeLinejoin="round"
                     opacity={draftStressDim ? 0.34 : 0.96}
                     strokeDasharray={
-                      isReplication
-                        ? "2.5 4"
-                        : simEdge && showEdgeFlow && (simEdge.rps > 0 || simEdge.status !== "healthy")
-                          ? de.sync === false
-                            ? "4 5"
-                            : "6 5"
-                          : isStandaloneDesignBoard
+                      cbOpen
+                        ? TRIPPED_BREAKER_DASH
+                        : isReplication
+                          ? "2.5 4"
+                          : simEdge && showEdgeFlow && (simEdge.rps > 0 || simEdge.status !== "healthy")
                             ? de.sync === false
-                              ? "5 4"
-                              : undefined
-                            : de.sync === false
-                              ? "3 5"
-                              : "6 4"
+                              ? "4 5"
+                              : "6 5"
+                            : isStandaloneDesignBoard
+                              ? de.sync === false
+                                ? "5 4"
+                                : undefined
+                              : de.sync === false
+                                ? "3 5"
+                                : "6 4"
                     }
                     markerEnd={marker}
                   />
@@ -3939,7 +3984,13 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                       : simEdge?.status === "degraded"
                         ? tokens.edgeHealth.degraded
                         : tokens.edgeHealth.healthy,
-                    Boolean(simEdge && showEdgeFlow && !lowDetail && !prefersReducedMotion)
+                    Boolean(
+                      simEdge &&
+                        showEdgeFlow &&
+                        !lowDetail &&
+                        !prefersReducedMotion &&
+                        shouldShowStressParticles(simEdge)
+                    )
                   )}
                 </g>
               );
@@ -4315,49 +4366,13 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
 
           {/* 6. Board Added Edge Labels */}
           {renderDraftLayer &&
-            draftEdgeLayout.routedDraftEdges.map(({ edge: de, geom, isEdgeSel, showPill, pillLabel, pillW, simEdge }) => {
+            draftEdgeLayout.routedDraftEdges.map(({ edge: de, geom, isEdgeSel, showPill, pillLabel, pillW, pill }) => {
               if (!showPill) return null;
               const badgePos = draftEdgeLayout.resolvedDraftBadges.get(de.id) ?? {
                 x: geom.labelX,
                 y: geom.labelY,
               };
-              const isReplication = de.kind === "replication";
-              const isStressWarnOrCrit =
-                simEdge?.status === "degraded" || simEdge?.status === "critical";
-              const pillStrokeCol = isEdgeSel
-                ? tokens.accent
-                : simEdge?.status === "critical"
-                  ? "#ef4444"
-                  : simEdge?.status === "degraded"
-                    ? "#f59e0b"
-                    : isReplication
-                      ? theme === "light"
-                        ? "#0d9488"
-                        : "#2dd4bf"
-                      : simEdge?.status === "healthy"
-                        ? "#10b981"
-                        : isStandaloneDesignBoard
-                          ? pillStroke
-                          : "#10b981";
-              const pillTextCol = isEdgeSel
-                ? tokens.accent
-                : simEdge?.status === "critical"
-                  ? "#ef4444"
-                  : simEdge?.status === "degraded"
-                    ? "#d97706"
-                    : isReplication && !isStressWarnOrCrit
-                      ? theme === "light"
-                        ? "#0f766e"
-                        : "#2dd4bf"
-                      : simEdge?.status === "healthy"
-                        ? theme === "light"
-                          ? "#047857"
-                          : "#10b981"
-                        : isStandaloneDesignBoard
-                          ? mutedColor
-                          : theme === "light"
-                            ? "#047857"
-                            : "#10b981";
+              const pillColors = getDraftEdgePillColors(pill.tone, theme, isEdgeSel);
               return (
                 <g
                   key={`draft-badge-${de.id}`}
@@ -4380,16 +4395,17 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     }
                   }}
                 >
+                  <title>{pill.tooltip}</title>
                   <g>
                     <rect
                       x={badgePos.x - pillW / 2}
-                      y={badgePos.y - 9}
+                      y={badgePos.y - 9.5}
                       width={pillW}
-                      height={18}
-                      rx={6}
-                      fill={pillFill}
-                      stroke={pillStrokeCol}
-                      strokeWidth={1}
+                      height={19}
+                      rx={9.5}
+                      fill={pillColors.fill}
+                      stroke={pillColors.stroke}
+                      strokeWidth={isEdgeSel ? 1.4 : 1}
                       filter="url(#pill-shadow)"
                     />
                     <text
@@ -4397,15 +4413,19 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                       y={badgePos.y}
                       textAnchor="middle"
                       dominantBaseline="central"
-                      fontSize="10.5"
-                      fontWeight="600"
-                      fill={pillTextCol}
+                      fontSize="10"
+                      fontWeight={pill.isBoldAlert ? "700" : "600"}
+                      fontFamily="var(--font-mono)"
+                      style={{ fontVariantNumeric: "tabular-nums" }}
+                      fill={pillColors.text}
                     >
                       {pillLabel}
                     </text>
                   </g>
                   {!readOnly && isEdgeSel && (
                     <g
+                      role="button"
+                      aria-label="Delete edge"
                       style={{ cursor: "pointer" }}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -4413,7 +4433,8 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                         setSelectedDraft(null);
                       }}
                     >
-                      <circle cx={badgePos.x + pillW / 2 + 10} cy={badgePos.y} r={8} fill="#ef4444" />
+                      <title>Delete edge</title>
+                      <circle cx={badgePos.x + pillW / 2 + 10} cy={badgePos.y} r={8} fill="#dc2626" />
                       <text
                         x={badgePos.x + pillW / 2 + 10}
                         y={badgePos.y}
@@ -4453,7 +4474,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                   x: de.geom.labelX,
                   y: de.geom.labelY,
                 };
-                obstacles.push({ x: pos.x - de.pillW / 2, y: pos.y - 9, w: de.pillW, h: 18 });
+                obstacles.push({ x: pos.x - de.pillW / 2, y: pos.y - 9.5, w: de.pillW, h: 19 });
               }
               const placedPills: Rect[] = [];
               const hitsObstacle = (x: number, y: number, w: number, h: number) =>

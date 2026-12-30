@@ -12,6 +12,7 @@ import {
 import { getServiceActivityStatus } from "../domain/serviceStatus";
 import { safeExternalUrl } from "../domain/url";
 import { useScrollFades } from "../hooks/useScrollFades";
+import { EdgeResilienceSection } from "./EdgeResilienceSection";
 import { ScalingZoneSection, SIM_PROFILE_BOUNDS } from "./ScalingZoneSection";
 import type {
   BoardComment,
@@ -123,8 +124,8 @@ function parseOptionalNumber(raw: string): number | undefined {
 }
 
 function formatDeltaBadge(m: HeuristicsDiffMetric): { text: string; color: string } {
-  if (m.delta < 0) return { text: `${m.delta}`, color: "#10b981" };
-  if (m.delta > 0) return { text: `+${m.delta}`, color: "#ef4444" };
+  if (m.delta < 0) return { text: `${m.delta}`, color: "var(--aine-ok-text, #047857)" };
+  if (m.delta > 0) return { text: `+${m.delta}`, color: "var(--aine-danger-text, #b91c1c)" };
   return { text: "0", color: "var(--muted)" };
 }
 
@@ -826,16 +827,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                   id="aie-draft-edge-timeout"
                   name="draftEdgeTimeoutMs"
                   type="number"
-                  min={0}
+                  min={1}
+                  max={300000}
                   step={10}
                   style={inputStyle}
                   placeholder="auto"
                   value={edge.timeoutMs ?? ""}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const parsed = parseOptionalNumber(e.target.value);
                     onUpdateDraftEdge?.(edge.id, {
-                      timeoutMs: parseOptionalNumber(e.target.value),
-                    })
-                  }
+                      timeoutMs:
+                        parsed !== undefined && parsed > 0
+                          ? Math.min(300_000, parsed)
+                          : undefined,
+                    });
+                  }}
                 />
               </label>
             </div>
@@ -845,6 +851,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
               </span>
             )}
           </div>
+          <EdgeResilienceSection
+            selectionKey={`edge:${edge.id}`}
+            idPrefix="draft-edge"
+            resilience={edge.resilience}
+            inputStyle={inputStyle}
+            onResilienceChange={(resilience) =>
+              onUpdateDraftEdge?.(edge.id, { resilience })
+            }
+          />
           {onDeleteDraftItem && (
             <button
               type="button"
@@ -936,6 +951,36 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
               {
                 label: "Single-AZ Exposure",
                 metric: diffHeuristicsDelta.singleAzExposure,
+              },
+            ]
+          : []),
+        ...(diffHeuristicsDelta.retryStormRisks &&
+        (diffHeuristicsDelta.retryStormRisks.before > 0 ||
+          diffHeuristicsDelta.retryStormRisks.after > 0)
+          ? [
+              {
+                label: "Retry Storm Risks",
+                metric: diffHeuristicsDelta.retryStormRisks,
+              },
+            ]
+          : []),
+        ...(diffHeuristicsDelta.timeoutCascades &&
+        (diffHeuristicsDelta.timeoutCascades.before > 0 ||
+          diffHeuristicsDelta.timeoutCascades.after > 0)
+          ? [
+              {
+                label: "Timeout Cascades",
+                metric: diffHeuristicsDelta.timeoutCascades,
+              },
+            ]
+          : []),
+        ...(diffHeuristicsDelta.dualWriteHazards &&
+        (diffHeuristicsDelta.dualWriteHazards.before > 0 ||
+          diffHeuristicsDelta.dualWriteHazards.after > 0)
+          ? [
+              {
+                label: "Dual-Write Hazards",
+                metric: diffHeuristicsDelta.dualWriteHazards,
               },
             ]
           : []),

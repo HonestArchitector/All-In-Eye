@@ -540,7 +540,17 @@ export function useBoardState({
     (id: string, patch: Partial<Omit<DraftEdge, "id">>) => {
       updateActiveBoard((prev) => ({
         ...prev,
-        addedEdges: prev.addedEdges.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+        addedEdges: prev.addedEdges.map((e) => {
+          if (e.id !== id) return e;
+          const next: DraftEdge = { ...e, ...patch };
+          if ("resilience" in patch && patch.resilience === undefined) {
+            delete next.resilience;
+          }
+          if ("timeoutMs" in patch && patch.timeoutMs === undefined) {
+            delete next.timeoutMs;
+          }
+          return next;
+        }),
       }));
     },
     [updateActiveBoard]

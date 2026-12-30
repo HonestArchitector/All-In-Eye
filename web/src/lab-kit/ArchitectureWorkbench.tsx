@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AtlasCanvas } from "../components/AtlasCanvas";
 import { collectAvailableZones } from "../components/canvas/nodeBadges";
+import { EdgeResilienceSection } from "../components/EdgeResilienceSection";
 import { ScalingZoneSection, SIM_PROFILE_BOUNDS } from "../components/ScalingZoneSection";
 import { StressTestPanel, type StressNodeOption, type StressRunMode } from "../components/StressTestPanel";
 import { TeamTopologiesPanel } from "../components/TeamTopologiesPanel";
@@ -33,6 +34,7 @@ import {
   computeHeuristicsDelta,
   computeTopologyDiff,
 } from "../domain/diff";
+import { cloneEdgeResiliencePolicy } from "../domain/edgeResilience";
 import {
   computeBreakingPointRps,
   createPinnedBaseline,
@@ -134,7 +136,11 @@ function cloneBoard(b: DraftOverlay): DraftOverlay {
       ...n,
       simProfile: n.simProfile ? { ...n.simProfile } : undefined,
     })),
-    addedEdges: (b.addedEdges ?? []).map((e) => ({ ...e })),
+    addedEdges: (b.addedEdges ?? []).map((e) => {
+      const clonedResilience = cloneEdgeResiliencePolicy(e.resilience);
+      const { resilience: _r, ...rest } = e;
+      return clonedResilience ? { ...rest, resilience: clonedResilience } : rest;
+    }),
     notes: (b.notes ?? []).map((n) => ({ ...n })),
     positions: { ...(b.positions ?? {}) },
     ...(b.teams
@@ -294,7 +300,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
       currentTopo
     );
     const merged = buildMergedDiffView(diff);
-    const heuristics = computeHeuristicsDelta(baseTopo, currentTopo, null, activeBoard);
+    const heuristics = computeHeuristicsDelta(baseTopo, currentTopo, baseBoardForCompare, activeBoard);
     const beforeBp = computeBreakingPointRps(baseTopo, baseBoardForCompare);
     const afterBp = computeBreakingPointRps(currentTopo, activeBoard);
     return { diff, merged, heuristics, beforeBp, afterBp };
@@ -1261,7 +1267,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
           centerNodeRequest={centerNodeRequest}
           allowedPalette={effectiveAllowedPalette}
           safeInsets={{
-            top: activeMode === "diff" ? 60 : 24,
+            top: activeMode === "diff" ? 76 : 24,
             right: !readOnly && (activeMode === "edit" || activeMode === "stress") && (selectedNode || selectedContainer || selectedEdge) ? 280 : 24,
             bottom:
               activeMode === "stress" || activeMode === "teams"
@@ -1292,6 +1298,30 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
               Orphans: {diffComputation.heuristics.orphanResources.before} →{" "}
               {diffComputation.heuristics.orphanResources.after}
             </span>
+            {diffComputation.heuristics.retryStormRisks &&
+              (diffComputation.heuristics.retryStormRisks.before > 0 ||
+                diffComputation.heuristics.retryStormRisks.after > 0) && (
+                <span>
+                  Retry: {diffComputation.heuristics.retryStormRisks.before} →{" "}
+                  {diffComputation.heuristics.retryStormRisks.after}
+                </span>
+              )}
+            {diffComputation.heuristics.timeoutCascades &&
+              (diffComputation.heuristics.timeoutCascades.before > 0 ||
+                diffComputation.heuristics.timeoutCascades.after > 0) && (
+                <span>
+                  Timeout: {diffComputation.heuristics.timeoutCascades.before} →{" "}
+                  {diffComputation.heuristics.timeoutCascades.after}
+                </span>
+              )}
+            {diffComputation.heuristics.dualWriteHazards &&
+              (diffComputation.heuristics.dualWriteHazards.before > 0 ||
+                diffComputation.heuristics.dualWriteHazards.after > 0) && (
+                <span>
+                  Dual-Write: {diffComputation.heuristics.dualWriteHazards.before} →{" "}
+                  {diffComputation.heuristics.dualWriteHazards.after}
+                </span>
+              )}
             <span>
               BP RPS: {diffComputation.beforeBp ?? "—"} → {diffComputation.afterBp ?? "—"}
             </span>
@@ -1875,24 +1905,53 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                     id="aie-lab-edge-timeout"
                     name="labEdgeTimeoutMs"
                     type="number"
+                    min={1}
+                    max={300000}
+                    step={10}
                     className="aine-lab-input"
                     value={selectedEdge.timeoutMs ?? ""}
                     placeholder="none"
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      const num = raw.trim() === "" ? undefined : Number(raw);
+                      const parsed =
+                        num !== undefined && Number.isFinite(num) && num > 0
+                          ? Math.min(300_000, num)
+                          : undefined;
                       commitBoard((prev) => ({
                         ...prev,
-                        addedEdges: prev.addedEdges.map((ed) =>
-                          ed.id === selectedEdge.id
-                            ? {
-                                ...ed,
-                                timeoutMs: e.target.value ? Number(e.target.value) : undefined,
-                              }
-                            : ed
-                        ),
-                      }))
-                    }
+                        addedEdges: prev.addedEdges.map((ed) => {
+                          if (ed.id !== selectedEdge.id) return ed;
+                          if (parsed === undefined) {
+                            const { timeoutMs: _removed, ...rest } = ed;
+                            return rest;
+                          }
+                          return { ...ed, timeoutMs: parsed };
+                        }),
+                      }));
+                    }}
                   />
                 </label>
+                <EdgeResilienceSection
+                  selectionKey={`lab-edge:${selectedEdge.id}`}
+                  idPrefix="lab-edge"
+                  resilience={selectedEdge.resilience}
+                  inputClassName="aine-lab-input"
+                  labelClassName="aine-lab-field"
+                  onResilienceChange={(resilience) =>
+                    commitBoard((prev) => ({
+                      ...prev,
+                      addedEdges: prev.addedEdges.map((ed) => {
+                        if (ed.id !== selectedEdge.id) return ed;
+                        if (resilience === undefined) {
+                          const { resilience: _removed, ...rest } = ed;
+                          return rest;
+                        }
+                        return { ...ed, resilience };
+                      }),
+                    }))
+                  }
+                />
                 <button
                   className="btn btn-sm btn-danger"
                   onClick={() => handleRemoveDraftEdge(selectedEdge.id)}
