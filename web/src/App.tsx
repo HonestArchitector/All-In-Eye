@@ -769,7 +769,7 @@ export const App: React.FC = () => {
     return {
       id: basePreset?.id ?? "custom",
       name: basePreset?.name ?? "Custom Stress Scenario",
-      description: basePreset?.description ?? "Пользовательский сценарий нагрузки",
+      description: basePreset?.description ?? "Custom load scenario",
       kind: basePreset?.kind ?? "custom",
       entryNodeIds: basePreset?.entryNodeIds ?? [],
       targetRps: stressTargetRps,
@@ -2216,6 +2216,16 @@ export const App: React.FC = () => {
           "--panel-bottom-reserve": panelBottomReservePx,
           "--playground-offset": showPlaygroundBar ? "36px" : "0px",
           "--toast-right": inspectorOpen && !embedMode && !drilldownService ? "344px" : "20px",
+          "--stress-left": embedMode
+            ? "16px"
+            : explorerOpen && !isReadOnly
+              ? "368px"
+              : explorerOpen
+                ? "308px"
+                : !isReadOnly
+                  ? "74px"
+                  : "16px",
+          "--stress-right": inspectorOpen && !embedMode && !drilldownService ? "340px" : "16px",
         } as React.CSSProperties
       }
     >

@@ -1663,4 +1663,125 @@ describe("Stage 2.2 resilience solver", () => {
     assert.equal(report.edgeMetrics["e:gp"].retryExtraRps, undefined);
     assert.equal(report.overallStatus, "healthy");
   });
+
+  it("bounds findLongestSyncChain on dense sync graphs and sanitizes NaN/oversized targetRps", () => {
+    const svcCount = 16;
+    const denseTopo: Topology = {
+      schemaVersion: "1.0.0",
+      services: Array.from({ length: svcCount }, (_, i) => ({
+        id: `svc:n${i}`,
+        name: `n${i}`,
+        source: "manual" as const,
+        hasSnapshot: false,
+        lastSeen: "",
+      })),
+      containers: [],
+      edges: [],
+    };
+    for (let i = 0; i < svcCount; i++) {
+      for (let j = i + 1; j < svcCount; j++) {
+        denseTopo.edges.push({
+          id: `e:${i}:${j}`,
+          from: `svc:n${i}`,
+          to: `svc:n${j}`,
+          kind: "http",
+          direction: "out",
+          count: 1,
+          source: "manual",
+        });
+      }
+    }
+    const scenarios = generateStressScenarios(denseTopo);
+    assert.ok(scenarios.some((s) => s.kind === "deep_sync_chain"));
+
+    const topo = makeCacheDbTopology();
+    const nanRamp = runStressRampUp(topo, baseScenario({ targetRps: Number.NaN }), {
+      maxRps: 5_000_000,
+    });
+    assert.equal(nanRamp.frames[nanRamp.frames.length - 1].targetRps, 1_000_000);
+
+    const nanBp = findStressBreakingPoint(topo, baseScenario({ targetRps: Number.NaN }));
+    assert.ok(nanBp.maxTestedRps <= 1_000_000);
+
+    const oversizedBp = findStressBreakingPoint(topo, baseScenario({ targetRps: 50_000_000 }));
+    assert.equal(oversizedBp.maxTestedRps, 1_000_000);
+  });
+
+  it("findStressBreakingPoint returns 0 when topology is already critical at 0 RPS", () => {
+    const topo = makeCacheDbTopology();
+    const bp = findStressBreakingPoint(
+      topo,
+      baseScenario({
+        targetRps: 200,
+        chaos: { killedNodeIds: ["svc:api"], latencySpikeNodeIds: {} },
+      })
+    );
+    assert.equal(bp.breakingRps, 0);
+    assert.equal(bp.bottleneckId, "svc:api");
+  });
+
+  it("honors NodeSimProfile.readRatio override and skips forwarding into killed cache node", () => {
+    const topo = makeCacheDbTopology();
+    const readHeavyDefault = runStressTest(
+      topo,
+      baseScenario({ targetRps: 500, readWriteRatio: 0.9 })
+    );
+    const writeOverride = runStressTest(
+      topo,
+      baseScenario({
+        targetRps: 500,
+        readWriteRatio: 0.9,
+        profileOverrides: {
+          "svc:api": { readRatio: 0.1 },
+        },
+      })
+    );
+    assert.equal(writeOverride.nodeMetrics["svc:api"].readRps, 50);
+    assert.equal(writeOverride.nodeMetrics["svc:api"].writeRps, 450);
+    assert.ok(
+      writeOverride.nodeMetrics["res:db"].incomingRps >
+        readHeavyDefault.nodeMetrics["res:db"].incomingRps
+    );
+
+    const killedCache = runStressTest(
+      topo,
+      baseScenario({
+        targetRps: 300,
+        readWriteRatio: 0.8,
+        chaos: { killedNodeIds: ["res:cache"], latencySpikeNodeIds: {} },
+      })
+    );
+    assert.equal(killedCache.nodeMetrics["res:cache"].status, "killed");
+    assert.equal(killedCache.nodeMetrics["res:cache"].incomingRps, 0);
+    assert.equal(killedCache.nodeMetrics["res:db"].incomingRps, 300);
+    assert.ok(killedCache.nodeMetrics["res:db"].reasons.includes("cache_killed_fallthrough"));
+  });
+
+  it("flags significant breaking-point drop as regressed even with slight latency dip", () => {
+    const topo = makeCacheDbTopology();
+    const before = runStressTest(
+      topo,
+      baseScenario({
+        targetRps: 100,
+        readWriteRatio: 0.9,
+        profileOverrides: { "svc:api": { baseLatencyMs: 25, capacityRps: 1000, replicas: 2 } },
+      })
+    );
+    const after = runStressTest(
+      topo,
+      baseScenario({
+        targetRps: 100,
+        readWriteRatio: 0.9,
+        profileOverrides: { "svc:api": { baseLatencyMs: 18, capacityRps: 1000, replicas: 2 } },
+      })
+    );
+    const delta = computeStressBaselineDelta(
+      createPinnedBaseline("Before", before, 1000),
+      after,
+      800
+    );
+    assert.ok(delta.p95DeltaMs <= -5);
+    assert.equal(delta.breakingPointDelta, -200);
+    assert.equal(delta.verdict, "regressed");
+  });
 });

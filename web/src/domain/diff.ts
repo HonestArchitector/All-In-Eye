@@ -32,7 +32,6 @@ export function buildMergedDiffView(diff: TopologyDiff): MergedDiffView {
   const edgeStatus: Record<string, DiffStatus> = {};
 
   const addedSvcIds = new Set(diff.addedServices.map((s) => s.id));
-  const removedSvcIds = new Set(diff.removedServices.map((s) => s.id));
   const addedContIds = new Set(diff.addedContainers.map((c) => c.id));
   const removedContIds = new Set(diff.removedContainers.map((c) => c.id));
   const addedResIds = new Set(diff.addedResources.map((r) => r.id));
@@ -104,11 +103,6 @@ export function buildMergedDiffView(diff: TopologyDiff): MergedDiffView {
   for (const r of diff.removedResources as Resource[]) {
     if (!nodeStatus[r.id]) {
       nodeStatus[r.id] = "removed";
-    }
-  }
-  for (const s of diff.removedServices) {
-    if (removedSvcIds.has(s.id)) {
-      nodeStatus[s.id] = "removed";
     }
   }
 

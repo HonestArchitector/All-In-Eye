@@ -702,7 +702,15 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	draft.UpdatedAt = time.Now().UTC()
 	saved, err := s.repo.SaveDraftChecked(r.Context(), draft)
 	if errors.Is(err, store.ErrRevisionConflict) {
-		latest, _ := s.repo.GetDraft(r.Context(), id)
+		latest, getErr := s.repo.GetDraft(r.Context(), id)
+		if getErr != nil {
+			s.logger.Warn("failed to fetch latest draft on revision conflict", "draft_id", id, "error", getErr)
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": "draft was modified by another user",
+				"code":  "revision_conflict",
+			})
+			return
+		}
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error":           "draft was modified by another user",
 			"code":            "revision_conflict",
@@ -712,22 +720,26 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		s.logger.Error("failed to save draft", "draft_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to save draft")
 		return
 	}
 	p, _ := r.Context().Value(principalContextKey{}).(auth.Principal)
-	_, _ = s.repo.SaveDraftVersion(r.Context(), domain.DraftVersion{
+	if _, verErr := s.repo.SaveDraftVersion(r.Context(), domain.DraftVersion{
 		DraftID:  id,
 		Author:   p.Subject,
 		Summary:  "Saved board snapshot",
 		Status:   saved.Status,
 		Snapshot: saved,
-	})
+	}); verErr != nil {
+		s.logger.Warn("failed to save draft version snapshot", "draft_id", id, "error", verErr)
+	}
 	s.recordAudit(r, "draft.save", id, http.StatusOK)
 	writeJSON(w, http.StatusOK, saved)
 }
 
 var (
+	// Mirror validation regexes in web/src/domain/boardStorage.ts.
 	safeColorHexRe  = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
 	safeColorVarRe  = regexp.MustCompile(`^var\(--aine-[a-z0-9-]+\)$`)
 	safeMetaTokenRe = regexp.MustCompile(`^[a-zA-Z0-9._:-]+$`)
@@ -755,13 +767,13 @@ func validateSimProfile(p *domain.NodeSimProfile, label string) error {
 	if !isFiniteFloat(p.CapacityRPS) || p.CapacityRPS < 0 || p.CapacityRPS > 1_000_000 {
 		return errors.New(label + ": capacityRps must be finite and in [0, 1000000]")
 	}
-	if !isFiniteFloat(p.BaseLatencyMs) || p.BaseLatencyMs < 0 || p.BaseLatencyMs > 60_000 {
+	if p.BaseLatencyMs != nil && (!isFiniteFloat(*p.BaseLatencyMs) || *p.BaseLatencyMs < 0 || *p.BaseLatencyMs > 60_000) {
 		return errors.New(label + ": baseLatencyMs must be finite and in [0, 60000]")
 	}
 	if p.Replicas < 0 || p.Replicas > 1000 {
 		return errors.New(label + ": replicas must be in [0, 1000]")
 	}
-	if !isFiniteFloat(p.CacheHitRate) || p.CacheHitRate < 0 || p.CacheHitRate > 1 {
+	if p.CacheHitRate != nil && (!isFiniteFloat(*p.CacheHitRate) || *p.CacheHitRate < 0 || *p.CacheHitRate > 1) {
 		return errors.New(label + ": cacheHitRate must be finite and in [0, 1]")
 	}
 	if p.Shards < 0 || p.Shards > 256 {
@@ -859,8 +871,33 @@ func validateDraftOverlay(draft *domain.DraftOverlay) error {
 			return errors.New("invalid team interaction kind: " + string(ti.Kind))
 		}
 	}
+	if len(draft.AddedContainers) > 2000 {
+		return errors.New("too many added containers (max 2000)")
+	}
+	if len(draft.AddedNodes) > 2000 {
+		return errors.New("too many added nodes (max 2000)")
+	}
+	if len(draft.AddedEdges) > 4000 {
+		return errors.New("too many added edges (max 4000)")
+	}
+	if len(draft.Notes) > 2000 {
+		return errors.New("too many notes (max 2000)")
+	}
+	if len(draft.Positions) > 4000 {
+		return errors.New("too many positions (max 4000)")
+	}
 	for i := range draft.AddedContainers {
 		c := &draft.AddedContainers[i]
+		c.ID = strings.TrimSpace(c.ID)
+		c.Name = strings.TrimSpace(c.Name)
+		if c.ID == "" || len(c.ID) > 256 || c.Name == "" || len(c.Name) > 256 {
+			return errors.New("addedContainer id and name are required and must be <= 256 bytes")
+		}
+		switch c.Kind {
+		case "postgres", "mysql", "mongodb", "redis", "kafka", "rabbitmq", "http", "other", "domain":
+		default:
+			return errors.New("addedContainer " + c.ID + ": invalid kind: " + c.Kind)
+		}
 		c.PresetID = strings.TrimSpace(c.PresetID)
 		c.Zone = strings.TrimSpace(c.Zone)
 		if err := validateMetaToken(c.PresetID, "addedContainer "+c.ID+": presetId", 64); err != nil {
@@ -875,6 +912,20 @@ func validateDraftOverlay(draft *domain.DraftOverlay) error {
 	}
 	for i := range draft.AddedNodes {
 		n := &draft.AddedNodes[i]
+		n.ID = strings.TrimSpace(n.ID)
+		n.Name = strings.TrimSpace(n.Name)
+		n.ContainerID = strings.TrimSpace(n.ContainerID)
+		if n.ID == "" || len(n.ID) > 256 || n.Name == "" || len(n.Name) > 256 {
+			return errors.New("addedNode id and name are required and must be <= 256 bytes")
+		}
+		if len(n.ContainerID) > 256 {
+			return errors.New("addedNode " + n.ID + ": containerId must be <= 256 bytes")
+		}
+		switch n.Kind {
+		case "service", "table", "topic", "queue", "cache", "endpoint", "database":
+		default:
+			return errors.New("addedNode " + n.ID + ": invalid kind: " + n.Kind)
+		}
 		n.PresetID = strings.TrimSpace(n.PresetID)
 		n.Zone = strings.TrimSpace(n.Zone)
 		if err := validateMetaToken(n.PresetID, "addedNode "+n.ID+": presetId", 64); err != nil {
@@ -887,12 +938,45 @@ func validateDraftOverlay(draft *domain.DraftOverlay) error {
 			return err
 		}
 	}
-	for _, e := range draft.AddedEdges {
+	for i := range draft.AddedEdges {
+		e := &draft.AddedEdges[i]
+		e.ID = strings.TrimSpace(e.ID)
+		e.From = strings.TrimSpace(e.From)
+		e.To = strings.TrimSpace(e.To)
+		if e.ID == "" || len(e.ID) > 256 || e.From == "" || len(e.From) > 256 || e.To == "" || len(e.To) > 256 {
+			return errors.New("addedEdge id, from, and to are required and must be <= 256 bytes")
+		}
+		if len(e.Label) > 256 {
+			return errors.New("addedEdge " + e.ID + ": label must be <= 256 bytes")
+		}
+		if len(e.Protocol) > 64 {
+			return errors.New("addedEdge " + e.ID + ": protocol must be <= 64 bytes")
+		}
+		switch e.Kind {
+		case "", domain.EdgeDB, domain.EdgeCache, domain.EdgeQueue, domain.EdgeHTTP, domain.EdgeDependsOn, domain.EdgeReplication:
+		default:
+			return errors.New("addedEdge " + e.ID + ": invalid kind: " + string(e.Kind))
+		}
+		switch e.Direction {
+		case "", domain.DirectionOut, domain.DirectionIn, domain.DirectionBoth:
+		default:
+			return errors.New("addedEdge " + e.ID + ": invalid direction: " + string(e.Direction))
+		}
 		if !isFiniteFloat(e.TimeoutMs) || e.TimeoutMs < 0 || e.TimeoutMs > 300_000 {
 			return errors.New("addedEdge " + e.ID + ": timeoutMs must be finite and in [0, 300000]")
 		}
 		if err := validateEdgeResiliencePolicy(e.Resilience, "addedEdge "+e.ID); err != nil {
 			return err
+		}
+	}
+	for i := range draft.Notes {
+		n := &draft.Notes[i]
+		n.ID = strings.TrimSpace(n.ID)
+		if n.ID == "" || len(n.ID) > 256 {
+			return errors.New("note id is required and must be <= 256 bytes")
+		}
+		if len(n.Text) > 10_000 {
+			return errors.New("note " + n.ID + ": text must be <= 10000 bytes")
 		}
 	}
 	return nil

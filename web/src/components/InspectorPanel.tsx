@@ -279,6 +279,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
               id={`aie-comment-${targetId}`}
               name="boardComment"
               type="text"
+              aria-label="Review comment"
               value={commentText}
               onChange={(e) => setCommentText(e.target.value)}
               placeholder="Add review comment..."
@@ -314,6 +315,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                 key={f.id}
                 role="button"
                 tabIndex={0}
+                aria-pressed={isActive}
                 className={`finding-card ${isActive ? "finding-card-active" : ""}`}
                 onClick={() => onSelectFinding(isActive ? null : f.id)}
                 onKeyDown={(e) => {
@@ -531,7 +533,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
             <span className="pill">Draft · {preset ? preset.shortLabel : node.kind}</span>
             <h3>{node.name}</h3>
           </div>
-          <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+          <button className="btn-icon" onClick={onClose} title="Hide Inspector" aria-label="Close inspector">
             ×
           </button>
         </div>,
@@ -642,7 +644,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
             <span className="pill">Draft Container · {cont.kind}</span>
             <h3>{cont.name}</h3>
           </div>
-          <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+          <button className="btn-icon" onClick={onClose} title="Hide Inspector" aria-label="Close inspector">
             ×
           </button>
         </div>,
@@ -722,7 +724,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
             <span className="pill">Draft Edge · {effectiveKind}</span>
             <h3>{edge.label || edge.protocol || "Connection"}</h3>
           </div>
-          <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+          <button className="btn-icon" onClick={onClose} title="Hide Inspector" aria-label="Close inspector">
             ×
           </button>
         </div>,
@@ -829,7 +831,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                   type="number"
                   min={1}
                   max={300000}
-                  step={10}
+                  step={1}
                   style={inputStyle}
                   placeholder="auto"
                   value={edge.timeoutMs ?? ""}
@@ -884,7 +886,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
             <span className="pill">Draft Note</span>
             <h3>Architectural Note</h3>
           </div>
-          <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+          <button className="btn-icon" onClick={onClose} title="Hide Inspector" aria-label="Close inspector">
             ×
           </button>
         </div>,
@@ -994,20 +996,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
               {activeDiff.from.label} → {activeDiff.to.label}
             </h3>
           </div>
-          <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+          <button className="btn-icon" onClick={onClose} title="Hide Inspector" aria-label="Close inspector">
             ×
           </button>
         </div>,
         <>
           <div className="stats-grid">
             <div className="stat-card">
-              <span className="stat-val" style={{ color: "#10b981" }}>
+              <span className="stat-val" style={{ color: "var(--aine-ok-text, #047857)" }}>
                 +{activeDiff.summary.addedServices + activeDiff.summary.addedResources}
               </span>
               <span className="stat-lbl">Added Nodes</span>
             </div>
             <div className="stat-card">
-              <span className="stat-val" style={{ color: "#ef4444" }}>
+              <span className="stat-val" style={{ color: "var(--aine-danger-text, #b91c1c)" }}>
                 −{activeDiff.summary.removedServices + activeDiff.summary.removedResources}
               </span>
               <span className="stat-lbl">Removed Nodes</span>
@@ -1084,7 +1086,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                       onClick={() => onFocusNode?.(s.id)}
                     >
                       <span>{s.name}</span>
-                      <span className="mono" style={{ color: "#10b981", fontWeight: 700 }}>+ svc</span>
+                      <span className="mono" style={{ color: "var(--aine-ok-text, #047857)", fontWeight: 700 }}>+ svc</span>
                     </button>
                   </li>
                 ))}
@@ -1097,7 +1099,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                       onClick={() => onFocusNode?.(s.id)}
                     >
                       <span>{s.name}</span>
-                      <span className="mono" style={{ color: "#ef4444", fontWeight: 700 }}>− svc</span>
+                      <span className="mono" style={{ color: "var(--aine-danger-text, #b91c1c)", fontWeight: 700 }}>− svc</span>
                     </button>
                   </li>
                 ))}
@@ -1110,7 +1112,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                       onClick={() => onFocusNode?.(c.id)}
                     >
                       <span>{c.name}</span>
-                      <span className="mono" style={{ color: "#10b981", fontWeight: 700 }}>+ {c.kind}</span>
+                      <span className="mono" style={{ color: "var(--aine-ok-text, #047857)", fontWeight: 700 }}>+ {c.kind}</span>
                     </button>
                   </li>
                 ))}
@@ -1123,7 +1125,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
                       onClick={() => onFocusNode?.(c.id)}
                     >
                       <span>{c.name}</span>
-                      <span className="mono" style={{ color: "#ef4444", fontWeight: 700 }}>− {c.kind}</span>
+                      <span className="mono" style={{ color: "var(--aine-danger-text, #b91c1c)", fontWeight: 700 }}>− {c.kind}</span>
                     </button>
                   </li>
                 ))}
@@ -1140,7 +1142,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
     return wrapInspector(
       <div className="inspector-header">
         <h3>{heuristicsEnabled ? "Findings & Overview" : "Overview"}</h3>
-        <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+        <button className="btn-icon" onClick={onClose} title="Hide Inspector" aria-label="Close inspector">
           ×
         </button>
       </div>,
@@ -1248,7 +1250,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
           </div>
           <h3>{svc.name}</h3>
         </div>
-        <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+        <button className="btn-icon" onClick={onClose} title="Hide Inspector" aria-label="Close inspector">
           ×
         </button>
       </div>,
@@ -1553,7 +1555,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = React.memo(({
           <span className="pill">{containerName} · {resource.kind}</span>
           <h3>{resource.name}</h3>
         </div>
-        <button className="btn-icon" onClick={onClose} title="Hide Inspector">
+        <button className="btn-icon" onClick={onClose} title="Hide Inspector" aria-label="Close inspector">
           ×
         </button>
       </div>,

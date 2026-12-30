@@ -611,8 +611,9 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
     const node = nodes.get(nodeId);
     if (!node) return;
 
-    const rpsRead = rps * rRatio;
-    const rpsWrite = rps * (1 - rRatio);
+    const effectiveReadRatio = node.profile.readRatio ?? rRatio;
+    const rpsRead = rps * effectiveReadRatio;
+    const rpsWrite = rps * (1 - effectiveReadRatio);
 
     incomingRps.set(nodeId, (incomingRps.get(nodeId) ?? 0) + rps);
     readRpsMap.set(nodeId, (readRpsMap.get(nodeId) ?? 0) + rpsRead);
@@ -665,7 +666,7 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
         const nextPath = new Set(path);
         nextPath.add(de.to);
         if (!revisited) {
-          propagate(de.to, forwarded, rRatio, depth + 1, nextPath);
+          propagate(de.to, forwarded, effectiveReadRatio, depth + 1, nextPath);
         } else {
           incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
         }
@@ -730,7 +731,7 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
         const { forwarded } = applyEdgeForwarding(de, delivered);
         const nextPath = new Set(path);
         nextPath.add(de.to);
-        propagate(de.to, forwarded, rRatio, depth + 1, nextPath);
+        propagate(de.to, forwarded, effectiveReadRatio, depth + 1, nextPath);
       }
       return;
     }
@@ -835,23 +836,29 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
 
       for (const ce of cacheEdges) {
         cacheFallbackEdgeIds.add(ce.edge.id);
-        const cacheNode = nodes.get(ce.to)!;
-        const { forwarded, shed } = applyEdgeForwarding(ce, readPerCache);
-        const nextPath = new Set(path);
-        nextPath.add(ce.to);
-        if (forwarded > 0) {
-          propagate(ce.to, forwarded, 1, depth + 1, nextPath);
-        }
-
         if (killedSet.has(ce.to)) {
           anyCacheKilled = true;
           missReadRps += readPerCache;
-        } else {
-          const hitRate = scenario.coldStart
-            ? 0.05
-            : clamp(cacheNode.profile.cacheHitRate ?? 0.8, 0, 0.99);
-          missReadRps += shed + forwarded * (1 - hitRate);
+          continue;
         }
+        const cacheNode = nodes.get(ce.to)!;
+        const revisited = path.has(ce.to);
+        const offered = revisited ? readPerCache * 0.5 : readPerCache;
+        const { forwarded, shed } = applyEdgeForwarding(ce, offered);
+        const nextPath = new Set(path);
+        nextPath.add(ce.to);
+        if (forwarded > 0) {
+          if (!revisited) {
+            propagate(ce.to, forwarded, 1, depth + 1, nextPath);
+          } else {
+            incomingRps.set(ce.to, (incomingRps.get(ce.to) ?? 0) + forwarded);
+          }
+        }
+
+        const hitRate = scenario.coldStart
+          ? 0.05
+          : clamp(cacheNode.profile.cacheHitRate ?? 0.8, 0, 0.99);
+        missReadRps += shed + forwarded * (1 - hitRate);
       }
 
       const dbTotalRps = rpsWrite + missReadRps;
@@ -863,7 +870,7 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
         } else if (scenario.coldStart && rpsRead > 0) {
           addReason(reasonsMap, de.to, "cold_start_thundering_herd");
         }
-        if (rRatio < 0.5 && rpsWrite > 0) {
+        if (effectiveReadRatio < 0.5 && rpsWrite > 0) {
           addReason(reasonsMap, de.to, "write_heavy_bypass");
         }
       });
@@ -876,7 +883,7 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
         const nextPath = new Set(path);
         nextPath.add(de.to);
         if (!revisited) {
-          propagate(de.to, forwarded, rRatio, depth + 1, nextPath);
+          propagate(de.to, forwarded, effectiveReadRatio, depth + 1, nextPath);
         } else {
           incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
         }
@@ -886,8 +893,8 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
           dbEdges.some((de) => nodes.get(de.to)?.profile.role === "replica") &&
           dbEdges.some((de) => nodes.get(de.to)?.profile.role !== "replica");
         if (hasSplitRoles) {
-          forwardDbEdges(dbEdges, rps, rRatio, (de) => {
-            if (rRatio < 0.5 && rpsWrite > 0 && nodes.get(de.to)?.profile.role !== "replica") {
+          forwardDbEdges(dbEdges, rps, effectiveReadRatio, (de) => {
+            if (effectiveReadRatio < 0.5 && rpsWrite > 0 && nodes.get(de.to)?.profile.role !== "replica") {
               addReason(reasonsMap, de.to, "write_heavy_bypass");
             }
           });
@@ -896,7 +903,7 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
             const revisited = path.has(de.to);
             const offered = revisited ? rps * 0.5 : rps;
             if (de.edge.kind === "db" || nodes.get(de.to)?.isDb) {
-              if (rRatio < 0.5 && rpsWrite > 0) {
+              if (effectiveReadRatio < 0.5 && rpsWrite > 0) {
                 addReason(reasonsMap, de.to, "write_heavy_bypass");
               }
             }
@@ -904,7 +911,7 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
             const nextPath = new Set(path);
             nextPath.add(de.to);
             if (!revisited) {
-              propagate(de.to, forwarded, rRatio, depth + 1, nextPath);
+              propagate(de.to, forwarded, effectiveReadRatio, depth + 1, nextPath);
             } else {
               // Apply damped load to cycle target without recursing infinitely
               incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
@@ -922,7 +929,7 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
       const nextPath = new Set(path);
       nextPath.add(de.to);
       if (!revisited) {
-        propagate(de.to, forwarded, rRatio, depth + 1, nextPath);
+        propagate(de.to, forwarded, effectiveReadRatio, depth + 1, nextPath);
       } else {
         incomingRps.set(de.to, (incomingRps.get(de.to) ?? 0) + forwarded);
       }
@@ -1576,14 +1583,16 @@ export function runStressRampUp(
   const capacities = Array.from(nodes.values()).map((n) => n.effectiveCapacityRps);
   const minCapacity = capacities.length > 0 ? Math.min(...capacities) : 400;
 
-  const autoMaxRps = Math.max(
-    Math.round(scenario.targetRps * 2),
-    Math.round(minCapacity * 3),
-    1200
+  const sanitizedTargetRps = Number.isFinite(scenario.targetRps)
+    ? Math.max(0, Math.min(1_000_000, scenario.targetRps))
+    : 0;
+  const autoMaxRps = Math.min(
+    1_000_000,
+    Math.max(Math.round(sanitizedTargetRps * 2), Math.round(minCapacity * 3), 1200)
   );
   const maxRps =
     options?.maxRps && Number.isFinite(options.maxRps) && options.maxRps > 0
-      ? Math.round(options.maxRps)
+      ? Math.min(1_000_000, Math.round(options.maxRps))
       : autoMaxRps;
   const minRps = Math.min(maxRps, Math.max(1, Math.min(50, Math.round(maxRps * 0.08)) || 1));
 
@@ -1696,12 +1705,28 @@ export function findStressBreakingPoint(
   if (topology.services.length === 0 && topology.containers.length === 0) {
     return { breakingRps: null, bottleneckName: null, bottleneckId: null, maxTestedRps: 0 };
   }
-  const highStart = Math.max(5000, Math.round(Math.max(100, scenario.targetRps) * 10));
+  const sanitizedTargetRps = Number.isFinite(scenario.targetRps)
+    ? Math.max(0, Math.min(1_000_000, scenario.targetRps))
+    : 0;
+  const highStart = Math.min(
+    1_000_000,
+    Math.max(5000, Math.round(Math.max(100, sanitizedTargetRps) * 10))
+  );
+  const atZero = runStressTest(topology, { ...scenario, targetRps: 0 });
+  if (atZero.overallStatus === "critical") {
+    const top = atZero.bottlenecks[0];
+    return {
+      breakingRps: 0,
+      bottleneckName: top?.nodeName ?? null,
+      bottleneckId: top?.nodeId ?? null,
+      maxTestedRps: highStart,
+    };
+  }
   const atHigh = runStressTest(topology, { ...scenario, targetRps: highStart });
   if (atHigh.overallStatus !== "critical") {
     return { breakingRps: null, bottleneckName: null, bottleneckId: null, maxTestedRps: highStart };
   }
-  let low = 10;
+  let low = 0;
   let high = highStart;
   let bestReport = atHigh;
   for (let i = 0; i < 10; i++) {
@@ -1739,13 +1764,18 @@ function findLongestSyncChain(
     list.push(de);
   }
 
+  const MAX_SYNC_CHAIN_VISITS = 10_000;
+  let visits = 0;
   let best: DirectedEdge[] = [];
   const dfs = (curr: string, visited: Set<string>, path: DirectedEdge[]) => {
+    if (visits >= MAX_SYNC_CHAIN_VISITS) return;
+    visits += 1;
     if (path.length > best.length) {
       best = [...path];
     }
     if (path.length >= 8) return;
     for (const de of syncOut.get(curr) ?? []) {
+      if (visits >= MAX_SYNC_CHAIN_VISITS) return;
       if (visited.has(de.to)) continue;
       visited.add(de.to);
       path.push(de);
@@ -1756,6 +1786,7 @@ function findLongestSyncChain(
   };
 
   for (const nodeId of nodes.keys()) {
+    if (visits >= MAX_SYNC_CHAIN_VISITS) break;
     dfs(nodeId, new Set([nodeId]), []);
   }
   return best;

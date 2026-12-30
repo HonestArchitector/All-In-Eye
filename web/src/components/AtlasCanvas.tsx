@@ -102,6 +102,8 @@ interface AtlasCanvasProps {
   search: string;
   selection: Selection;
   readOnly: boolean;
+  /** Allows click-selection of draft items even when structural edits are disabled (e.g. Stress mode). Defaults to !readOnly. */
+  allowSelection?: boolean;
   showDraftOverlay?: boolean;
   draft: DraftOverlay;
   savingBoard: boolean;
@@ -226,6 +228,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
   search,
   selection,
   readOnly,
+  allowSelection,
   showDraftOverlay,
   draft,
   savingBoard,
@@ -327,6 +330,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
   onAssignIdsToTeam,
 }) => {
   const [viewport, setViewport] = useState<ViewportTransform>({ x: 0, y: 0, zoom: 1 });
+  const canSelectDraft = allowSelection ?? !readOnly;
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [activeTool, setActiveTool] = useState<BoardEditorTool>("select");
   const [templatesOpen, setTemplatesOpen] = useState(false);
@@ -455,7 +459,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
   useEffect(() => {
     if (readOnly) {
       if (!canComment) setActiveTool("select");
-      setSelectedDraft(null);
+      if (!canSelectDraft) setSelectedDraft(null);
       setInlineEdit(null);
       setConnectPreview(null);
       setGuides({});
@@ -465,7 +469,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
       setReparentTargetContainerId(null);
       setBulkTemplateOpen(false);
     }
-  }, [readOnly, canComment]);
+  }, [readOnly, canComment, canSelectDraft]);
 
   // Clear open pin popovers & multi-selection when switching boards.
   useEffect(() => {
@@ -525,7 +529,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
 
   // Keyboard shortcuts for Board Editor 2.0 (undo/redo owned by useKeyboardShortcuts)
   useEffect(() => {
-    if ((readOnly && !canComment) || shortcutsDisabled) return;
+    if ((readOnly && !canComment && !canSelectDraft) || shortcutsDisabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -635,6 +639,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
   }, [
     readOnly,
     canComment,
+    canSelectDraft,
     shortcutsDisabled,
     selectedDraft,
     newPinDraft,
@@ -2219,6 +2224,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               className="btn-icon-mini"
               onClick={() => handleStepZoom(-0.15)}
               title="Zoom out"
+              aria-label="Zoom out"
               style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
             >
               <MinusIcon size={13} />
@@ -2227,6 +2233,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               className="dock-zoom-label"
               onClick={handleResetZoom100}
               title="Reset zoom to 100%"
+              aria-label={`Reset zoom to 100% (currently ${Math.round(viewport.zoom * 100)}%)`}
             >
               {Math.round(viewport.zoom * 100)}%
             </button>
@@ -2234,6 +2241,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               className="btn-icon-mini"
               onClick={() => handleStepZoom(0.15)}
               title="Zoom in"
+              aria-label="Zoom in"
               style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
             >
               <PlusIcon size={13} />
@@ -2244,6 +2252,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
             className="btn-icon-mini"
             onClick={handleFitView}
             title="Fit architecture inside unobstructed canvas"
+            aria-label="Fit architecture to view"
             style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
           >
             <FitScreenIcon size={14} />
@@ -2357,6 +2366,18 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                   onClick={() => onAddDraftNodeAt?.("New Service", "service", 320, 220)}
                 >
                   + Add Service
+                </button>
+              )}
+              {getFilteredPresetGroups(allowedPalette).length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setTemplatesOpen(false);
+                    setPresetsOpen(true);
+                  }}
+                >
+                  Components (P)
                 </button>
               )}
               <button
@@ -2809,17 +2830,17 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               return (
                 <g
                   key={dc.id}
-                  style={{ cursor: readOnly ? "default" : activeTool === "connect" ? "crosshair" : "grab" }}
+                  style={{ cursor: readOnly ? (canSelectDraft ? "pointer" : "default") : activeTool === "connect" ? "crosshair" : "grab" }}
                   onMouseEnter={() => setHoveredNodeId(dc.id)}
                   onMouseLeave={() => setHoveredNodeId(null)}
                   onPointerDown={readOnly ? undefined : (e) => startDrag(e, "draftContainer", dc.id, dc.x, dc.y)}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (!readOnly) {
-                      if (e.shiftKey) {
+                    if (canSelectDraft) {
+                      if (!readOnly && e.shiftKey) {
                         toggleMultiSelect(dc.id);
                       } else {
-                        setMultiSelectedIds(new Set());
+                        if (!readOnly) setMultiSelectedIds(new Set());
                         setSelectedDraft({ kind: "container", id: dc.id });
                       }
                     }
@@ -2909,7 +2930,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                       theme
                     )}
                   {simCont &&
-                    isContHovered &&
+                    (isContHovered || isContSelected) &&
                     renderStressHoverActions(
                       dc.id,
                       dc.x,
@@ -3040,12 +3061,24 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                       x={dc.x + dc.w - 14}
                       y={dc.y + 20}
                       fontSize="14"
-                      fill="#ef4444"
+                      fontWeight="700"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Delete container ${dc.name}`}
+                      fill={theme === "dark" ? "#fca5a5" : "#b91c1c"}
                       style={{ cursor: "pointer" }}
                       onClick={(e) => {
                         e.stopPropagation();
                         onRemoveDraftContainer?.(dc.id);
                         setSelectedDraft(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onRemoveDraftContainer?.(dc.id);
+                          setSelectedDraft(null);
+                        }
                       }}
                     >
                       ×
@@ -3184,7 +3217,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                 : undefined;
 
             const flowClassName =
-              cbOpen ? undefined : liveFlowActive && !lowDetail ? `edge-flow-${edgeHealth.status}` : undefined;
+              cbOpen || isReplication ? undefined : liveFlowActive && !lowDetail ? `edge-flow-${edgeHealth.status}` : undefined;
             const edgeStrokeWidth = highlighted || isFindingHighlighted
               ? 2.4
               : cbOpen || (liveFlowActive && edgeHealth.status === "critical")
@@ -3203,7 +3236,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     : liveFlowActive
                       ? "6 5"
                       : undefined;
-            const edgeLineCap = cbOpen ? "butt" : isReplication ? "butt" : "round";
+            const edgeLineCap = cbOpen || isReplication ? "butt" : "round";
             const liveTooltipBase =
               rawBadge && badge && rawBadge !== badge
                 ? `${rawBadge} — ${edgeHealth.reason}`
@@ -3347,7 +3380,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                           theme
                         )}
                       {simNode &&
-                        isHovered &&
+                        (isHovered || selected) &&
                         item.kind !== "folded" &&
                         renderStressHoverActions(
                           item.id,
@@ -3544,7 +3577,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     theme
                   )}
                 {simNode &&
-                  isHovered &&
+                  (isHovered || selected) &&
                   renderStressHoverActions(
                     service.id,
                     rect.x,
@@ -3767,7 +3800,15 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                             textAnchor="end"
                             fontSize="11"
                             fontWeight="600"
-                            fill={isStaleGhost ? tokens.staleStatus : statusColor}
+                            fill={
+                              isStaleGhost || !activity.isActive
+                                ? theme === "dark"
+                                  ? "var(--aine-muted, #8a9ab5)"
+                                  : "var(--aine-muted, #52627a)"
+                                : theme === "dark"
+                                  ? "var(--aine-ok-text, #6ee7b7)"
+                                  : "var(--aine-ok-text, #047857)"
+                            }
                           >
                             {statusLabel}
                           </text>
@@ -3884,7 +3925,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               const draftStressDim =
                 Boolean(stressReport) && hoveredNodeId !== null && !isDraftEdgeConnectedHover && !isEdgeSel;
               const simFlowClass =
-                cbOpen
+                cbOpen || isReplication
                   ? undefined
                   : simEdge && showEdgeFlow && !lowDetail && (simEdge.rps > 0 || simEdge.status !== "healthy")
                     ? `edge-flow-${simEdge.status}`
@@ -3906,10 +3947,10 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               return (
                 <g
                   key={de.id}
-                  style={{ cursor: readOnly ? "default" : "pointer" }}
+                  style={{ cursor: readOnly ? (canSelectDraft ? "pointer" : "default") : "pointer" }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (!readOnly) setSelectedDraft({ kind: "edge", id: de.id });
+                    if (canSelectDraft) setSelectedDraft({ kind: "edge", id: de.id });
                   }}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
@@ -3953,7 +3994,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                             : simEdgeColor
                     }
                     strokeWidth={isDraftEdgeConnectedHover ? edgeStrokeWidth + 0.6 : edgeStrokeWidth}
-                    strokeLinecap={cbOpen ? "butt" : isReplication ? "butt" : "round"}
+                    strokeLinecap={cbOpen || isReplication ? "butt" : "round"}
                     strokeLinejoin="round"
                     opacity={draftStressDim ? 0.34 : 0.96}
                     strokeDasharray={
@@ -4064,18 +4105,18 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               return (
                 <g
                   key={dn.id}
-                  style={{ cursor: readOnly ? "default" : activeTool === "connect" ? "crosshair" : "grab" }}
+                  style={{ cursor: readOnly ? (canSelectDraft ? "pointer" : "default") : activeTool === "connect" ? "crosshair" : "grab" }}
                   filter="url(#card-shadow)"
                   onMouseEnter={() => setHoveredNodeId(dn.id)}
                   onMouseLeave={() => setHoveredNodeId(null)}
                   onPointerDown={readOnly ? undefined : (e) => startDrag(e, "draftNode", dn.id, dn.x, dn.y)}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (!readOnly) {
-                      if (e.shiftKey) {
+                    if (canSelectDraft) {
+                      if (!readOnly && e.shiftKey) {
                         toggleMultiSelect(dn.id);
                       } else {
-                        setMultiSelectedIds(new Set());
+                        if (!readOnly) setMultiSelectedIds(new Set());
                         setSelectedDraft({ kind: "node", id: dn.id });
                       }
                     }
@@ -4156,7 +4197,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                       theme
                     )}
                   {simNode &&
-                    isNodeHovered &&
+                    (isNodeHovered || isNodeSelected) &&
                     renderStressHoverActions(
                       dn.id,
                       dn.x,
@@ -4281,8 +4322,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     const gap = 3;
                     const badgeFontSize = viewport.zoom < 0.85 ? 9.5 : 9;
                     const widths = visibleBadges.map((b) => measureBadgeWidth(b.text, badgeFontSize));
-                    const totalW = widths.reduce((sum, w) => sum + w, 0) + gap * (visibleBadges.length - 1);
-                    let cursorX = dn.x + 82 - totalW / 2;
+                    let cursorX = dn.x + 8;
                     const pillY = dn.y + 64;
                     return (
                       <g pointerEvents="none">
@@ -4294,6 +4334,15 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                           return (
                             <g key={`${dn.id}-b-${idx}`}>
                               <title>{b.title}</title>
+                              <rect
+                                x={bx - 1.5}
+                                y={pillY - 1.5}
+                                width={bw + 3}
+                                height={18}
+                                rx={5.5}
+                                fill={tokens.canvasBg}
+                                opacity={0.92}
+                              />
                               <rect
                                 x={bx}
                                 y={pillY}
@@ -4327,12 +4376,24 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                       x={dn.x + 150}
                       y={dn.y + 16}
                       fontSize="13"
-                      fill="#ef4444"
+                      fontWeight="700"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Delete node ${dn.name}`}
+                      fill={theme === "dark" ? "#fca5a5" : "#b91c1c"}
                       style={{ cursor: "pointer" }}
                       onClick={(e) => {
                         e.stopPropagation();
                         onRemoveDraftNode(dn.id);
                         setSelectedDraft(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onRemoveDraftNode(dn.id);
+                          setSelectedDraft(null);
+                        }
                       }}
                     >
                       ×
@@ -4376,10 +4437,10 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               return (
                 <g
                   key={`draft-badge-${de.id}`}
-                  style={{ cursor: readOnly ? "default" : "pointer" }}
+                  style={{ cursor: readOnly ? (canSelectDraft ? "pointer" : "default") : "pointer" }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (!readOnly) setSelectedDraft({ kind: "edge", id: de.id });
+                    if (canSelectDraft) setSelectedDraft({ kind: "edge", id: de.id });
                   }}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
@@ -4425,6 +4486,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                   {!readOnly && isEdgeSel && (
                     <g
                       role="button"
+                      tabIndex={0}
                       aria-label="Delete edge"
                       style={{ cursor: "pointer" }}
                       onClick={(e) => {
@@ -4432,9 +4494,17 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                         onRemoveDraftEdge?.(de.id);
                         setSelectedDraft(null);
                       }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onRemoveDraftEdge?.(de.id);
+                          setSelectedDraft(null);
+                        }
+                      }}
                     >
                       <title>Delete edge</title>
-                      <circle cx={badgePos.x + pillW / 2 + 10} cy={badgePos.y} r={8} fill="#dc2626" />
+                      <circle cx={badgePos.x + pillW / 2 + 10} cy={badgePos.y} r={8} fill="#b91c1c" />
                       <text
                         x={badgePos.x + pillW / 2 + 10}
                         y={badgePos.y}
@@ -4642,16 +4712,16 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               return (
                 <g
                   key={note.id}
-                  style={{ cursor: readOnly ? "default" : "grab" }}
+                  style={{ cursor: readOnly ? (canSelectDraft ? "pointer" : "default") : "grab" }}
                   filter="url(#card-shadow)"
                   onPointerDown={readOnly ? undefined : (e) => startDrag(e, "draftNote", note.id, note.x, note.y)}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (!readOnly) {
-                      if (e.shiftKey) {
+                    if (canSelectDraft) {
+                      if (!readOnly && e.shiftKey) {
                         toggleMultiSelect(note.id);
                       } else {
-                        setMultiSelectedIds(new Set());
+                        if (!readOnly) setMultiSelectedIds(new Set());
                         setSelectedDraft({ kind: "note", id: note.id });
                       }
                     }
@@ -4692,7 +4762,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                     y={note.y + 20}
                     fontSize="10.5"
                     fontWeight="700"
-                    fill="#ca8a04"
+                    fill={theme === "dark" ? "#fcd34d" : "#854d0e"}
                     pointerEvents="none"
                   >
                     NOTE
@@ -4715,12 +4785,24 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                       x={note.x + noteW - 14}
                       y={note.y + 16}
                       fontSize="13"
-                      fill="#ef4444"
+                      fontWeight="700"
+                      role="button"
+                      tabIndex={0}
+                      aria-label="Delete note"
+                      fill={theme === "dark" ? "#fca5a5" : "#b91c1c"}
                       style={{ cursor: "pointer" }}
                       onClick={(e) => {
                         e.stopPropagation();
                         onRemoveDraftNote(note.id);
                         setSelectedDraft(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onRemoveDraftNote(note.id);
+                          setSelectedDraft(null);
+                        }
                       }}
                     >
                       ×
@@ -4808,6 +4890,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                 id="aie-canvas-inline-edit"
                 name="canvasInlineEdit"
                 autoFocus
+                aria-label={`Edit ${inlineEdit.kind} label`}
                 className="canvas-inline-input"
                 value={inlineEdit.value}
                 onChange={(e) => setInlineEdit({ ...inlineEdit, value: e.target.value })}
@@ -4933,6 +5016,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               name="lassoTeamName"
               autoFocus
               type="text"
+              aria-label="Team name"
               className="stress-input"
               placeholder="Team name (e.g. Orders Squad)"
               value={teamLassoPopover.name}
@@ -4941,6 +5025,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
             <select
               id="aie-lasso-team-kind"
               name="lassoTeamKind"
+              aria-label="Team kind"
               className="stress-input"
               value={teamLassoPopover.kind}
               onChange={(e) =>
@@ -5011,6 +5096,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
                 name="bulkTemplateName"
                 autoFocus
                 type="text"
+                aria-label="Template name"
                 className="stress-input"
                 placeholder="Template name..."
                 style={{ width: 132, height: 24, fontSize: 11.5 }}
@@ -5027,6 +5113,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               <button
                 type="button"
                 className="btn btn-sm"
+                aria-label="Cancel saving template"
                 onClick={() => {
                   setBulkTemplateOpen(false);
                   setBulkTemplateName("");
@@ -5040,6 +5127,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
             <select
               id="aie-bulk-assign-team"
               name="bulkAssignTeam"
+              aria-label="Assign selection to team"
               className="stress-input"
               style={{ height: 24, fontSize: 11.5, width: "auto" }}
               defaultValue=""
@@ -5125,6 +5213,7 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
               id="aie-new-pin-comment"
               name="newPinComment"
               autoFocus
+              aria-label="Comment pin text"
               className="pin-popover-textarea"
               rows={3}
               maxLength={4096}

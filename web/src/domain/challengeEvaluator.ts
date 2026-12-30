@@ -52,6 +52,8 @@ function resolveScenario(
   return generated.find((s) => s.id === scenarioId) ?? null;
 }
 
+// Intentional anti-cheat caps for challenge evaluation (tighter than storage/UI bounds
+// so learners cannot bypass stress checks with unrealistic capacities or replicas).
 function clampStudentProfile(p: {
   capacityRps?: number;
   baseLatencyMs?: number;
@@ -313,7 +315,17 @@ export function evaluateArchitectureChallenge(
   }
 
   if (criteria.requiredResiliencePolicies && criteria.requiredResiliencePolicies.length > 0) {
-    const edgeMetaEntries = Object.values(extractBoardEdgeMeta(board));
+    const validNodeIds = new Set<string>();
+    for (const s of currentTopo.services) validNodeIds.add(s.id);
+    for (const c of currentTopo.containers) {
+      validNodeIds.add(c.id);
+      for (const r of c.resources) validNodeIds.add(r.id);
+    }
+    const edgeMetaMap = extractBoardEdgeMeta(board);
+    const liveEdgeMetas = currentTopo.edges
+      .filter((e) => e.kind !== "depends_on" && validNodeIds.has(e.from) && validNodeIds.has(e.to))
+      .map((e) => edgeMetaMap[e.id])
+      .filter((m): m is NonNullable<typeof m> => Boolean(m?.resilience));
     const policyLabels: Record<"circuitBreaker" | "rateLimit" | "retry" | "bulkhead", string> = {
       circuitBreaker: "Required Circuit Breaker",
       rateLimit: "Required Rate Limit",
@@ -322,7 +334,7 @@ export function evaluateArchitectureChallenge(
     };
     for (const policy of Array.from(new Set(criteria.requiredResiliencePolicies))) {
       let count = 0;
-      for (const meta of edgeMetaEntries) {
+      for (const meta of liveEdgeMetas) {
         const res = meta.resilience;
         if (!res) continue;
         if (policy === "circuitBreaker" && res.circuitBreaker?.enabled === true) count += 1;
@@ -498,6 +510,20 @@ export function evaluateArchitectureChallenge(
         const errLimit = st.maxErrorRatePercent ?? 5;
         const boardMeta = extractBoardNodeMeta(board);
         const mergedMeta = effectiveScenario.nodeMetaOverrides ?? boardMeta;
+        const containerByResourceId = new Map<string, string>();
+        for (const cont of currentTopo.containers) {
+          for (const res of cont.resources) {
+            containerByResourceId.set(res.id, cont.id);
+          }
+        }
+        const resolveNodeZone = (nodeId: string): string | undefined => {
+          const explicit = mergedMeta[nodeId]?.zone?.trim() || boardMeta[nodeId]?.zone?.trim();
+          if (explicit) return explicit.toUpperCase();
+          const contId = containerByResourceId.get(nodeId);
+          if (!contId) return undefined;
+          const contZone = mergedMeta[contId]?.zone?.trim() || boardMeta[contId]?.zone?.trim();
+          return contZone ? contZone.toUpperCase() : undefined;
+        };
         const baselineKilledZones = effectiveScenario.chaos.killedZones ?? [];
         for (const zone of st.mustSurviveChaosZones) {
           const normalizedZone = zone.trim().toUpperCase();
@@ -518,9 +544,7 @@ export function evaluateArchitectureChallenge(
           let survivorMaxErr = 0;
           let survivingRps = 0;
           for (const [nodeId, metrics] of Object.entries(chaosReport.nodeMetrics)) {
-            const nodeZone = (mergedMeta[nodeId]?.zone ?? boardMeta[nodeId]?.zone)
-              ?.trim()
-              .toUpperCase();
+            const nodeZone = resolveNodeZone(nodeId);
             if (nodeZone === normalizedZone && metrics.status === "killed") {
               killedInZoneCount += 1;
             }

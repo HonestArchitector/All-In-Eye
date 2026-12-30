@@ -17,6 +17,11 @@ packages/lab-kit/dist/
 *.db-wal
 *.db-shm
 
+# Coverage artifacts
+*_cover
+*.coverprofile
+coverage.out
+
 # Local env & IDE
 .env
 .env.local

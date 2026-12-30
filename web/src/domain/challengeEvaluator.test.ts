@@ -1188,4 +1188,117 @@ describe("evaluateArchitectureChallenge", () => {
       ["requiredResilience:retry", "requiredResilience:circuitBreaker"]
     );
   });
+
+  it("inherits container zone in mustSurviveChaosZones", () => {
+    const board = makeBoard({
+      addedContainers: [
+        { id: "c:pg-az1", name: "PG AZ-1", kind: "postgres", zone: "AZ-1", x: 300, y: 0, w: 200, h: 120 },
+        { id: "c:pg-az2", name: "PG AZ-2", kind: "postgres", zone: "AZ-2", x: 300, y: 160, w: 200, h: 120 },
+      ],
+      addedNodes: [
+        {
+          id: "s:api",
+          name: "API",
+          kind: "service",
+          x: 0,
+          y: 80,
+          simProfile: { capacityRps: 1000, baseLatencyMs: 10, replicas: 2 },
+        },
+        {
+          id: "t:orders-1",
+          name: "orders_1",
+          kind: "table",
+          containerId: "c:pg-az1",
+          x: 330,
+          y: 40,
+          simProfile: { capacityRps: 1000, baseLatencyMs: 10, replicas: 1, role: "primary" },
+        },
+        {
+          id: "t:orders-2",
+          name: "orders_2",
+          kind: "table",
+          containerId: "c:pg-az2",
+          x: 330,
+          y: 200,
+          simProfile: { capacityRps: 1000, baseLatencyMs: 10, replicas: 1, role: "replica" },
+        },
+      ],
+      addedEdges: [
+        { id: "e1", from: "s:api", to: "t:orders-1", kind: "db", direction: "out", sync: true },
+        { id: "e2", from: "s:api", to: "t:orders-2", kind: "db", direction: "out", sync: true },
+      ],
+    });
+    const scenario: StressScenario = {
+      id: "cont-az",
+      name: "Container AZ Outage",
+      description: "",
+      kind: "spof_chaos",
+      entryNodeIds: ["s:api"],
+      targetRps: 200,
+      readWriteRatio: 0.8,
+      coldStart: false,
+      retryStormEnabled: false,
+      chaos: { killedNodeIds: [], latencySpikeNodeIds: {} },
+    };
+    const challenge: ArchitectureChallenge = {
+      id: "ch-cont-az",
+      title: "Container Zone Inheritance",
+      description: "",
+      mode: "stress-fix",
+      initialBoard: board,
+      stressScenarios: [scenario],
+      acceptanceCriteria: {
+        stressTestPass: {
+          scenarioId: "cont-az",
+          maxErrorRatePercent: 5,
+          mustSurviveChaosZones: ["AZ-1"],
+        },
+      },
+      hints: [],
+    };
+    const res = evaluateArchitectureChallenge(board, challenge);
+    assert.equal(res.checks.find((c) => c.id === "stressTestPass:chaosZone:AZ-1")?.passed, true);
+  });
+
+  it("rejects dangling and depends_on edges in requiredResiliencePolicies", () => {
+    const board = makeBoard({
+      addedNodes: [
+        { id: "s:a", name: "A", kind: "service", x: 0, y: 0 },
+        { id: "s:b", name: "B", kind: "service", x: 200, y: 0 },
+      ],
+      addedEdges: [
+        {
+          id: "e:dangling",
+          from: "s:a",
+          to: "s:deleted",
+          kind: "http",
+          direction: "out",
+          resilience: { circuitBreaker: { enabled: true } },
+        },
+        {
+          id: "e:dep",
+          from: "s:a",
+          to: "s:b",
+          kind: "depends_on",
+          direction: "out",
+          resilience: { rateLimit: { enabled: true, maxRps: 100 } },
+        },
+      ],
+    });
+    const challenge: ArchitectureChallenge = {
+      id: "ch-no-dangling-policies",
+      title: "Ignore Dangling and depends_on Policies",
+      description: "",
+      mode: "design",
+      initialBoard: board,
+      acceptanceCriteria: {
+        requiredResiliencePolicies: ["circuitBreaker", "rateLimit"],
+      },
+      hints: [],
+    };
+    const res = evaluateArchitectureChallenge(board, challenge);
+    assert.equal(res.passed, false);
+    assert.equal(res.checks.find((c) => c.id === "requiredResilience:circuitBreaker")?.actual, 0);
+    assert.equal(res.checks.find((c) => c.id === "requiredResilience:rateLimit")?.actual, 0);
+  });
 });

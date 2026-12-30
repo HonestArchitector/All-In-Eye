@@ -69,14 +69,35 @@ export const ScalingZoneSection: React.FC<ScalingZoneSectionProps> = ({
 
   const [expanded, setExpanded] = useState<boolean>(() => populatedRef.current);
   const prevSelectionKeyRef = useRef(selectionKey);
+  const focusedFieldRef = useRef<"zone" | "shards" | null>(null);
+  const [zoneDraft, setZoneDraft] = useState<string>(() => zone ?? "");
+  const [shardsDraft, setShardsDraft] = useState<string>(() =>
+    simProfile?.shards !== undefined ? String(simProfile.shards) : ""
+  );
 
   // Auto-expand only when the selected item changes; never auto-collapse while editing.
   useEffect(() => {
     if (prevSelectionKeyRef.current !== selectionKey) {
       prevSelectionKeyRef.current = selectionKey;
+      focusedFieldRef.current = null;
       setExpanded(populatedRef.current);
+      setZoneDraft(zone ?? "");
+      setShardsDraft(simProfile?.shards !== undefined ? String(simProfile.shards) : "");
     }
-  }, [selectionKey]);
+  }, [selectionKey, zone, simProfile?.shards]);
+
+  // Keep unfocused buffered drafts synced with external changes (e.g., undo/redo).
+  useEffect(() => {
+    if (focusedFieldRef.current !== "zone") {
+      setZoneDraft(zone ?? "");
+    }
+  }, [zone]);
+
+  useEffect(() => {
+    if (focusedFieldRef.current !== "shards") {
+      setShardsDraft(simProfile?.shards !== undefined ? String(simProfile.shards) : "");
+    }
+  }, [simProfile?.shards]);
 
   const mergedSuggestions = useMemo(() => {
     const set = new Set<string>(CANONICAL_AZ_SUGGESTIONS);
@@ -185,10 +206,20 @@ export const ScalingZoneSection: React.FC<ScalingZoneSectionProps> = ({
               className={inputClassName}
               style={resolvedInputStyle}
               placeholder="e.g. AZ-1, us-east-1a"
-              value={zone ?? ""}
-              onChange={(e) => onZoneChange(e.target.value || undefined)}
-              onBlur={(e) => {
-                const trimmed = e.target.value.trim();
+              value={zoneDraft}
+              onFocus={() => {
+                focusedFieldRef.current = "zone";
+              }}
+              onChange={(e) => setZoneDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.currentTarget.blur();
+                }
+              }}
+              onBlur={() => {
+                focusedFieldRef.current = null;
+                const trimmed = zoneDraft.trim();
+                setZoneDraft(trimmed);
                 if (trimmed !== (zone ?? "")) {
                   onZoneChange(trimmed || undefined);
                 }
@@ -248,15 +279,33 @@ export const ScalingZoneSection: React.FC<ScalingZoneSectionProps> = ({
                   className={inputClassName}
                   style={resolvedInputStyle}
                   placeholder="1"
-                  value={shardsValue ?? ""}
+                  value={shardsDraft}
+                  onFocus={() => {
+                    focusedFieldRef.current = "shards";
+                  }}
                   onChange={(e) => {
-                    const parsed = parseOptionalNumber(e.target.value);
+                    // Buffer raw text while focused so backspacing "2" -> "" to type "4"
+                    // does not wipe hotShardSkew mid-typing.
+                    setShardsDraft(e.target.value);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  onBlur={() => {
+                    focusedFieldRef.current = null;
+                    const parsed = parseOptionalNumber(shardsDraft);
                     if (parsed === undefined) {
-                      patchProfile({ shards: undefined, hotShardSkew: undefined });
+                      setShardsDraft("");
+                      if (simProfile?.shards !== undefined || simProfile?.hotShardSkew !== undefined) {
+                        patchProfile({ shards: undefined, hotShardSkew: undefined });
+                      }
                       return;
                     }
                     const [min, max] = SIM_PROFILE_BOUNDS.shards;
                     const clamped = Math.round(Math.max(min, Math.min(max, parsed)));
+                    setShardsDraft(String(clamped));
                     if (clamped <= 1) {
                       patchProfile({ shards: clamped, hotShardSkew: undefined });
                     } else {
@@ -280,7 +329,7 @@ export const ScalingZoneSection: React.FC<ScalingZoneSectionProps> = ({
                 }
               >
                 <span className="inspector-field-label-row">
-                  <span className="muted">Skew (0..0.95)</span>
+                  <span className="muted">Skew</span>
                   {skewPercent && <span className="inspector-skew-readout">{skewPercent}</span>}
                 </span>
                 <input
@@ -288,6 +337,7 @@ export const ScalingZoneSection: React.FC<ScalingZoneSectionProps> = ({
                   name="hotShardSkew"
                   type="number"
                   aria-label="Hot-Shard Skew (0 to 0.95)"
+                  aria-describedby={skewDisabled ? `${idPrefix}-skew-hint` : undefined}
                   min={SIM_PROFILE_BOUNDS.hotShardSkew[0]}
                   max={SIM_PROFILE_BOUNDS.hotShardSkew[1]}
                   step={0.05}
@@ -313,7 +363,9 @@ export const ScalingZoneSection: React.FC<ScalingZoneSectionProps> = ({
                   }}
                 />
                 {skewDisabled && (
-                  <span className="inspector-inline-hint">Set Shards ≥ 2 to model skew</span>
+                  <span id={`${idPrefix}-skew-hint`} className="inspector-inline-hint">
+                    Set Shards ≥ 2 to model skew
+                  </span>
                 )}
               </label>
             </>

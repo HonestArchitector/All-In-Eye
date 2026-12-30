@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -549,5 +550,109 @@ func TestSaveDraftValidation(t *testing.T) {
 	}
 	if savedW21.AddedNodes[0].PresetID != "api-gateway" || savedW21.AddedNodes[0].Zone != "AZ-2" {
 		t.Fatalf("expected trimmed node presetId/zone, got %+v", savedW21.AddedNodes[0])
+	}
+}
+
+func TestSaveDraftZeroSimProfileRoundTrip(t *testing.T) {
+	srv, cleanup := newTestServer(t)
+	defer cleanup()
+
+	payload := `{
+		"name":"Zero Profile Roundtrip",
+		"mode":"blank",
+		"addedContainers":[{"id":"c1","name":"Redis","kind":"redis","x":0,"y":0,"w":200,"h":100,"simProfile":{"capacityRps":1000,"baseLatencyMs":0,"cacheHitRate":0}}],
+		"addedNodes":[{"id":"n1","name":"API","kind":"service","x":0,"y":0,"simProfile":{"baseLatencyMs":0,"cacheHitRate":0}}],
+		"addedEdges":[]
+	}`
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/drafts/zero-prof", strings.NewReader(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	raw := rec.Body.String()
+	if !strings.Contains(raw, `"baseLatencyMs":0`) || !strings.Contains(raw, `"cacheHitRate":0`) {
+		t.Fatalf("expected explicit zero fields to survive JSON serialization, got %s", raw)
+	}
+
+	var saved domain.DraftOverlay
+	if err := json.Unmarshal(rec.Body.Bytes(), &saved); err != nil {
+		t.Fatalf("decode saved draft: %v", err)
+	}
+	cp := saved.AddedContainers[0].SimProfile
+	if cp == nil || cp.BaseLatencyMs == nil || *cp.BaseLatencyMs != 0 || cp.CacheHitRate == nil || *cp.CacheHitRate != 0 {
+		t.Fatalf("expected container baseLatencyMs=0 & cacheHitRate=0, got %+v", cp)
+	}
+	np := saved.AddedNodes[0].SimProfile
+	if np == nil || np.BaseLatencyMs == nil || *np.BaseLatencyMs != 0 || np.CacheHitRate == nil || *np.CacheHitRate != 0 {
+		t.Fatalf("expected node baseLatencyMs=0 & cacheHitRate=0, got %+v", np)
+	}
+}
+
+func TestSaveDraftCapsAndEnums(t *testing.T) {
+	srv, cleanup := newTestServer(t)
+	defer cleanup()
+
+	enumCases := []struct {
+		name string
+		body string
+	}{
+		{"invalid container kind", `{"name":"X","addedContainers":[{"id":"c1","name":"DB","kind":"oracle","x":0,"y":0,"w":100,"h":100}]}`},
+		{"invalid node kind", `{"name":"X","addedNodes":[{"id":"n1","name":"N","kind":"lambda","x":0,"y":0}]}`},
+		{"invalid edge kind", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","kind":"grpc"}]}`},
+		{"invalid edge direction", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","direction":"sideways"}]}`},
+		{"empty container id", `{"name":"X","addedContainers":[{"id":" ","name":"DB","kind":"postgres","x":0,"y":0,"w":100,"h":100}]}`},
+		{"overlong edge protocol", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","protocol":"` + strings.Repeat("p", 65) + `"}]}`},
+		{"overlong note text", `{"name":"X","notes":[{"id":"note1","text":"` + strings.Repeat("a", 10001) + `","x":0,"y":0}]}`},
+	}
+	for _, tc := range enumCases {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/drafts/bad-enum", strings.NewReader(tc.body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d (%s)", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+
+	makeContainers := make([]domain.DraftContainer, 2001)
+	for i := range makeContainers {
+		makeContainers[i] = domain.DraftContainer{ID: "c", Name: "C", Kind: "postgres"}
+	}
+	makeNodes := make([]domain.DraftNode, 2001)
+	for i := range makeNodes {
+		makeNodes[i] = domain.DraftNode{ID: "n", Name: "N", Kind: "service"}
+	}
+	makeEdges := make([]domain.DraftEdge, 4001)
+	for i := range makeEdges {
+		makeEdges[i] = domain.DraftEdge{ID: "e", From: "a", To: "b"}
+	}
+	makeNotes := make([]domain.DraftNote, 2001)
+	for i := range makeNotes {
+		makeNotes[i] = domain.DraftNote{ID: "note", Text: "ok"}
+	}
+	makePos := make(map[string]domain.NodePosition, 4001)
+	for i := 0; i < 4001; i++ {
+		makePos[fmt.Sprintf("k%d", i)] = domain.NodePosition{X: 1, Y: 2}
+	}
+
+	capCases := []struct {
+		name  string
+		draft domain.DraftOverlay
+	}{
+		{"addedContainers > 2000", domain.DraftOverlay{Name: "X", AddedContainers: makeContainers}},
+		{"addedNodes > 2000", domain.DraftOverlay{Name: "X", AddedNodes: makeNodes}},
+		{"addedEdges > 4000", domain.DraftOverlay{Name: "X", AddedEdges: makeEdges}},
+		{"notes > 2000", domain.DraftOverlay{Name: "X", Notes: makeNotes}},
+		{"positions > 4000", domain.DraftOverlay{Name: "X", Positions: makePos}},
+	}
+	for _, tc := range capCases {
+		b, err := json.Marshal(tc.draft)
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", tc.name, err)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/drafts/bad-cap", bytes.NewReader(b)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d (%s)", tc.name, rec.Code, rec.Body.String())
+		}
 	}
 }

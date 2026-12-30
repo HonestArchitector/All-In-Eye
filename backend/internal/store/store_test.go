@@ -299,6 +299,9 @@ func TestDraftOverlaySimProfileAndEdgeFieldsRoundTrip(t *testing.T) {
 	ctx := WithWorkspace(context.Background(), domain.DefaultWorkspaceID)
 	syncFalse := false
 	syncTrue := true
+	redisBaseLat := 2.5
+	redisHitRate := 0.8
+	apiBaseLat := 15.0
 
 	draft := domain.DraftOverlay{
 		ID:           "board-sim-1",
@@ -316,9 +319,9 @@ func TestDraftOverlaySimProfileAndEdgeFieldsRoundTrip(t *testing.T) {
 				H:    120,
 				SimProfile: &domain.NodeSimProfile{
 					CapacityRPS:   5000,
-					BaseLatencyMs: 2.5,
+					BaseLatencyMs: &redisBaseLat,
 					Replicas:      2,
-					CacheHitRate:  0.8,
+					CacheHitRate:  &redisHitRate,
 				},
 			},
 		},
@@ -331,7 +334,7 @@ func TestDraftOverlaySimProfileAndEdgeFieldsRoundTrip(t *testing.T) {
 				Y:    20,
 				SimProfile: &domain.NodeSimProfile{
 					CapacityRPS:   1000,
-					BaseLatencyMs: 15,
+					BaseLatencyMs: &apiBaseLat,
 					Replicas:      3,
 				},
 			},
@@ -374,7 +377,7 @@ func TestDraftOverlaySimProfileAndEdgeFieldsRoundTrip(t *testing.T) {
 	if got.Mode != "standalone" {
 		t.Fatalf("expected mode=standalone, got %q", got.Mode)
 	}
-	if got.AddedContainers[0].SimProfile == nil || got.AddedContainers[0].SimProfile.CacheHitRate != 0.8 {
+	if got.AddedContainers[0].SimProfile == nil || got.AddedContainers[0].SimProfile.CacheHitRate == nil || *got.AddedContainers[0].SimProfile.CacheHitRate != 0.8 {
 		t.Fatalf("container simProfile lost: %+v", got.AddedContainers[0].SimProfile)
 	}
 	if got.AddedNodes[0].SimProfile == nil || got.AddedNodes[0].SimProfile.Replicas != 3 {

@@ -239,7 +239,18 @@ export function renderStressHoverActions(
     (onToggleKillNode ? killW : 0) +
     (onToggleLatencySpike ? spikeW : 0) +
     (onToggleKillNode && onToggleLatencySpike ? 4 : 0);
-  let cursorX = x + w - totalW;
+  const killX = x + w - totalW;
+  const spikeX = killX + (onToggleKillNode ? killW + 4 : 0);
+  const handlePillKeyDown = (
+    e: React.KeyboardEvent,
+    action: (id: string) => void
+  ) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      e.stopPropagation();
+      action(nodeId);
+    }
+  };
   return (
     <g
       onPointerDown={(e) => e.stopPropagation()}
@@ -247,25 +258,29 @@ export function renderStressHoverActions(
     >
       {onToggleKillNode && (
         <g
+          role="button"
+          tabIndex={0}
+          aria-label={isKilled ? "Restore simulated node" : "Simulate node outage"}
           style={{ cursor: "pointer" }}
           onClick={(e) => {
             e.stopPropagation();
             onToggleKillNode(nodeId);
           }}
+          onKeyDown={(e) => handlePillKeyDown(e, onToggleKillNode)}
         >
           <title>{isKilled ? "Click to restore simulated node" : "Click to simulate node outage"}</title>
           <rect
-            x={cursorX}
+            x={killX}
             y={pillY}
             width={killW}
             height={17}
             rx={4}
-            fill={isKilled ? "#059669" : warnBg}
-            stroke={isKilled ? "#047857" : warnStroke}
+            fill={isKilled ? "#047857" : warnBg}
+            stroke={isKilled ? "#065f46" : warnStroke}
             strokeWidth={1.1}
           />
           <text
-            x={cursorX + killW / 2}
+            x={killX + killW / 2}
             y={pillY + 8.5}
             textAnchor="middle"
             dominantBaseline="central"
@@ -278,28 +293,31 @@ export function renderStressHoverActions(
           </text>
         </g>
       )}
-      {onToggleKillNode && onToggleLatencySpike && (() => { cursorX += killW + 4; return null; })()}
       {onToggleLatencySpike && (
         <g
+          role="button"
+          tabIndex={0}
+          aria-label={hasSpike ? "Clear latency spike" : "Inject +500ms latency spike"}
           style={{ cursor: "pointer" }}
           onClick={(e) => {
             e.stopPropagation();
             onToggleLatencySpike(nodeId);
           }}
+          onKeyDown={(e) => handlePillKeyDown(e, onToggleLatencySpike)}
         >
           <title>{hasSpike ? "Click to clear latency spike" : "Click to inject +500ms latency spike"}</title>
           <rect
-            x={cursorX}
+            x={spikeX}
             y={pillY}
             width={spikeW}
             height={17}
             rx={4}
-            fill={hasSpike ? "#d97706" : warnBg}
-            stroke={warnStroke}
+            fill={hasSpike ? "#b45309" : warnBg}
+            stroke={hasSpike ? "#92400e" : warnStroke}
             strokeWidth={1.1}
           />
           <text
-            x={cursorX + spikeW / 2}
+            x={spikeX + spikeW / 2}
             y={pillY + 8.5}
             textAnchor="middle"
             dominantBaseline="central"

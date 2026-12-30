@@ -262,6 +262,8 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        // Capture-phase stopImmediatePropagation ensures Esc closes only the open
+        // palette popover without cascading to canvas selection/tool-reset listeners.
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
@@ -424,6 +426,7 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
           }
           aria-keyshortcuts="P"
           aria-expanded={presetsOpen}
+          aria-controls="aie-palette-presets-menu"
           aria-haspopup="menu"
         >
           <LayersIcon size={15} />
@@ -432,7 +435,7 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
       )}
 
       {filteredTemplates.length > 0 && (
-        <div ref={templatesRef} style={{ position: "relative" }}>
+        <div ref={templatesRef}>
           <button
             ref={templatesBtnRef}
             className={`palette-btn ${templatesOpen ? "palette-btn-active" : ""}`}
@@ -440,20 +443,20 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
             title="Insert Architecture Pattern Template (T)"
             aria-label="Insert architecture pattern template"
             aria-expanded={templatesOpen}
-            aria-haspopup="menu"
+            aria-controls="aie-palette-templates-dialog"
+            aria-haspopup="dialog"
           >
             <TemplatesGridIcon size={15} />
             <span className="palette-kbd">T</span>
           </button>
 
           {templatesOpen && (
-            <div className="palette-popover" role="menu">
+            <div id="aie-palette-templates-dialog" className="palette-popover" role="dialog" aria-label="Pattern and saved templates">
               <div className="dropdown-label">Pattern Templates</div>
               {filteredTemplates.map((tpl) => (
                 <button
                   key={tpl.id}
                   className="palette-template-item"
-                  role="menuitem"
                   onClick={() => {
                     onInsertTemplate(tpl.id);
                     closeTemplates();
@@ -477,6 +480,7 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
                         name="saveObjectTemplateName"
                         type="text"
                         className="input input-sm"
+                        aria-label="Template name"
                         placeholder="Save board as..."
                         value={newTemplateName}
                         onChange={(e) => setNewTemplateName(e.target.value)}
@@ -491,7 +495,7 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
                       />
                       <button
                         type="button"
-                        className="btn btn-secondary btn-sm"
+                        className="btn btn-sm"
                         disabled={!canSaveTemplate || !newTemplateName.trim()}
                         onClick={() => {
                           if (!newTemplateName.trim()) return;
@@ -516,7 +520,6 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
                       >
                         <button
                           className="palette-template-item"
-                          role="menuitem"
                           style={{ flex: 1, minWidth: 0 }}
                           onClick={() => {
                             onInsertUserTemplate?.(tpl);
@@ -585,6 +588,7 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
       {presetsOpen && totalFilteredPresets > 0 && (
         <div
           ref={presetsPopoverRef}
+          id="aie-palette-presets-menu"
           className="palette-preset-picker"
           role="menu"
           aria-label="Architecture Components"
@@ -600,6 +604,12 @@ export const BoardToolPalette: React.FC<BoardToolPaletteProps> = React.memo(({
               e.preventDefault();
               items[(currentIdx + 1) % items.length].focus();
             } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              items[currentIdx <= 0 ? items.length - 1 : currentIdx - 1].focus();
+            } else if (e.key === "ArrowRight") {
+              e.preventDefault();
+              items[(currentIdx + 1) % items.length].focus();
+            } else if (e.key === "ArrowLeft") {
               e.preventDefault();
               items[currentIdx <= 0 ? items.length - 1 : currentIdx - 1].focus();
             } else if (e.key === "Home") {

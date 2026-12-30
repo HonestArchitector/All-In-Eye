@@ -56,7 +56,24 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     };
   }, [open]);
 
-  const filtered = useMemo(() => filterCommandItems(items, query, 40), [items, query]);
+  const filtered = useMemo(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      // Cap per group on empty query so lower groups (like "Add Component" presets)
+      // stay discoverable even on large boards with many services/resources.
+      const MAX_PER_GROUP = 6;
+      const counts = new Map<CommandPaletteGroup, number>();
+      const out: CommandPaletteItem[] = [];
+      for (const item of items) {
+        const count = counts.get(item.group) ?? 0;
+        if (count >= MAX_PER_GROUP) continue;
+        counts.set(item.group, count + 1);
+        out.push(item);
+      }
+      return out;
+    }
+    return filterCommandItems(items, query, 40);
+  }, [items, query]);
 
   // Order groups dynamically by each group's first (highest-scoring) appearance in `filtered`
   // so Enter always activates the true top-ranked match while preserving per-group ordering.
@@ -153,6 +170,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
   };
 
+  const listboxId = "aie-command-palette-listbox";
+  const activeOptionId = flat[activeIndex] ? `aie-cmdk-opt-${activeIndex}` : undefined;
   let runningIndex = 0;
 
   return (
@@ -180,6 +199,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             name="commandPaletteQuery"
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-expanded={open}
+            aria-controls={listboxId}
+            aria-activedescendant={activeOptionId}
+            aria-autocomplete="list"
             className="cmdk-input"
             placeholder="Jump to service, resource, domain, or run a command..."
             aria-label="Search services, resources, domains, or commands"
@@ -189,19 +213,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <kbd className="cmdk-kbd">Esc</kbd>
         </div>
 
-        <div className="cmdk-list" ref={listRef} role="listbox" aria-label="Command results">
+        <div id={listboxId} className="cmdk-list" ref={listRef} role="listbox" aria-label="Command results">
           {flat.length === 0 ? (
             <div className="cmdk-empty">No matching services, resources, domains, or commands.</div>
           ) : (
-            grouped.map(({ group, label, items: groupItems }) => (
-              <div key={group} className="cmdk-group">
-                <div className="cmdk-group-label">{label}</div>
+            grouped.map(({ group, label, items: groupItems }) => {
+              const groupHeadingId = `aie-cmdk-group-${group}`;
+              return (
+              <div key={group} className="cmdk-group" role="group" aria-labelledby={groupHeadingId}>
+                <div id={groupHeadingId} className="cmdk-group-label">{label}</div>
                 {groupItems.map((item) => {
                   const idx = runningIndex++;
                   const isActive = idx === activeIndex;
                   return (
                     <button
                       key={item.id}
+                      id={`aie-cmdk-opt-${idx}`}
                       type="button"
                       role="option"
                       aria-selected={isActive}
@@ -252,7 +279,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   );
                 })}
               </div>
-            ))
+              );
+            })
           )}
         </div>
 

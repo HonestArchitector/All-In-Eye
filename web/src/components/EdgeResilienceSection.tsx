@@ -180,6 +180,7 @@ export const EdgeResilienceSection: React.FC<EdgeResilienceSectionProps> = ({
       <button
         type="button"
         className="inspector-collapsible-trigger"
+        aria-label="Resilience Policy"
         aria-expanded={expanded}
         aria-controls={bodyId}
         onClick={() => setExpanded((v) => !v)}
@@ -399,7 +400,7 @@ export const EdgeResilienceSection: React.FC<EdgeResilienceSectionProps> = ({
                     type="number"
                     min={RESILIENCE_BOUNDS.rateLimitMaxRpsMin}
                     max={RESILIENCE_BOUNDS.rateLimitMaxRpsMax}
-                    step={10}
+                    step={1}
                     className={inputClassName}
                     style={resolvedInputStyle}
                     value={rlMaxRps}
@@ -513,6 +514,7 @@ export const EdgeResilienceSection: React.FC<EdgeResilienceSectionProps> = ({
                         parsed >= RESILIENCE_BOUNDS.retryMaxAttemptsMin &&
                         parsed <= RESILIENCE_BOUNDS.retryMaxAttemptsMax
                       ) {
+                        // Normalize -0 to 0 so serialized JSON and inputs never display "-0".
                         const normalized = Math.floor(parsed);
                         updatePolicy((p) => ({
                           ...p,
@@ -540,6 +542,7 @@ export const EdgeResilienceSection: React.FC<EdgeResilienceSectionProps> = ({
                                 RESILIENCE_BOUNDS.retryMaxAttemptsMax
                               )
                             );
+                      // Normalize -0 to 0 so serialized JSON and inputs never display "-0".
                       const normalized = clamped === 0 ? 0 : clamped;
                       setRtMaxAttempts(String(normalized));
                       updatePolicy((p) => ({
@@ -638,7 +641,9 @@ export const EdgeResilienceSection: React.FC<EdgeResilienceSectionProps> = ({
                     }}
                   />
                   <span id={rtBudgetHintId} className="inspector-inline-hint">
-                    {RETRY_BUDGET_PCT_MIN}–{RETRY_BUDGET_PCT_MAX}% of base RPS
+                    {rtDisabled
+                      ? "Disabled when Attempts = 0"
+                      : `${RETRY_BUDGET_PCT_MIN}–${RETRY_BUDGET_PCT_MAX}% of base RPS`}
                   </span>
                 </label>
               </div>
@@ -689,7 +694,7 @@ export const EdgeResilienceSection: React.FC<EdgeResilienceSectionProps> = ({
                     type="number"
                     min={RESILIENCE_BOUNDS.bulkheadMaxConcurrentMin}
                     max={RESILIENCE_BOUNDS.bulkheadMaxConcurrentMax}
-                    step={5}
+                    step={1}
                     className={inputClassName}
                     style={resolvedInputStyle}
                     value={bhMaxConcurrent}

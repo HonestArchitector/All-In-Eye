@@ -194,7 +194,7 @@ export function formatDraftEdgePill(
 
   const charW = isBoldAlert ? 6.7 : 6.4;
   const minW = suffix ? 56 : 44;
-  const maxW = 204;
+  const maxW = 212;
   const pillW = Math.min(maxW, Math.max(minW, Math.ceil(pillLabel.length * charW + 20)));
 
   const hasPolicy = hasActiveResiliencePolicy(edge.resilience);

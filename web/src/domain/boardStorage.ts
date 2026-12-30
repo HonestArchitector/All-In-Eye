@@ -1,5 +1,6 @@
 import { sanitizeEdgeResiliencePolicy } from "./edgeResilience.ts";
 import type {
+  BoardComment,
   DatastoreRole,
   DraftContainer,
   DraftContainerKind,
@@ -28,6 +29,7 @@ const MAX_NOTES = 2000;
 const MAX_TEAMS = 200;
 const MAX_TEAM_INTERACTIONS = 500;
 
+// Mirror validation regexes in backend/internal/api/server.go.
 const SAFE_COLOR_HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const SAFE_COLOR_VAR_RE = /^var\(--aine-[a-z0-9-]+\)$/;
 const SAFE_META_TOKEN_RE = /^[a-zA-Z0-9._:-]+$/;
@@ -275,6 +277,34 @@ function normalizeNotes(raw: unknown): DraftNote[] {
   return out;
 }
 
+function normalizeComments(raw: unknown): BoardComment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BoardComment[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_NOTES) break;
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const c = item as Record<string, unknown>;
+    const id = typeof c.id === "string" ? c.id.trim() : "";
+    const targetId = typeof c.targetId === "string" ? c.targetId.trim() : "";
+    const author = typeof c.author === "string" ? c.author.trim() : "";
+    if (!id || !targetId || typeof c.text !== "string" || typeof c.createdAt !== "string") {
+      continue;
+    }
+    if (typeof c.resolved !== "boolean") continue;
+    out.push({
+      id,
+      targetId,
+      author,
+      text: c.text,
+      ...(isFiniteNumber(c.x) ? { x: c.x } : {}),
+      ...(isFiniteNumber(c.y) ? { y: c.y } : {}),
+      resolved: c.resolved,
+      createdAt: c.createdAt,
+    });
+  }
+  return out;
+}
+
 function normalizePositions(raw: unknown): Record<string, NodePosition> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const out: Record<string, NodePosition> = {};
@@ -398,6 +428,7 @@ function normalizeBoard(raw: unknown): DraftOverlay {
     addedNodes: normalizeNodes(obj.addedNodes),
     addedEdges: normalizeEdges(obj.addedEdges),
     notes: normalizeNotes(obj.notes),
+    ...(Array.isArray(obj.comments) ? { comments: normalizeComments(obj.comments) } : {}),
     positions: normalizePositions(obj.positions),
     ...(Array.isArray(obj.teams) ? { teams: normalizeTeams(obj.teams) } : {}),
     ...(Array.isArray(obj.teamInteractions)

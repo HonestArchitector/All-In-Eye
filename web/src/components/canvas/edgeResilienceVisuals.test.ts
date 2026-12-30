@@ -36,7 +36,7 @@ describe("edgeResilienceVisuals", () => {
     assert.equal(pill.showPill, false);
     assert.equal(pill.priority, 0);
     assert.equal(pill.isBoldAlert, false);
-    assert.ok(pill.pillW >= 44 && pill.pillW <= 204);
+    assert.ok(pill.pillW >= 44 && pill.pillW <= 212);
     assert.ok(pill.tooltip.includes("Edge (sync)"));
     assert.ok(pill.tooltip.includes("Double-click to label"));
   });
@@ -232,7 +232,7 @@ describe("edgeResilienceVisuals", () => {
     assert.equal(pill.priority, 0);
   });
 
-  it("truncates long baseLabel while preserving full suffix within 28 chars and max width 204", () => {
+  it("truncates long baseLabel while preserving full suffix within 28 chars and max width 212", () => {
     const edge: DraftEdge = {
       id: "e1",
       from: "a",
@@ -251,10 +251,10 @@ describe("edgeResilienceVisuals", () => {
     assert.ok(pill.pillLabel.endsWith(" · CB · RL · RT · BH"));
     assert.ok(pill.pillLabel.includes("…"));
     assert.ok(pill.pillLabel.length <= 28);
-    assert.ok(pill.pillW <= 204);
+    assert.ok(pill.pillW <= 212);
   });
 
-  it("truncates long plain labels without suffix to 28 chars with ellipsis and max width 204", () => {
+  it("truncates long plain labels without suffix to 28 chars with ellipsis and max width 212", () => {
     const edge: DraftEdge = {
       id: "e1",
       from: "a",
@@ -266,7 +266,7 @@ describe("edgeResilienceVisuals", () => {
     assert.equal(pill.suffix, null);
     assert.ok(pill.pillLabel.endsWith("…"));
     assert.equal(pill.pillLabel.length, 28);
-    assert.ok(pill.pillW <= 204);
+    assert.ok(pill.pillW <= 212);
   });
 
   it("controls stress particles and circuit breaker state helpers", () => {

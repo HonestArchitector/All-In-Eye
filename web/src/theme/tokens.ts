@@ -54,7 +54,7 @@ export const ATLAS_THEME_TOKENS: Record<ThemeMode, CanvasThemeTokens> = {
     pillFill: "#ffffff",
     pillStroke: "#d2dbe7",
     text: "#0f172a",
-    muted: "#64748b",
+    muted: "#52627a",
     edge: "#94a3b8",
     edgeHealth: {
       healthy: "#10b981",

@@ -356,4 +356,48 @@ describe("boardStorage", () => {
     assert.equal(parsed.addedEdges[2].sync, false);
     assert.equal(parsed.addedEdges[2].resilience, undefined);
   });
+
+  it("preserves valid comments and drops malformed comment entries", () => {
+    const raw = JSON.stringify({
+      id: "board-comments",
+      name: "Comments Board",
+      removedEdges: [],
+      addedNodes: [],
+      addedEdges: [],
+      notes: [],
+      comments: [
+        {
+          id: "c1",
+          targetId: "svc:api",
+          author: "alice",
+          text: "Add rate limiting here",
+          x: 100,
+          y: 200,
+          resolved: false,
+          createdAt: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "c2",
+          targetId: "svc:api",
+          author: "bob",
+          text: "Missing resolved boolean",
+          createdAt: "2026-01-01T00:00:00Z",
+        },
+        null,
+      ],
+    });
+
+    const parsed = parseBoardFromJson(raw);
+    assert.equal(parsed.comments?.length, 1);
+    assert.deepEqual(parsed.comments?.[0], {
+      id: "c1",
+      targetId: "svc:api",
+      author: "alice",
+      text: "Add rate limiting here",
+      x: 100,
+      y: 200,
+      resolved: false,
+      createdAt: "2026-01-01T00:00:00Z",
+    });
+  });
 });

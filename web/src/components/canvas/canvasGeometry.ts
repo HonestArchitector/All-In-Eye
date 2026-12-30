@@ -1,5 +1,5 @@
-import type { Service } from "../../domain/types";
-import type { Rect } from "../../layout/style2Layout";
+import type { Service } from "../../domain/types.ts";
+import type { Rect } from "../../layout/style2Layout.ts";
 
 export function clipRayToRectPerimeter(
   cx: number,

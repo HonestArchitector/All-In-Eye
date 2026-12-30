@@ -273,7 +273,7 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
               type="button"
               className={`btn btn-sm ${presetsOpen ? "btn-accent" : ""}`}
               onClick={() => setPresetsOpen((v) => !v)}
-              aria-pressed={presetsOpen}
+              aria-expanded={presetsOpen}
               title="Save or apply reusable Team Topologies presets"
             >
               Presets{teamTemplates.length > 0 ? ` (${teamTemplates.length})` : ""}
@@ -311,10 +311,11 @@ export const TeamTopologiesPanel: React.FC<TeamTopologiesPanelProps> = ({
           <button
             type="button"
             className="btn btn-sm"
+            aria-expanded={!collapsed}
             onClick={() => setCollapsed((c) => !c)}
             title={collapsed ? "Expand Team Topologies panel" : "Collapse Team Topologies panel"}
           >
-            {collapsed ? "Expand" : "Hide"}
+            {collapsed ? "Expand" : "Collapse"}
           </button>
           <button
             type="button"

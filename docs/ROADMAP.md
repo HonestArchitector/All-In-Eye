@@ -1,6 +1,6 @@
 # All In Eye — Roadmap & Architectural Decisions
 
-This roadmap tracks the released capabilities of **All In Eye (`All-In-Eye-OSS`)**, active security and reliability hardening for `v1.0.1`, the community-driven backlog beyond `v1.0`, and the factual boundary between **OSS Core (`AGPL v3.0`)** and the optional **Self-Hosted Enterprise** edition.
+This roadmap tracks the released capabilities of **All In Eye (`All-In-Eye-OSS`)** through **`v1.3.0`** (pre-release), the community-driven backlog beyond `v1.3`, and the factual boundary between **OSS Core (`AGPL v3.0`)** and the optional **Self-Hosted Enterprise** edition.
 
 ---
 
@@ -32,8 +32,11 @@ This roadmap tracks the released capabilities of **All In Eye (`All-In-Eye-OSS`)
 
 ```mermaid
 flowchart LR
-    V100["v1.0.0 (Released)<br/>Core Map · Scrapers · Diff · MCP<br/>PG HA · K8s/Beyla · PR Bot · Flows<br/>Local Auth · + Connect · Dropzone"] --> V101["v1.0.1 (In Progress)<br/>Security & Reliability Hardening<br/>Helm Secrets · gRPC TLS/Fail-Closed<br/>netguard Split · PBKDF2 SecretBox"]
-    V101 --> Next["Post-v1.0 Backlog<br/>Read-Only Git Scanner Worker<br/>500+ Service Scale & Virtualization<br/>Continuous Drift Monitoring"]
+    V100["v1.0.0 (Released)<br/>Core Map · Scrapers · Diff · MCP<br/>PG HA · K8s/Beyla · PR Bot · Flows<br/>Local Auth · + Connect · Dropzone"] --> V101["v1.0.1 (Released)<br/>Security & Reliability Hardening<br/>Helm Secrets · gRPC TLS/Fail-Closed<br/>netguard Split · PBKDF2 SecretBox"]
+    V101 --> V110["v1.1.0 (Released)<br/>Multi-Table SQL · Kafka TLS/SASL<br/>Canonical IDs · Compact MCP<br/>Service Aliases · Go 1.26 CI"]
+    V110 --> V120["v1.2.0 (Released)<br/>Blank Design Boards · Stress Sim<br/>Team Topologies · Board Diff<br/>Private lab-kit v0.2.0"]
+    V120 --> V130["v1.3.0 (Pre-Release)<br/>13 Presets · AZ/Sharding Physics<br/>Edge Resilience · Iterative Solver<br/>WCAG AA · A11y & Visual QA"]
+    V130 --> Next["Post-v1.3 Backlog<br/>Read-Only Git Scanner Worker<br/>500+ Service Scale & Virtualization<br/>Continuous Drift Monitoring"]
 ```
 
 ---
@@ -57,9 +60,9 @@ All core milestones through `v1.0.0` are shipped and verified in `All-In-Eye-OSS
 
 ---
 
-## `v1.0.1` — In Progress (Security & Reliability Hardening)
+## `v1.0.1` — Released (Security & Reliability Hardening)
 
-`v1.0.1` focuses purely on tightening defaults, transport security, SSRF isolation, and operational reliability across OSS deployments without breaking existing workflows:
+`v1.0.1` tightened defaults, transport security, SSRF isolation, and operational reliability across OSS deployments without breaking existing workflows:
 
 - **Helm Secure-by-Default Posture:** Defaults to `auth.enabled: true`, stores `aine.yaml` in a Kubernetes `Secret` (with an `existingSecret` option), and emits loud startup warnings on non-loopback unauthenticated binds.
 - **OTLP/gRPC Fail-Closed & TLS 1.2+:** `otlp_grpc` fails closed when `authFn == nil` and supports optional TLS (`MinVersion: tls.VersionTLS12`) alongside `h2c` for local and service-mesh setups.
@@ -72,7 +75,31 @@ All core milestones through `v1.0.0` are shipped and verified in `All-In-Eye-OSS
 
 ---
 
-## Post-`v1.0` Backlog (Community-Driven)
+## `v1.1.0` — Released (Cluster Fidelity, Brokers & Compact MCP)
+
+- **Real-Cluster Graph & SQL Fidelity:** Per-database container separation, schema-aware multi-table SQL extraction (`FROM`, `JOIN`, `INTO`, `UPDATE`, `USING`), unified canonical resource IDs across OTLP and pull scrapers, and honest `database` nodes when table names are not visible.
+- **Production Brokers & Kubernetes:** Pure-stdlib Kafka TLS 1.2+ and SASL (`PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`), Kubernetes `ConfigMap` and YAML `Secret` env resolution, `.svc` / `.svc.cluster.local` DNS matching, and `deploy/otel/otel-collector-aine-fanout.yaml`.
+- **Entity Resolution & Compact MCP:** Configurable `identity.serviceAliases`, grouped `unowned_service` heuristic, compact `get_topology_summary` (`< 16 KiB` at 85 services / 340 resources), ownership-aware blast radius (`affectedOwners`), and Go 1.26 CI/container upgrades.
+
+---
+
+## `v1.2.0` — Released (Design Workbench, Stress Sim & Team Topologies)
+
+- **Blank Design Boards & Miro-Style Authoring:** Standalone `+ New Blank Board` workflow, 4 starter pattern templates, custom `My Templates` (board or selection capture), Drag-Port-to-Spawn, container resize clamping, drag-to-reparent, and `Shift+Click`/`Shift+Drag` multi-select with Bulk Action Bar.
+- **Zero-AI Stress-Test & Chaos Simulator:** Animated SVG traffic particles, hover chaos pills (`KILL`/`UP`, `+500ms`/`0ms`), Load RPS slider + presets, clickable Ramp-Up sparkline (`0.5×`/`1×`/`2×`), and `Pin Baseline` (`Before → After`) comparison — with `AI Brief` UI buttons removed.
+- **Team Topologies, `Board ↔ Board Diff` & `@all-in-eye/lab-kit` v0.2.0:** `Stream-Aligned`, `Platform`, `Enabling`, and `Complicated Subsystem` ownership zones, obstacle-aware `X-as-a-Service`/`Collaboration`/`Facilitating` arcs, `+ Lasso Team`, `Conway & Load` diagnostics, `Sync from Owners`, `Live ↔ Board` / `Board A ↔ Board B` diff, and the private dual-licensed `packages/lab-kit` workbench package.
+
+---
+
+## `v1.3.0` — Pre-Release (System Design Physics, Edge Resilience & Hardening)
+
+- **Wave 1 — System Design Vocabulary & Topology Failure Physics:** 6 behavioral archetypes (`entry`, `edge_cache`, `router`, `compute`, `datastore`, `broker`), **13 architecture presets** (`P` Components palette & `Ctrl+K`/`⌘K` quick-add), AZ/sharding/replication physics (`zone`, `shards`, `hotShardSkew`, `readRatio`, `role: primary|replica`, `replication` edges, `Chaos: Kill AZ`), `ScalingZoneSection` inspector, compact canvas badges (`AZ`, `×N`, `Nsh`, `RO`), 3 new starter templates (`High-Load Web`, `CQRS + Search + OLAP`, `Multi-AZ Active-Active`), and 3 new heuristics (`single_point_of_failure`, `hot_shard_risk`, `single_az_exposure`).
+- **Wave 2 — Edge Resilience Policies & Iterative Fixed-Point Solver:** `EdgeResiliencePolicy` (Circuit Breaker with `fail_fast`/`degraded_ok` fallback, Rate Limit, Retry with budget, Bulkhead), backend validation parity (`*float64` `BaseLatencyMs`/`CacheHitRate`, collection caps & enum allowlists in `validateDraftOverlay`), bounded multi-pass iterative solver (`5` passes max), 3 resilience heuristics (`retry_storm_risk`, `timeout_cascade`, `dual_write_hazard`), 2 new templates (`Resilient 3rd-Party`, `Transactional Outbox + CDC`), extended `challengeEvaluator` checks (`mustSurviveChaosZones`, `requiredResiliencePolicies`, `maxOpenCircuitBreakers`, `maxShedRps`), `EdgeResilienceSection` editor, conditional Diff delta rows, and `CB OPEN` dashed red stroke visuals.
+- **Pre-Release Hardening, A11y & Visual QA:** `lab-kit` Stress-mode selection (`allowSelection`), WCAG AA contrast improvements across Light & Dark themes, keyboard/ARIA parity across palettes and canvas, `stressSimulator` DFS visit cap (`10,000`) & `NaN` sanitization & per-node `readRatio`, `boardStorage` comments preservation, viewport-clamped popovers, non-overlapping Stress panel geometry (`--stress-left`/`--stress-right`), `step={1}` spinbuttons, offset node badges, single-line `Regressed` baseline strip, and refreshed Dark-theme showcase screenshots.
+
+---
+
+## Post-`v1.3` Backlog (Community-Driven)
 
 These items are candidate enhancements prioritized based on user feedback rather than fixed dates:
 

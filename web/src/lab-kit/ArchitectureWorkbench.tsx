@@ -950,7 +950,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 className="btn btn-sm"
                 onClick={handleUndo}
                 disabled={history.past.length === 0}
-                title="Undo"
+                title="Undo (Ctrl+Z)"
               >
                 Undo
               </button>
@@ -958,7 +958,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 className="btn btn-sm"
                 onClick={handleRedo}
                 disabled={history.future.length === 0}
-                title="Redo"
+                title="Redo (Ctrl+Shift+Z)"
               >
                 Redo
               </button>
@@ -1013,6 +1013,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
           search=""
           selection={null}
           readOnly={readOnly || activeMode !== "edit"}
+          allowSelection={!readOnly && (activeMode === "edit" || activeMode === "stress")}
           showDraftOverlay={activeMode !== "diff"}
           draft={activeBoard}
           savingBoard={false}
@@ -1298,6 +1299,30 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
               Orphans: {diffComputation.heuristics.orphanResources.before} →{" "}
               {diffComputation.heuristics.orphanResources.after}
             </span>
+            {diffComputation.heuristics.singlePointsOfFailure &&
+              (diffComputation.heuristics.singlePointsOfFailure.before > 0 ||
+                diffComputation.heuristics.singlePointsOfFailure.after > 0) && (
+                <span>
+                  SPOF: {diffComputation.heuristics.singlePointsOfFailure.before} →{" "}
+                  {diffComputation.heuristics.singlePointsOfFailure.after}
+                </span>
+              )}
+            {diffComputation.heuristics.hotShardRisks &&
+              (diffComputation.heuristics.hotShardRisks.before > 0 ||
+                diffComputation.heuristics.hotShardRisks.after > 0) && (
+                <span>
+                  Hot Shard: {diffComputation.heuristics.hotShardRisks.before} →{" "}
+                  {diffComputation.heuristics.hotShardRisks.after}
+                </span>
+              )}
+            {diffComputation.heuristics.singleAzExposure &&
+              (diffComputation.heuristics.singleAzExposure.before > 0 ||
+                diffComputation.heuristics.singleAzExposure.after > 0) && (
+                <span>
+                  Single-AZ: {diffComputation.heuristics.singleAzExposure.before} →{" "}
+                  {diffComputation.heuristics.singleAzExposure.after}
+                </span>
+              )}
             {diffComputation.heuristics.retryStormRisks &&
               (diffComputation.heuristics.retryStormRisks.before > 0 ||
                 diffComputation.heuristics.retryStormRisks.after > 0) && (
@@ -1323,7 +1348,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                 </span>
               )}
             <span>
-              BP RPS: {diffComputation.beforeBp ?? "—"} → {diffComputation.afterBp ?? "—"}
+              BP RPS (est.): {diffComputation.beforeBp ?? "—"} → {diffComputation.afterBp ?? "—"}
             </span>
           </div>
         )}
@@ -1504,7 +1529,12 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
               <span className={evalResult.passed ? "aine-lab-badge-pass" : "aine-lab-badge-fail"}>
                 {evalResult.passed ? "Challenge Passed" : "Checks Failed"}
               </span>
-              <button className="btn-icon" onClick={() => setShowChecks(false)} title="Close">
+              <button
+                className="btn-icon"
+                onClick={() => setShowChecks(false)}
+                title="Close"
+                aria-label="Close challenge evaluation results"
+              >
                 ×
               </button>
             </div>
@@ -1540,7 +1570,12 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                     ? `Container (${selectedContainer.kind})`
                     : "Edge"}
               </span>
-              <button className="btn-icon" onClick={() => setSelectedDraft(null)} title="Close">
+              <button
+                className="btn-icon"
+                onClick={() => setSelectedDraft(null)}
+                title="Close"
+                aria-label="Close inspector"
+              >
                 ×
               </button>
             </div>
@@ -1732,6 +1767,24 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                   />
                 </label>
                 <label className="aine-lab-field">
+                  <span>Base Latency (ms)</span>
+                  <input
+                    id="aie-lab-cont-latency"
+                    name="labContainerBaseLatencyMs"
+                    type="number"
+                    min={SIM_PROFILE_BOUNDS.baseLatencyMs[0]}
+                    max={SIM_PROFILE_BOUNDS.baseLatencyMs[1]}
+                    className="aine-lab-input"
+                    value={selectedContainer.simProfile?.baseLatencyMs ?? ""}
+                    placeholder="default"
+                    onChange={(e) =>
+                      updateSimProfile("container", selectedContainer.id, {
+                        baseLatencyMs: e.target.value ? Number(e.target.value) : undefined,
+                      })
+                    }
+                  />
+                </label>
+                <label className="aine-lab-field">
                   <span>Replicas</span>
                   <input
                     id="aie-lab-cont-replicas"
@@ -1907,7 +1960,7 @@ export const ArchitectureWorkbench: React.FC<ArchitectureWorkbenchProps> = ({
                     type="number"
                     min={1}
                     max={300000}
-                    step={10}
+                    step={1}
                     className="aine-lab-input"
                     value={selectedEdge.timeoutMs ?? ""}
                     placeholder="none"

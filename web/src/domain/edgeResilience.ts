@@ -78,6 +78,7 @@ function sanitizeRetry(raw: unknown): RetryPolicy | undefined {
     Math.floor(raw.maxAttempts)
   );
   const out: RetryPolicy = {
+    // Normalize -0 to +0 so JSON/deepStrictEqual assertions stay consistent.
     maxAttempts: normalized === 0 ? 0 : normalized,
   };
   if (

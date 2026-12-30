@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   computeStressBaselineDelta,
   EDUCATIONAL_LOAD_MODEL_DISCLAIMER,
@@ -103,6 +103,29 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
   onClearBaseline,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
+  const [rpsDraft, setRpsDraft] = useState<string>(() => String(targetRps));
+  const rpsFocusedRef = useRef(false);
+  useEffect(() => {
+    if (!rpsFocusedRef.current) {
+      setRpsDraft(String(targetRps));
+    }
+  }, [targetRps]);
+  const commitRpsDraft = () => {
+    rpsFocusedRef.current = false;
+    const trimmed = rpsDraft.trim();
+    if (!trimmed) {
+      setRpsDraft(String(targetRps));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setRpsDraft(String(targetRps));
+      return;
+    }
+    const clamped = Math.max(10, Math.min(100_000, Math.round(parsed)));
+    setRpsDraft(String(clamped));
+    onTargetRpsChange(clamped);
+  };
   const baselineDelta = pinnedBaseline
     ? computeStressBaselineDelta(pinnedBaseline, report, breakingPoint?.breakingRps ?? null)
     : null;
@@ -223,10 +246,11 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
           <button
             type="button"
             className="btn btn-sm"
+            aria-expanded={!collapsed}
             onClick={() => setCollapsed((v) => !v)}
             title={collapsed ? "Expand panel" : "Collapse panel"}
           >
-            {collapsed ? "Expand" : "Compact"}
+            {collapsed ? "Expand" : "Collapse"}
           </button>
           <button
             type="button"
@@ -262,23 +286,35 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
             </label>
 
             <label className="stress-field stress-field-sm" htmlFor="aie-stress-target-rps">
-              <span className="muted">Target RPS</span>
+              <span className="stress-field-label-row">
+                <span className="muted">Target RPS</span>
+                {mode === "rampup" && (
+                  <span id="aie-stress-rps-auto-hint" className="stress-label-hint">
+                    Auto-swept
+                  </span>
+                )}
+              </span>
               <input
                 id="aie-stress-target-rps"
                 name="stressTargetRps"
                 type="number"
                 min={10}
                 max={100000}
-                step={50}
+                step={1}
                 className="stress-input mono"
-                value={targetRps}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (Number.isFinite(val)) {
-                    onTargetRpsChange(Math.max(0, Math.min(100_000, val)));
+                value={rpsDraft}
+                onFocus={() => {
+                  rpsFocusedRef.current = true;
+                }}
+                onChange={(e) => setRpsDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.currentTarget.blur();
                   }
                 }}
+                onBlur={commitRpsDraft}
                 disabled={mode === "rampup"}
+                aria-describedby={mode === "rampup" ? "aie-stress-rps-auto-hint" : undefined}
                 title={mode === "rampup" ? "Driven automatically by Ramp-Up sweep" : "Target ingress requests per second"}
               />
             </label>
@@ -378,16 +414,22 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
             <label className="stress-field stress-field-az" htmlFor="aie-stress-kill-az">
               <span className="muted">Chaos: Kill AZ</span>
               {!availableZones || availableZones.length === 0 ? (
-                <select
-                  id="aie-stress-kill-az"
-                  name="stressKilledZone"
-                  className="stress-input"
-                  value=""
-                  disabled
-                  title="Assign a Failure Zone (AZ) in the node or container inspector to simulate AZ outages."
-                >
-                  <option value="">No AZs set</option>
-                </select>
+                <>
+                  <select
+                    id="aie-stress-kill-az"
+                    name="stressKilledZone"
+                    className="stress-input"
+                    value=""
+                    disabled
+                    aria-describedby="aie-stress-kill-az-hint"
+                    title="Assign a Failure Zone (AZ) in the node or container inspector to simulate AZ outages."
+                  >
+                    <option value="">No AZs set</option>
+                  </select>
+                  <span id="aie-stress-kill-az-hint" className="inspector-inline-hint">
+                    Set AZ in inspector to enable
+                  </span>
+                </>
               ) : (
                 <select
                   id="aie-stress-kill-az"
@@ -497,6 +539,7 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
                   type="button"
                   className={`stress-spark-bar status-${frame.report.overallStatus} ${isActive ? "is-active" : ""} ${isBp ? "is-bp" : ""}`}
                   style={{ height: `${heightPct}%` }}
+                  aria-pressed={isActive}
                   title={`Frame ${idx + 1}: ${frame.targetRps} RPS · ${frame.report.overallStatus} · Max P95 ${Math.round(frame.report.maxP95LatencyMs)}ms`}
                   aria-label={`Jump to frame ${idx + 1} (${frame.targetRps} RPS)`}
                   onClick={() => onRampUpFrameChange(idx)}
@@ -523,6 +566,14 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
           <span className="stress-baseline-label">
             vs <strong>{pinnedBaseline.label}</strong>
           </span>
+          {pinnedBaseline.targetRps !== report.targetRps && (
+            <span
+              className="stress-delta-badge is-neutral"
+              title="Baseline and current run were evaluated at different target RPS values"
+            >
+              Target: {pinnedBaseline.targetRps} → {report.targetRps} RPS
+            </span>
+          )}
           <span className="mono stress-baseline-metric">
             BP:{" "}
             {baselineDelta.breakingPointBefore ?? "∞"} → {baselineDelta.breakingPointAfter ?? "∞"}{" "}
@@ -558,7 +609,7 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
             )}
           </span>
           <span
-            className={`stress-delta-badge ${
+            className={`stress-delta-badge stress-baseline-verdict ${
               baselineDelta.verdict === "improved"
                 ? "is-good"
                 : baselineDelta.verdict === "regressed"
@@ -575,7 +626,7 @@ export const StressTestPanel: React.FC<StressTestPanelProps> = ({
         </div>
       )}
 
-      <div className={`stress-summary-strip status-${report.overallStatus}`}>
+      <div className={`stress-summary-strip status-${report.overallStatus}`} role="status" aria-live="polite">
         {killedZone && (
           <span className="stress-az-outage-chip" role="status">
             <span className="stress-az-outage-text">Zone outage: {killedZone}</span>

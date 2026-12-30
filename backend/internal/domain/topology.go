@@ -149,9 +149,9 @@ type NodePosition struct {
 // NodeSimProfile holds optional capacity and latency parameters for deterministic stress simulation.
 type NodeSimProfile struct {
 	CapacityRPS   float64  `json:"capacityRps,omitempty"`
-	BaseLatencyMs float64  `json:"baseLatencyMs,omitempty"`
+	BaseLatencyMs *float64 `json:"baseLatencyMs,omitempty"`
 	Replicas      int      `json:"replicas,omitempty"`
-	CacheHitRate  float64  `json:"cacheHitRate,omitempty"`
+	CacheHitRate  *float64 `json:"cacheHitRate,omitempty"`
 	Shards        int      `json:"shards,omitempty"`
 	HotShardSkew  *float64 `json:"hotShardSkew,omitempty"`
 	ReadRatio     *float64 `json:"readRatio,omitempty"`

@@ -90,7 +90,7 @@ export function formatStressBriefForAI(
   }
 
   lines.push(
-    "Objective simulation facts from All-in-Eye Educational Load Model. Suggest concrete architectural changes to raise Breaking Point RPS."
+    "Objective simulation facts from All In Eye Educational Load Model. Suggest concrete architectural changes to raise Breaking Point RPS."
   );
   return lines.join("\n");
 }
@@ -163,6 +163,11 @@ export function computeStressBaselineDelta(
   const statusDiff =
     statusRank[currentReport.overallStatus] - statusRank[baseline.overallStatus];
 
+  const significantBpDrop =
+    breakingPointDelta !== null &&
+    baseline.breakingPointRps !== null &&
+    breakingPointDelta <= -Math.max(50, baseline.breakingPointRps * 0.05);
+
   const hasRegression =
     statusDiff > 0 ||
     errorRateDelta >= 1 ||
@@ -180,8 +185,8 @@ export function computeStressBaselineDelta(
   } else if (hasImprovement && !hasRegression) {
     verdict = "improved";
   } else if (hasRegression && hasImprovement) {
-    // Mixed deltas: degraded/critical status, error spikes, or latency spikes outweigh minor BP jitter.
-    if (statusDiff > 0 || errorRateDelta >= 1 || p95DeltaMs >= 5) {
+    // Mixed deltas: degraded/critical status, error/latency spikes, or large BP drops outweigh minor improvements.
+    if (statusDiff > 0 || errorRateDelta >= 1 || p95DeltaMs >= 5 || significantBpDrop) {
       verdict = "regressed";
     } else if (statusDiff < 0 || errorRateDelta <= -1 || p95DeltaMs <= -5) {
       verdict = "improved";
