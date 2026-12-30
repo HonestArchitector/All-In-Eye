@@ -1,4 +1,8 @@
 import { getArchitecturePreset } from "./architecturePresets.ts";
+import {
+  cloneEdgeResiliencePolicy,
+  sanitizeEdgeResiliencePolicy,
+} from "./edgeResilience.ts";
 import type {
   ContainerKind,
   DatastoreRole,
@@ -149,7 +153,7 @@ export function extractBoardSimProfiles(
 }
 
 /**
- * Extracts edge sync/timeout metadata from a DraftOverlay's added edges.
+ * Extracts edge sync/timeout/resilience metadata from a DraftOverlay's added edges.
  */
 export function extractBoardEdgeMeta(
   board?: DraftOverlay | null
@@ -157,10 +161,19 @@ export function extractBoardEdgeMeta(
   const out: Record<string, StressEdgeMeta> = {};
   if (!board) return out;
   for (const de of board.addedEdges ?? []) {
-    if (de.sync !== undefined || (de.timeoutMs !== undefined && de.timeoutMs > 0)) {
+    const hasSync = de.sync !== undefined;
+    const timeoutMs =
+      typeof de.timeoutMs === "number" &&
+      Number.isFinite(de.timeoutMs) &&
+      de.timeoutMs > 0
+        ? Math.min(300_000, de.timeoutMs)
+        : undefined;
+    const resilience = cloneEdgeResiliencePolicy(sanitizeEdgeResiliencePolicy(de.resilience));
+    if (hasSync || timeoutMs !== undefined || resilience) {
       out[de.id] = {
-        sync: de.sync,
-        timeoutMs: de.timeoutMs,
+        ...(hasSync ? { sync: de.sync } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...(resilience ? { resilience } : {}),
       };
     }
   }

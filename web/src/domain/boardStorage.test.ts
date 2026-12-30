@@ -256,4 +256,104 @@ describe("boardStorage", () => {
     assert.equal(parsed.addedNodes[1].zone, undefined);
     assert.equal(parsed.addedNodes[1].simProfile, undefined);
   });
+
+  it("round-trips Wave 2.1 edge resilience policies including all 4 sub-policies and retry.maxAttempts === 0", () => {
+    const board: DraftOverlay = {
+      id: "board-v21",
+      name: "Resilience Policies Board",
+      mode: "blank",
+      removedEdges: [],
+      addedNodes: [
+        { id: "n:gw", name: "Gateway", kind: "service", x: 0, y: 0 },
+        { id: "n:orders", name: "Orders", kind: "service", x: 200, y: 0 },
+      ],
+      addedEdges: [
+        {
+          id: "e:all",
+          from: "n:gw",
+          to: "n:orders",
+          kind: "http",
+          sync: true,
+          timeoutMs: 300,
+          resilience: {
+            circuitBreaker: { enabled: true, errorThresholdPercent: 40, fallback: "degraded_ok" },
+            rateLimit: { enabled: true, maxRps: 500 },
+            retry: { maxAttempts: 2, budgetFraction: 0.25 },
+            bulkhead: { enabled: true, maxConcurrent: 64 },
+          },
+        },
+        {
+          id: "e:rt0",
+          from: "n:orders",
+          to: "n:gw",
+          kind: "http",
+          resilience: {
+            retry: { maxAttempts: 0 },
+          },
+        },
+      ],
+      notes: [],
+    };
+
+    const parsed = parseBoardFromJson(serializeBoardToJson(board));
+    assert.deepEqual(parsed.addedEdges[0].resilience, {
+      circuitBreaker: { enabled: true, errorThresholdPercent: 40, fallback: "degraded_ok" },
+      rateLimit: { enabled: true, maxRps: 500 },
+      retry: { maxAttempts: 2, budgetFraction: 0.25 },
+      bulkhead: { enabled: true, maxConcurrent: 64 },
+    });
+    assert.deepEqual(parsed.addedEdges[1].resilience, {
+      retry: { maxAttempts: 0 },
+    });
+  });
+
+  it("strips malformed resilience sub-policies while keeping valid sibling ones and legacy v1.2/v1.3 boards", () => {
+    const raw = JSON.stringify({
+      id: "b-res-sanitize",
+      name: "Resilience Sanitize",
+      mode: "blank",
+      addedNodes: [],
+      addedEdges: [
+        {
+          id: "e:mixed",
+          from: "a",
+          to: "b",
+          resilience: {
+            circuitBreaker: { enabled: true, errorThresholdPercent: 150, fallback: "invalid" },
+            rateLimit: { enabled: true, maxRps: 0 },
+            retry: { maxAttempts: 2, budgetFraction: 0.049 },
+            bulkhead: { enabled: false, maxConcurrent: 32.9 },
+          },
+        },
+        {
+          id: "e:all-bad",
+          from: "b",
+          to: "c",
+          resilience: {
+            rateLimit: { enabled: true, maxRps: -10 },
+            retry: { maxAttempts: -2 },
+          },
+        },
+        {
+          id: "e:legacy",
+          from: "c",
+          to: "d",
+          kind: "replication",
+          sync: false,
+        },
+      ],
+      notes: [],
+    });
+
+    const parsed = parseBoardFromJson(raw);
+    assert.deepEqual(parsed.addedEdges[0].resilience, {
+      circuitBreaker: { enabled: true },
+      retry: { maxAttempts: 2 },
+      bulkhead: { enabled: false, maxConcurrent: 32 },
+    });
+    assert.equal(parsed.addedEdges[1].resilience, undefined);
+    assert.equal(parsed.addedEdges[2].kind, "replication");
+    assert.equal(parsed.addedEdges[2].sync, false);
+    assert.equal(parsed.addedEdges[2].resilience, undefined);
+  });
 });

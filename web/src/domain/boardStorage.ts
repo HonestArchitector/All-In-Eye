@@ -1,3 +1,4 @@
+import { sanitizeEdgeResiliencePolicy } from "./edgeResilience.ts";
 import type {
   DatastoreRole,
   DraftContainer,
@@ -242,6 +243,7 @@ function normalizeEdges(raw: unknown): DraftEdge[] {
         : undefined;
     const sync = typeof e.sync === "boolean" ? e.sync : undefined;
     const timeoutMs = isFiniteNumber(e.timeoutMs) && e.timeoutMs > 0 ? Math.min(300_000, e.timeoutMs) : undefined;
+    const resilience = sanitizeEdgeResiliencePolicy(e.resilience);
     out.push({
       id,
       from,
@@ -252,6 +254,7 @@ function normalizeEdges(raw: unknown): DraftEdge[] {
       ...(direction ? { direction } : {}),
       ...(sync !== undefined ? { sync } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(resilience ? { resilience } : {}),
     });
   }
   return out;

@@ -487,3 +487,174 @@ func TestDraftTeamTopologiesRoundTrip(t *testing.T) {
 		t.Fatalf("interaction kinds lost: %+v", got.TeamInteractions)
 	}
 }
+
+func TestDraftWave1AndResiliencePoliciesRoundTrip(t *testing.T) {
+	repo, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	ctx := WithWorkspace(context.Background(), domain.DefaultWorkspaceID)
+	zero := 0.0
+	cbThresh := 35.0
+	budget := 0.25
+	maxAttempts2 := 2
+	maxAttempts0 := 0
+
+	draft := domain.DraftOverlay{
+		ID:           "board-wave21",
+		Name:         "Wave 1 & 2.1 RoundTrip",
+		Mode:         "blank",
+		RemovedEdges: []string{},
+		AddedContainers: []domain.DraftContainer{
+			{
+				ID:       "c:pg",
+				Name:     "Orders PG",
+				Kind:     "postgres",
+				X:        0,
+				Y:        0,
+				W:        260,
+				H:        160,
+				PresetID: "object-storage",
+				Zone:     "AZ-1",
+				SimProfile: &domain.NodeSimProfile{
+					CapacityRPS:  2000,
+					Shards:       4,
+					HotShardSkew: &zero,
+					ReadRatio:    &zero,
+					Role:         "primary",
+				},
+			},
+		},
+		AddedNodes: []domain.DraftNode{
+			{
+				ID:       "n:api",
+				Name:     "API",
+				Kind:     "service",
+				X:        10,
+				Y:        10,
+				PresetID: "api-gateway",
+				Zone:     "AZ-1",
+				SimProfile: &domain.NodeSimProfile{
+					CapacityRPS: 1200,
+					Replicas:    2,
+				},
+			},
+			{
+				ID:   "n:replica",
+				Name: "PG Replica",
+				Kind: "database",
+				X:    300,
+				Y:    10,
+				Zone: "AZ-2",
+				SimProfile: &domain.NodeSimProfile{
+					Role: "replica",
+				},
+			},
+		},
+		AddedEdges: []domain.DraftEdge{
+			{
+				ID:   "e:all-res",
+				From: "n:api",
+				To:   "c:pg",
+				Kind: domain.EdgeDB,
+				Resilience: &domain.EdgeResiliencePolicy{
+					CircuitBreaker: &domain.CircuitBreakerPolicy{
+						Enabled:               true,
+						ErrorThresholdPercent: &cbThresh,
+						Fallback:              "degraded_ok",
+					},
+					RateLimit: &domain.RateLimitPolicy{
+						Enabled: true,
+						MaxRPS:  500,
+					},
+					Retry: &domain.RetryPolicy{
+						MaxAttempts:    &maxAttempts2,
+						BudgetFraction: &budget,
+					},
+					Bulkhead: &domain.BulkheadPolicy{
+						Enabled:       true,
+						MaxConcurrent: 64,
+					},
+				},
+			},
+			{
+				ID:   "e:repl-rt0",
+				From: "c:pg",
+				To:   "n:replica",
+				Kind: domain.EdgeReplication,
+				Resilience: &domain.EdgeResiliencePolicy{
+					CircuitBreaker: &domain.CircuitBreakerPolicy{
+						Enabled: false,
+					},
+					RateLimit: &domain.RateLimitPolicy{
+						Enabled: false,
+						MaxRPS:  200,
+					},
+					Retry: &domain.RetryPolicy{
+						MaxAttempts: &maxAttempts0,
+					},
+					Bulkhead: &domain.BulkheadPolicy{
+						Enabled:       false,
+						MaxConcurrent: 16,
+					},
+				},
+			},
+		},
+		Notes: []domain.DraftNote{},
+	}
+
+	if err := repo.SaveDraft(ctx, draft); err != nil {
+		t.Fatalf("save draft: %v", err)
+	}
+	got, err := repo.GetDraft(ctx, "board-wave21")
+	if err != nil {
+		t.Fatalf("get draft: %v", err)
+	}
+
+	c := got.AddedContainers[0]
+	if c.PresetID != "object-storage" || c.Zone != "AZ-1" {
+		t.Fatalf("container metadata lost: %+v", c)
+	}
+	if c.SimProfile == nil || c.SimProfile.Shards != 4 || c.SimProfile.Role != "primary" {
+		t.Fatalf("container simProfile lost: %+v", c.SimProfile)
+	}
+	if c.SimProfile.HotShardSkew == nil || *c.SimProfile.HotShardSkew != 0 {
+		t.Fatalf("hotShardSkew 0 pointer lost: %+v", c.SimProfile.HotShardSkew)
+	}
+	if c.SimProfile.ReadRatio == nil || *c.SimProfile.ReadRatio != 0 {
+		t.Fatalf("readRatio 0 pointer lost: %+v", c.SimProfile.ReadRatio)
+	}
+
+	r1 := got.AddedEdges[0].Resilience
+	if r1 == nil || r1.CircuitBreaker == nil || !r1.CircuitBreaker.Enabled || r1.CircuitBreaker.ErrorThresholdPercent == nil || *r1.CircuitBreaker.ErrorThresholdPercent != 35 || r1.CircuitBreaker.Fallback != "degraded_ok" {
+		t.Fatalf("edge 0 circuitBreaker lost: %+v", r1)
+	}
+	if r1.RateLimit == nil || !r1.RateLimit.Enabled || r1.RateLimit.MaxRPS != 500 {
+		t.Fatalf("edge 0 rateLimit lost: %+v", r1)
+	}
+	if r1.Retry == nil || r1.Retry.MaxAttempts == nil || *r1.Retry.MaxAttempts != 2 || r1.Retry.BudgetFraction == nil || *r1.Retry.BudgetFraction != 0.25 {
+		t.Fatalf("edge 0 retry lost: %+v", r1)
+	}
+	if r1.Bulkhead == nil || !r1.Bulkhead.Enabled || r1.Bulkhead.MaxConcurrent != 64 {
+		t.Fatalf("edge 0 bulkhead lost: %+v", r1)
+	}
+
+	if got.AddedEdges[1].Kind != domain.EdgeReplication {
+		t.Fatalf("replication edge kind lost: %q", got.AddedEdges[1].Kind)
+	}
+	r2 := got.AddedEdges[1].Resilience
+	if r2 == nil || r2.CircuitBreaker == nil || r2.CircuitBreaker.Enabled {
+		t.Fatalf("edge 1 disabled circuitBreaker lost: %+v", r2)
+	}
+	if r2.RateLimit == nil || r2.RateLimit.Enabled || r2.RateLimit.MaxRPS != 200 {
+		t.Fatalf("edge 1 disabled rateLimit lost: %+v", r2)
+	}
+	if r2.Retry == nil || r2.Retry.MaxAttempts == nil || *r2.Retry.MaxAttempts != 0 {
+		t.Fatalf("edge 1 retry.maxAttempts=0 lost: %+v", r2)
+	}
+	if r2.Bulkhead == nil || r2.Bulkhead.Enabled || r2.Bulkhead.MaxConcurrent != 16 {
+		t.Fatalf("edge 1 disabled bulkhead lost: %+v", r2)
+	}
+}

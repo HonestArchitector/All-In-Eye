@@ -178,4 +178,94 @@ describe("userTemplates", () => {
     assert.equal(captureObjectTemplateFromSelection(board, new Set(), new Set(), "Empty"), null);
     assert.equal(captureObjectTemplateFromSelection(board, new Set(["n1"]), new Set(), "   "), null);
   });
+
+  it("deep-clones edge resilience and node/container simProfile across capture and instantiation", () => {
+    const board: DraftOverlay = {
+      id: "b-res",
+      name: "Resilience Template Source",
+      positions: {},
+      addedContainers: [
+        {
+          id: "c1",
+          name: "PG Cluster",
+          kind: "postgres",
+          x: 100,
+          y: 100,
+          w: 220,
+          h: 120,
+          simProfile: { capacityRps: 2000, shards: 4, hotShardSkew: 0.5 },
+        },
+      ],
+      addedNodes: [
+        {
+          id: "n1",
+          name: "API",
+          kind: "service",
+          x: 0,
+          y: 100,
+          simProfile: { capacityRps: 800, replicas: 2 },
+        },
+        {
+          id: "n2",
+          name: "orders",
+          kind: "table",
+          containerId: "c1",
+          x: 120,
+          y: 140,
+          simProfile: { capacityRps: 400, role: "primary" },
+        },
+      ],
+      addedEdges: [
+        {
+          id: "e1",
+          from: "n1",
+          to: "n2",
+          kind: "db",
+          resilience: {
+            circuitBreaker: { enabled: true, errorThresholdPercent: 30, fallback: "fail_fast" },
+            rateLimit: { enabled: true, maxRps: 600 },
+            retry: { maxAttempts: 2, budgetFraction: 0.2 },
+            bulkhead: { enabled: true, maxConcurrent: 48 },
+          },
+        },
+      ],
+      removedEdges: [],
+      notes: [],
+    };
+
+    const fromBoard = captureObjectTemplateFromBoard(board, "Full Resilience Stack");
+    assert.ok(fromBoard);
+    assert.deepEqual(fromBoard.edges[0].resilience, board.addedEdges[0].resilience);
+    assert.deepEqual(fromBoard.containers[0].simProfile, board.addedContainers![0].simProfile);
+    assert.deepEqual(fromBoard.nodes[0].simProfile, board.addedNodes[0].simProfile);
+
+    const fromSelection = captureObjectTemplateFromSelection(
+      board,
+      new Set(["n1"]),
+      new Set(["c1"]),
+      "Selected Resilience Stack"
+    );
+    assert.ok(fromSelection);
+
+    // Mutate captured template and verify source board is unaffected
+    fromBoard.edges[0].resilience!.circuitBreaker!.errorThresholdPercent = 90;
+    fromBoard.containers[0].simProfile!.shards = 16;
+    fromBoard.nodes[0].simProfile!.replicas = 9;
+    assert.equal(board.addedEdges[0].resilience?.circuitBreaker?.errorThresholdPercent, 30);
+    assert.equal(board.addedContainers?.[0].simProfile?.shards, 4);
+    assert.equal(board.addedNodes[0].simProfile?.replicas, 2);
+
+    // Instantiate from selection template and mutate instantiated objects
+    const inst = instantiateObjectTemplate(fromSelection, 400, 300, "copy1");
+    inst.edges[0].resilience!.rateLimit!.maxRps = 50;
+    inst.edges[0].resilience!.retry!.maxAttempts = 0;
+    inst.containers[0].simProfile!.capacityRps = 100;
+    inst.nodes[0].simProfile!.capacityRps = 50;
+
+    assert.equal(fromSelection.edges[0].resilience?.rateLimit?.maxRps, 600);
+    assert.equal(fromSelection.edges[0].resilience?.retry?.maxAttempts, 2);
+    assert.equal(fromSelection.containers[0].simProfile?.capacityRps, 2000);
+    assert.equal(fromSelection.nodes[0].simProfile?.capacityRps, 800);
+    assert.equal(board.addedEdges[0].resilience?.rateLimit?.maxRps, 600);
+  });
 });

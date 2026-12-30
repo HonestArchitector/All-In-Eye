@@ -1,3 +1,4 @@
+import { cloneEdgeResiliencePolicy } from "./edgeResilience.ts";
 import type {
   DraftContainer,
   DraftEdge,
@@ -109,6 +110,38 @@ export function deleteUserTeamTemplate(id: string): UserTeamTemplate[] {
   return next;
 }
 
+function cloneDraftContainer(
+  c: DraftContainer,
+  overrides: Partial<DraftContainer>
+): DraftContainer {
+  const next: DraftContainer = { ...c, ...overrides };
+  if (c.simProfile) {
+    next.simProfile = { ...c.simProfile };
+  }
+  return next;
+}
+
+function cloneDraftNode(n: DraftNode, overrides: Partial<DraftNode>): DraftNode {
+  const next: DraftNode = { ...n, ...overrides };
+  if (n.simProfile) {
+    next.simProfile = { ...n.simProfile };
+  }
+  return next;
+}
+
+function cloneDraftEdge(e: DraftEdge, overrides?: Partial<DraftEdge>): DraftEdge {
+  const next: DraftEdge = { ...e, ...overrides };
+  const sourceResilience =
+    overrides && "resilience" in overrides ? overrides.resilience : e.resilience;
+  const resilience = cloneEdgeResiliencePolicy(sourceResilience);
+  if (resilience) {
+    next.resilience = resilience;
+  } else {
+    delete next.resilience;
+  }
+  return next;
+}
+
 /**
  * Captures all manual draft containers, nodes, and internal edges from a board
  * as a reusable object template with coordinates normalized to (0, 0).
@@ -143,19 +176,21 @@ export function captureObjectTemplateFromBoard(
     ...rawNodes.map((n) => n.id),
   ]);
 
-  const containers: DraftContainer[] = rawContainers.map((c) => ({
-    ...c,
-    x: Math.round(c.x - minX),
-    y: Math.round(c.y - minY),
-  }));
-  const nodes: DraftNode[] = rawNodes.map((n) => ({
-    ...n,
-    x: Math.round(n.x - minX),
-    y: Math.round(n.y - minY),
-  }));
+  const containers: DraftContainer[] = rawContainers.map((c) =>
+    cloneDraftContainer(c, {
+      x: Math.round(c.x - minX),
+      y: Math.round(c.y - minY),
+    })
+  );
+  const nodes: DraftNode[] = rawNodes.map((n) =>
+    cloneDraftNode(n, {
+      x: Math.round(n.x - minX),
+      y: Math.round(n.y - minY),
+    })
+  );
   const edges: DraftEdge[] = (board.addedEdges ?? [])
     .filter((e) => validIds.has(e.from) && validIds.has(e.to))
-    .map((e) => ({ ...e }));
+    .map((e) => cloneDraftEdge(e));
 
   return {
     id: makeTemplateId("utpl-obj"),
@@ -217,20 +252,22 @@ export function captureObjectTemplateFromSelection(
   if (!Number.isFinite(minX)) minX = 0;
   if (!Number.isFinite(minY)) minY = 0;
 
-  const containers: DraftContainer[] = rawContainers.map((c) => ({
-    ...c,
-    x: Math.round(c.x - minX),
-    y: Math.round(c.y - minY),
-  }));
-  const nodes: DraftNode[] = rawNodes.map((n) => ({
-    ...n,
-    containerId: n.containerId && selectedContainerIds.has(n.containerId) ? n.containerId : undefined,
-    x: Math.round(n.x - minX),
-    y: Math.round(n.y - minY),
-  }));
+  const containers: DraftContainer[] = rawContainers.map((c) =>
+    cloneDraftContainer(c, {
+      x: Math.round(c.x - minX),
+      y: Math.round(c.y - minY),
+    })
+  );
+  const nodes: DraftNode[] = rawNodes.map((n) =>
+    cloneDraftNode(n, {
+      containerId: n.containerId && selectedContainerIds.has(n.containerId) ? n.containerId : undefined,
+      x: Math.round(n.x - minX),
+      y: Math.round(n.y - minY),
+    })
+  );
   const edges: DraftEdge[] = (board.addedEdges ?? [])
     .filter((e) => validIds.has(e.from) && validIds.has(e.to))
-    .map((e) => ({ ...e }));
+    .map((e) => cloneDraftEdge(e));
 
   return {
     id: makeTemplateId("utpl-obj"),
@@ -263,29 +300,32 @@ export function instantiateObjectTemplate(
     idMap.set(n.id, `draft:node:tpl-${suffix}-${idx}`);
   });
 
-  const containers: DraftContainer[] = tpl.containers.map((c) => ({
-    ...c,
-    id: idMap.get(c.id)!,
-    x: Math.round(originX + c.x),
-    y: Math.round(originY + c.y),
-  }));
+  const containers: DraftContainer[] = tpl.containers.map((c) =>
+    cloneDraftContainer(c, {
+      id: idMap.get(c.id)!,
+      x: Math.round(originX + c.x),
+      y: Math.round(originY + c.y),
+    })
+  );
 
-  const nodes: DraftNode[] = tpl.nodes.map((n) => ({
-    ...n,
-    id: idMap.get(n.id)!,
-    containerId: n.containerId ? idMap.get(n.containerId) : undefined,
-    x: Math.round(originX + n.x),
-    y: Math.round(originY + n.y),
-  }));
+  const nodes: DraftNode[] = tpl.nodes.map((n) =>
+    cloneDraftNode(n, {
+      id: idMap.get(n.id)!,
+      containerId: n.containerId ? idMap.get(n.containerId) : undefined,
+      x: Math.round(originX + n.x),
+      y: Math.round(originY + n.y),
+    })
+  );
 
   const edges: DraftEdge[] = tpl.edges
     .filter((e) => idMap.has(e.from) && idMap.has(e.to))
-    .map((e, idx) => ({
-      ...e,
-      id: `draft:edge:tpl-${suffix}-${idx}`,
-      from: idMap.get(e.from)!,
-      to: idMap.get(e.to)!,
-    }));
+    .map((e, idx) =>
+      cloneDraftEdge(e, {
+        id: `draft:edge:tpl-${suffix}-${idx}`,
+        from: idMap.get(e.from)!,
+        to: idMap.get(e.to)!,
+      })
+    );
 
   return { containers, nodes, edges };
 }

@@ -489,4 +489,65 @@ func TestSaveDraftValidation(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for valid draft, got %d (%s)", rec.Code, rec.Body.String())
 	}
+
+	badPayloads := []struct {
+		name string
+		body string
+	}{
+		{"negative shards", `{"name":"X","addedNodes":[{"id":"n1","name":"DB","kind":"database","x":0,"y":0,"simProfile":{"shards":-1}}]}`},
+		{"shards > 256", `{"name":"X","addedNodes":[{"id":"n1","name":"DB","kind":"database","x":0,"y":0,"simProfile":{"shards":257}}]}`},
+		{"hotShardSkew > 1", `{"name":"X","addedNodes":[{"id":"n1","name":"DB","kind":"database","x":0,"y":0,"simProfile":{"hotShardSkew":1.1}}]}`},
+		{"readRatio < 0", `{"name":"X","addedNodes":[{"id":"n1","name":"DB","kind":"database","x":0,"y":0,"simProfile":{"readRatio":-0.1}}]}`},
+		{"invalid role", `{"name":"X","addedNodes":[{"id":"n1","name":"DB","kind":"database","x":0,"y":0,"simProfile":{"role":"standby"}}]}`},
+		{"invalid presetId", `{"name":"X","addedNodes":[{"id":"n1","name":"DB","kind":"database","x":0,"y":0,"presetId":"bad preset!"}]}`},
+		{"zone too long", `{"name":"X","addedContainers":[{"id":"c1","name":"PG","kind":"postgres","x":0,"y":0,"w":100,"h":100,"zone":"AZ-1234567890123456789012345678901"}]}`},
+		{"negative timeoutMs", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","timeoutMs":-5}]}`},
+		{"timeoutMs > 300000", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","timeoutMs":300001}]}`},
+		{"cb threshold < 1", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","resilience":{"circuitBreaker":{"enabled":true,"errorThresholdPercent":0.5}}}]}`},
+		{"cb threshold > 100", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","resilience":{"circuitBreaker":{"enabled":true,"errorThresholdPercent":101}}}]}`},
+		{"cb invalid fallback", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","resilience":{"circuitBreaker":{"enabled":true,"fallback":"drop"}}}]}`},
+		{"rl maxRps < 1", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","resilience":{"rateLimit":{"enabled":true,"maxRps":0}}}]}`},
+		{"rl maxRps > 1e6", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","resilience":{"rateLimit":{"enabled":true,"maxRps":1000001}}}]}`},
+		{"retry missing maxAttempts", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","resilience":{"retry":{}}}]}`},
+		{"retry budget without maxAttempts", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","resilience":{"retry":{"budgetFraction":0.5}}}]}`},
+		{"retry maxAttempts < 0", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","resilience":{"retry":{"maxAttempts":-1}}}]}`},
+		{"retry maxAttempts > 5", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","resilience":{"retry":{"maxAttempts":6}}}]}`},
+		{"retry budget < 0.05", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","resilience":{"retry":{"maxAttempts":2,"budgetFraction":0.049}}}]}`},
+		{"retry budget > 1", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","resilience":{"retry":{"maxAttempts":2,"budgetFraction":1.05}}}]}`},
+		{"bulkhead maxConcurrent < 1", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","resilience":{"bulkhead":{"enabled":true,"maxConcurrent":0}}}]}`},
+		{"bulkhead maxConcurrent > 10000", `{"name":"X","addedEdges":[{"id":"e1","from":"a","to":"b","resilience":{"bulkhead":{"enabled":true,"maxConcurrent":10001}}}]}`},
+	}
+	for _, tc := range badPayloads {
+		r := httptest.NewRecorder()
+		srv.ServeHTTP(r, httptest.NewRequest(http.MethodPut, "/api/drafts/bad-res", strings.NewReader(tc.body)))
+		if r.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d (%s)", tc.name, r.Code, r.Body.String())
+		}
+	}
+
+	validWave21 := `{
+		"name":"Valid Wave 2.1",
+		"mode":"blank",
+		"addedContainers":[{"id":"c1","name":"PG","kind":"postgres","x":0,"y":0,"w":220,"h":120,"presetId":"  object-storage  ","zone":"  AZ-1  ","simProfile":{"shards":4,"hotShardSkew":0,"readRatio":0,"role":"primary"}}],
+		"addedNodes":[{"id":"n1","name":"API","kind":"service","x":0,"y":0,"presetId":"  api-gateway  ","zone":"  AZ-2  ","simProfile":{"capacityRps":500,"replicas":2}}],
+		"addedEdges":[
+			{"id":"e1","from":"n1","to":"c1","kind":"db","timeoutMs":250,"resilience":{"circuitBreaker":{"enabled":true,"errorThresholdPercent":30,"fallback":"degraded_ok"},"rateLimit":{"enabled":true,"maxRps":500},"retry":{"maxAttempts":2,"budgetFraction":0.05},"bulkhead":{"enabled":true,"maxConcurrent":64}}},
+			{"id":"e2","from":"c1","to":"n1","kind":"replication","timeoutMs":0,"resilience":{"retry":{"maxAttempts":0,"budgetFraction":1}}}
+		]
+	}`
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/drafts/valid-w21", strings.NewReader(validWave21)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid Wave 2.1 draft, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var savedW21 domain.DraftOverlay
+	if err := json.Unmarshal(rec.Body.Bytes(), &savedW21); err != nil {
+		t.Fatalf("decode saved Wave 2.1 draft: %v", err)
+	}
+	if savedW21.AddedContainers[0].PresetID != "object-storage" || savedW21.AddedContainers[0].Zone != "AZ-1" {
+		t.Fatalf("expected trimmed container presetId/zone, got %+v", savedW21.AddedContainers[0])
+	}
+	if savedW21.AddedNodes[0].PresetID != "api-gateway" || savedW21.AddedNodes[0].Zone != "AZ-2" {
+		t.Fatalf("expected trimmed node presetId/zone, got %+v", savedW21.AddedNodes[0])
+	}
 }

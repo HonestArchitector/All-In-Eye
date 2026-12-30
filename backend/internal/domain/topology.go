@@ -47,11 +47,12 @@ const (
 type EdgeKind string
 
 const (
-	EdgeDB        EdgeKind = "db"
-	EdgeCache     EdgeKind = "cache"
-	EdgeQueue     EdgeKind = "queue"
-	EdgeHTTP      EdgeKind = "http"
-	EdgeDependsOn EdgeKind = "depends_on"
+	EdgeDB          EdgeKind = "db"
+	EdgeCache       EdgeKind = "cache"
+	EdgeQueue       EdgeKind = "queue"
+	EdgeHTTP        EdgeKind = "http"
+	EdgeDependsOn   EdgeKind = "depends_on"
+	EdgeReplication EdgeKind = "replication"
 )
 
 // EdgeDirection indicates data flow direction between From and To.
@@ -147,10 +148,47 @@ type NodePosition struct {
 
 // NodeSimProfile holds optional capacity and latency parameters for deterministic stress simulation.
 type NodeSimProfile struct {
-	CapacityRPS   float64 `json:"capacityRps,omitempty"`
-	BaseLatencyMs float64 `json:"baseLatencyMs,omitempty"`
-	Replicas      int     `json:"replicas,omitempty"`
-	CacheHitRate  float64 `json:"cacheHitRate,omitempty"`
+	CapacityRPS   float64  `json:"capacityRps,omitempty"`
+	BaseLatencyMs float64  `json:"baseLatencyMs,omitempty"`
+	Replicas      int      `json:"replicas,omitempty"`
+	CacheHitRate  float64  `json:"cacheHitRate,omitempty"`
+	Shards        int      `json:"shards,omitempty"`
+	HotShardSkew  *float64 `json:"hotShardSkew,omitempty"`
+	ReadRatio     *float64 `json:"readRatio,omitempty"`
+	Role          string   `json:"role,omitempty"`
+}
+
+// CircuitBreakerPolicy configures optional circuit-breaker behavior on a draft edge.
+type CircuitBreakerPolicy struct {
+	Enabled               bool     `json:"enabled"`
+	ErrorThresholdPercent *float64 `json:"errorThresholdPercent,omitempty"`
+	Fallback              string   `json:"fallback,omitempty"`
+}
+
+// RateLimitPolicy configures optional RPS rate limiting on a draft edge.
+type RateLimitPolicy struct {
+	Enabled bool    `json:"enabled"`
+	MaxRPS  float64 `json:"maxRps"`
+}
+
+// RetryPolicy configures optional retry attempts and budget cap on a draft edge.
+type RetryPolicy struct {
+	MaxAttempts    *int     `json:"maxAttempts"`
+	BudgetFraction *float64 `json:"budgetFraction,omitempty"`
+}
+
+// BulkheadPolicy configures optional concurrency isolation on a draft edge.
+type BulkheadPolicy struct {
+	Enabled       bool `json:"enabled"`
+	MaxConcurrent int  `json:"maxConcurrent"`
+}
+
+// EdgeResiliencePolicy groups optional resilience policies attached to a draft edge.
+type EdgeResiliencePolicy struct {
+	CircuitBreaker *CircuitBreakerPolicy `json:"circuitBreaker,omitempty"`
+	RateLimit      *RateLimitPolicy      `json:"rateLimit,omitempty"`
+	Retry          *RetryPolicy          `json:"retry,omitempty"`
+	Bulkhead       *BulkheadPolicy       `json:"bulkhead,omitempty"`
 }
 
 // TeamKind classifies a team according to Team Topologies.
@@ -222,6 +260,8 @@ type DraftContainer struct {
 	Y          float64         `json:"y"`
 	W          float64         `json:"w"`
 	H          float64         `json:"h"`
+	PresetID   string          `json:"presetId,omitempty"`
+	Zone       string          `json:"zone,omitempty"`
 	SimProfile *NodeSimProfile `json:"simProfile,omitempty"`
 }
 
@@ -232,19 +272,22 @@ type DraftNode struct {
 	ContainerID string          `json:"containerId,omitempty"`
 	X           float64         `json:"x"`
 	Y           float64         `json:"y"`
+	PresetID    string          `json:"presetId,omitempty"`
+	Zone        string          `json:"zone,omitempty"`
 	SimProfile  *NodeSimProfile `json:"simProfile,omitempty"`
 }
 
 type DraftEdge struct {
-	ID        string        `json:"id"`
-	From      string        `json:"from"`
-	To        string        `json:"to"`
-	Kind      EdgeKind      `json:"kind,omitempty"`
-	Label     string        `json:"label,omitempty"`
-	Protocol  string        `json:"protocol,omitempty"`
-	Direction EdgeDirection `json:"direction,omitempty"`
-	Sync      *bool         `json:"sync,omitempty"`
-	TimeoutMs float64       `json:"timeoutMs,omitempty"`
+	ID         string                `json:"id"`
+	From       string                `json:"from"`
+	To         string                `json:"to"`
+	Kind       EdgeKind              `json:"kind,omitempty"`
+	Label      string                `json:"label,omitempty"`
+	Protocol   string                `json:"protocol,omitempty"`
+	Direction  EdgeDirection         `json:"direction,omitempty"`
+	Sync       *bool                 `json:"sync,omitempty"`
+	TimeoutMs  float64               `json:"timeoutMs,omitempty"`
+	Resilience *EdgeResiliencePolicy `json:"resilience,omitempty"`
 }
 
 type DraftNote struct {

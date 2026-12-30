@@ -728,25 +728,93 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	safeColorHexRe = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
-	safeColorVarRe = regexp.MustCompile(`^var\(--aine-[a-z0-9-]+\)$`)
+	safeColorHexRe  = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
+	safeColorVarRe  = regexp.MustCompile(`^var\(--aine-[a-z0-9-]+\)$`)
+	safeMetaTokenRe = regexp.MustCompile(`^[a-zA-Z0-9._:-]+$`)
 )
+
+func isFiniteFloat(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func validateMetaToken(val, label string, maxLen int) error {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return nil
+	}
+	if len(trimmed) > maxLen || !safeMetaTokenRe.MatchString(trimmed) {
+		return errors.New(label + " must match ^[a-zA-Z0-9._:-]+$ and fit within max length")
+	}
+	return nil
+}
 
 func validateSimProfile(p *domain.NodeSimProfile, label string) error {
 	if p == nil {
 		return nil
 	}
-	if math.IsNaN(p.CapacityRPS) || math.IsInf(p.CapacityRPS, 0) || p.CapacityRPS < 0 || p.CapacityRPS > 1_000_000 {
+	if !isFiniteFloat(p.CapacityRPS) || p.CapacityRPS < 0 || p.CapacityRPS > 1_000_000 {
 		return errors.New(label + ": capacityRps must be finite and in [0, 1000000]")
 	}
-	if math.IsNaN(p.BaseLatencyMs) || math.IsInf(p.BaseLatencyMs, 0) || p.BaseLatencyMs < 0 || p.BaseLatencyMs > 60_000 {
+	if !isFiniteFloat(p.BaseLatencyMs) || p.BaseLatencyMs < 0 || p.BaseLatencyMs > 60_000 {
 		return errors.New(label + ": baseLatencyMs must be finite and in [0, 60000]")
 	}
 	if p.Replicas < 0 || p.Replicas > 1000 {
 		return errors.New(label + ": replicas must be in [0, 1000]")
 	}
-	if math.IsNaN(p.CacheHitRate) || math.IsInf(p.CacheHitRate, 0) || p.CacheHitRate < 0 || p.CacheHitRate > 1 {
+	if !isFiniteFloat(p.CacheHitRate) || p.CacheHitRate < 0 || p.CacheHitRate > 1 {
 		return errors.New(label + ": cacheHitRate must be finite and in [0, 1]")
+	}
+	if p.Shards < 0 || p.Shards > 256 {
+		return errors.New(label + ": shards must be 0 or in [1, 256]")
+	}
+	if p.HotShardSkew != nil && (!isFiniteFloat(*p.HotShardSkew) || *p.HotShardSkew < 0 || *p.HotShardSkew > 1) {
+		return errors.New(label + ": hotShardSkew must be finite and in [0, 1]")
+	}
+	if p.ReadRatio != nil && (!isFiniteFloat(*p.ReadRatio) || *p.ReadRatio < 0 || *p.ReadRatio > 1) {
+		return errors.New(label + ": readRatio must be finite and in [0, 1]")
+	}
+	switch p.Role {
+	case "", "primary", "replica":
+	default:
+		return errors.New(label + ": role must be empty, 'primary', or 'replica'")
+	}
+	return nil
+}
+
+func validateEdgeResiliencePolicy(p *domain.EdgeResiliencePolicy, label string) error {
+	if p == nil {
+		return nil
+	}
+	if cb := p.CircuitBreaker; cb != nil {
+		if cb.ErrorThresholdPercent != nil && (!isFiniteFloat(*cb.ErrorThresholdPercent) || *cb.ErrorThresholdPercent < 1 || *cb.ErrorThresholdPercent > 100) {
+			return errors.New(label + ": circuitBreaker.errorThresholdPercent must be finite and in [1, 100]")
+		}
+		switch cb.Fallback {
+		case "", "fail_fast", "degraded_ok":
+		default:
+			return errors.New(label + ": circuitBreaker.fallback must be empty, 'fail_fast', or 'degraded_ok'")
+		}
+	}
+	if rl := p.RateLimit; rl != nil {
+		if !isFiniteFloat(rl.MaxRPS) || rl.MaxRPS < 1 || rl.MaxRPS > 1_000_000 {
+			return errors.New(label + ": rateLimit.maxRps must be finite and in [1, 1000000]")
+		}
+	}
+	if rt := p.Retry; rt != nil {
+		if rt.MaxAttempts == nil {
+			return errors.New(label + ": retry.maxAttempts is required")
+		}
+		if *rt.MaxAttempts < 0 || *rt.MaxAttempts > 5 {
+			return errors.New(label + ": retry.maxAttempts must be in [0, 5]")
+		}
+		if rt.BudgetFraction != nil && (!isFiniteFloat(*rt.BudgetFraction) || *rt.BudgetFraction < 0.05 || *rt.BudgetFraction > 1) {
+			return errors.New(label + ": retry.budgetFraction must be finite and in [0.05, 1]")
+		}
+	}
+	if bh := p.Bulkhead; bh != nil {
+		if bh.MaxConcurrent < 1 || bh.MaxConcurrent > 10_000 {
+			return errors.New(label + ": bulkhead.maxConcurrent must be in [1, 10000]")
+		}
 	}
 	return nil
 }
@@ -791,13 +859,39 @@ func validateDraftOverlay(draft *domain.DraftOverlay) error {
 			return errors.New("invalid team interaction kind: " + string(ti.Kind))
 		}
 	}
-	for _, c := range draft.AddedContainers {
+	for i := range draft.AddedContainers {
+		c := &draft.AddedContainers[i]
+		c.PresetID = strings.TrimSpace(c.PresetID)
+		c.Zone = strings.TrimSpace(c.Zone)
+		if err := validateMetaToken(c.PresetID, "addedContainer "+c.ID+": presetId", 64); err != nil {
+			return err
+		}
+		if err := validateMetaToken(c.Zone, "addedContainer "+c.ID+": zone", 32); err != nil {
+			return err
+		}
 		if err := validateSimProfile(c.SimProfile, "addedContainer "+c.ID); err != nil {
 			return err
 		}
 	}
-	for _, n := range draft.AddedNodes {
+	for i := range draft.AddedNodes {
+		n := &draft.AddedNodes[i]
+		n.PresetID = strings.TrimSpace(n.PresetID)
+		n.Zone = strings.TrimSpace(n.Zone)
+		if err := validateMetaToken(n.PresetID, "addedNode "+n.ID+": presetId", 64); err != nil {
+			return err
+		}
+		if err := validateMetaToken(n.Zone, "addedNode "+n.ID+": zone", 32); err != nil {
+			return err
+		}
 		if err := validateSimProfile(n.SimProfile, "addedNode "+n.ID); err != nil {
+			return err
+		}
+	}
+	for _, e := range draft.AddedEdges {
+		if !isFiniteFloat(e.TimeoutMs) || e.TimeoutMs < 0 || e.TimeoutMs > 300_000 {
+			return errors.New("addedEdge " + e.ID + ": timeoutMs must be finite and in [0, 300000]")
+		}
+		if err := validateEdgeResiliencePolicy(e.Resilience, "addedEdge "+e.ID); err != nil {
 			return err
 		}
 	}

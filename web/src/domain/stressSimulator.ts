@@ -2,6 +2,11 @@ import { resolveNodeArchetype } from "./architecturePresets.ts";
 import { computeBlastRadius } from "./blastRadius.ts";
 import { analyzeClientHeuristics } from "./clientHeuristics.ts";
 import {
+  RESILIENCE_BOUNDS,
+  hasActiveResiliencePolicy,
+  sanitizeEdgeResiliencePolicy,
+} from "./edgeResilience.ts";
+import {
   clamp,
   extractBoardEdgeMeta,
   extractBoardNodeMeta,
@@ -18,6 +23,7 @@ import type {
   DraftOverlay,
   Edge,
   EdgeKind,
+  EdgeResiliencePolicy,
   NodeArchetype,
   NodeSimProfile,
   ResourceKind,
@@ -74,9 +80,13 @@ interface DirectedEdge {
   to: string;
   sync: boolean;
   timeoutMs?: number;
+  resilience?: EdgeResiliencePolicy;
 }
 
 const MAX_PROPAGATION_DEPTH = 12;
+const MAX_SOLVER_PASSES = 5;
+const CB_PROBE_FRACTION = 0.02;
+const CB_OPEN_LATENCY_MS = 2;
 
 function calcEffectiveCapacity(profile: ResolvedNodeSimProfile): number {
   const shards = profile.shards && profile.shards > 1 ? profile.shards : 1;
@@ -204,12 +214,14 @@ function resolveDirectedEdges(
     const from = e.direction === "in" ? e.to : e.from;
     const to = e.direction === "in" ? e.from : e.to;
     const defaultSync = e.kind !== "queue" && e.kind !== "replication";
+    const resilience = sanitizeEdgeResiliencePolicy(meta?.resilience);
     result.push({
       edge: e,
       from,
       to,
       sync: meta?.sync ?? defaultSync,
       timeoutMs: meta?.timeoutMs,
+      ...(resilience ? { resilience } : {}),
     });
   }
   return result;
@@ -333,6 +345,24 @@ function classifyCause(reasons: Set<string>, killed: boolean): {
       primaryCause: "Timeout Breach: cumulative P95 latency exceeded timeoutMs",
     };
   }
+  if (reasons.has("circuit_breaker_open")) {
+    return {
+      causeCode: "circuit_breaker",
+      primaryCause: "Circuit Breaker open: downstream isolated to prevent cascade",
+    };
+  }
+  if (reasons.has("bulkhead_saturated")) {
+    return {
+      causeCode: "bulkhead_saturated",
+      primaryCause: "Bulkhead saturated: concurrency limit hit (Little's Law)",
+    };
+  }
+  if (reasons.has("rate_limit_shed")) {
+    return {
+      causeCode: "rate_limited",
+      primaryCause: "Rate Limit shedding: excess traffic rejected to protect downstream",
+    };
+  }
   return {
     causeCode: "saturation",
     primaryCause: "Capacity exhausted (saturation)",
@@ -346,7 +376,8 @@ function metricStatus(
   queueLagRps: number,
   incomingRps: number,
   effectiveCapacityRps: number,
-  killed: boolean
+  killed: boolean,
+  circuitBreakerOpen?: boolean
 ): StressNodeStatus {
   if (killed) return "killed";
   if (
@@ -357,7 +388,13 @@ function metricStatus(
   ) {
     return "critical";
   }
-  if (errorRate >= 0.5 || p95LatencyMs >= 250 || utilization >= 0.8 || queueLagRps > 0) {
+  if (
+    errorRate >= 0.5 ||
+    p95LatencyMs >= 250 ||
+    utilization >= 0.8 ||
+    queueLagRps > 0 ||
+    circuitBreakerOpen
+  ) {
     return "degraded";
   }
   return "healthy";
@@ -405,25 +442,15 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
     inList.push(de);
   }
 
-  const incomingRps = new Map<string, number>();
-  const readRpsMap = new Map<string, number>();
-  const writeRpsMap = new Map<string, number>();
-  const queueLagMap = new Map<string, number>();
-  const edgeRpsMap = new Map<string, number>();
-  const reasonsMap = new Map<string, Set<string>>();
-
+  const baseKilledReasons = new Map<string, Set<string>>();
   for (const node of nodes.values()) {
-    incomingRps.set(node.id, 0);
-    readRpsMap.set(node.id, 0);
-    writeRpsMap.set(node.id, 0);
-    queueLagMap.set(node.id, 0);
     const normalizedZone = node.zone?.trim().toUpperCase();
     if (normalizedZone && killedZonesSet.has(normalizedZone)) {
       killedSet.add(node.id);
-      addReason(reasonsMap, node.id, "killed");
-      addReason(reasonsMap, node.id, "az_outage");
+      addReason(baseKilledReasons, node.id, "killed");
+      addReason(baseKilledReasons, node.id, "az_outage");
     } else if (killedSet.has(node.id)) {
-      addReason(reasonsMap, node.id, "killed");
+      addReason(baseKilledReasons, node.id, "killed");
     }
   }
 
@@ -432,11 +459,144 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
   const targetRps = Number.isFinite(scenario.targetRps)
     ? Math.max(0, Math.min(1_000_000, scenario.targetRps))
     : 0;
-  const cacheFallbackEdgeIds = new Set<string>();
 
-  const addEdgeRps = (edgeId: string, delta: number) => {
+  const hasAnyResilience = directedEdges.some((de) => hasActiveResiliencePolicy(de.resilience));
+
+  // Persistent fixed-point state across passes (used only when hasAnyResilience)
+  const openCircuitEdges = new Set<string>();
+  const bulkheadState = new Map<
+    string,
+    { lo: number; hi: number; cap: number; maxOffered: number }
+  >();
+  const retryExtraByEdge = new Map<string, number>();
+  let retryStormEdgeFlags = new Set<string>();
+
+  // Per-pass state (assigned on every pass)
+  let incomingRps = new Map<string, number>();
+  let readRpsMap = new Map<string, number>();
+  let writeRpsMap = new Map<string, number>();
+  let queueLagMap = new Map<string, number>();
+  let edgeRpsMap = new Map<string, number>();
+  let edgeBaseRpsMap = new Map<string, number>();
+  let edgeOfferedRpsMap = new Map<string, number>();
+  let edgeShedRpsMap = new Map<string, number>();
+  let edgeRateLimitShedMap = new Map<string, number>();
+  let edgeBulkheadShedMap = new Map<string, number>();
+  let edgeCbShedMap = new Map<string, number>();
+  let appliedRetryExtraMap = new Map<string, number>();
+  let cacheFallbackEdgeIds = new Set<string>();
+  let reasonsMap = new Map<string, Set<string>>();
+  let selfP95 = new Map<string, number>();
+  let selfErr = new Map<string, number>();
+  let totalP95 = new Map<string, number>();
+  let totalErr = new Map<string, number>();
+
+  const resetPassState = () => {
+    incomingRps = new Map<string, number>();
+    readRpsMap = new Map<string, number>();
+    writeRpsMap = new Map<string, number>();
+    queueLagMap = new Map<string, number>();
+    edgeRpsMap = new Map<string, number>();
+    edgeBaseRpsMap = new Map<string, number>();
+    edgeOfferedRpsMap = new Map<string, number>();
+    edgeShedRpsMap = new Map<string, number>();
+    edgeRateLimitShedMap = new Map<string, number>();
+    edgeBulkheadShedMap = new Map<string, number>();
+    edgeCbShedMap = new Map<string, number>();
+    appliedRetryExtraMap = new Map<string, number>();
+    cacheFallbackEdgeIds = new Set<string>();
+    reasonsMap = new Map<string, Set<string>>();
+    selfP95 = new Map<string, number>();
+    selfErr = new Map<string, number>();
+    totalP95 = new Map<string, number>();
+    totalErr = new Map<string, number>();
+
+    for (const node of nodes.values()) {
+      incomingRps.set(node.id, 0);
+      readRpsMap.set(node.id, 0);
+      writeRpsMap.set(node.id, 0);
+      queueLagMap.set(node.id, 0);
+      const baseReasons = baseKilledReasons.get(node.id);
+      if (baseReasons) {
+        reasonsMap.set(node.id, new Set(baseReasons));
+      }
+    }
+  };
+
+  const addMapDelta = (map: Map<string, number>, key: string, delta: number) => {
     if (delta <= 0) return;
-    edgeRpsMap.set(edgeId, (edgeRpsMap.get(edgeId) ?? 0) + delta);
+    map.set(key, (map.get(key) ?? 0) + delta);
+  };
+
+  const applyEdgeForwarding = (
+    de: DirectedEdge,
+    offeredRps: number
+  ): { forwarded: number; shed: number } => {
+    if (offeredRps <= 0) return { forwarded: 0, shed: 0 };
+    const edgeId = de.edge.id;
+    addMapDelta(edgeOfferedRpsMap, edgeId, offeredRps);
+
+    if (!hasAnyResilience) {
+      addMapDelta(edgeBaseRpsMap, edgeId, offeredRps);
+      addMapDelta(edgeRpsMap, edgeId, offeredRps);
+      return { forwarded: offeredRps, shed: 0 };
+    }
+
+    let remaining = offeredRps;
+    const cbOpen = openCircuitEdges.has(edgeId);
+
+    // 1. Circuit Breaker (open): allow only probe fraction through
+    if (cbOpen) {
+      const probe = remaining * CB_PROBE_FRACTION;
+      const cbShed = remaining - probe;
+      addMapDelta(edgeCbShedMap, edgeId, cbShed);
+      addMapDelta(edgeShedRpsMap, edgeId, cbShed);
+      remaining = probe;
+    }
+
+    // 2. Rate Limit: hard RPS ceiling across all branches
+    if (de.resilience?.rateLimit?.enabled) {
+      const alreadySent = edgeBaseRpsMap.get(edgeId) ?? 0;
+      const rlHeadroom = Math.max(0, de.resilience.rateLimit.maxRps - alreadySent);
+      if (remaining > rlHeadroom) {
+        const rlShed = remaining - rlHeadroom;
+        addMapDelta(edgeRateLimitShedMap, edgeId, rlShed);
+        addMapDelta(edgeShedRpsMap, edgeId, rlShed);
+        remaining = rlHeadroom;
+      }
+    }
+
+    // 3. Bulkhead (Little's Law concurrency cap)
+    if (de.resilience?.bulkhead?.enabled && !cbOpen && !killedSet.has(de.to)) {
+      const totalOffered = edgeOfferedRpsMap.get(edgeId) ?? offeredRps;
+      let st = bulkheadState.get(edgeId);
+      if (!st) {
+        const targetNode = nodes.get(de.to);
+        const targetBaseLat = targetNode?.profile.baseLatencyMs ?? 0;
+        const targetNodeSpike = sanitizeNonNeg(scenario.chaos?.latencySpikeNodeIds?.[de.to]);
+        const edgeSpike = sanitizeNonNeg(scenario.chaos?.latencySpikeEdgeIds?.[edgeId]);
+        const estLat = Math.max(1, targetBaseLat + targetNodeSpike + edgeSpike);
+        const initialCap = Math.max(1, (de.resilience.bulkhead.maxConcurrent * 1000) / estLat);
+        const hi = Math.max(totalOffered, 1);
+        st = { lo: 1, hi, cap: initialCap, maxOffered: totalOffered };
+        bulkheadState.set(edgeId, st);
+      } else if (totalOffered > st.maxOffered) {
+        st.maxOffered = totalOffered;
+        st.hi = Math.max(st.hi, totalOffered);
+      }
+      const alreadySent = edgeBaseRpsMap.get(edgeId) ?? 0;
+      const bhHeadroom = Math.max(0, st.cap - alreadySent);
+      if (remaining > bhHeadroom) {
+        const bhShed = remaining - bhHeadroom;
+        addMapDelta(edgeBulkheadShedMap, edgeId, bhShed);
+        addMapDelta(edgeShedRpsMap, edgeId, bhShed);
+        remaining = bhHeadroom;
+      }
+    }
+
+    addMapDelta(edgeBaseRpsMap, edgeId, remaining);
+    addMapDelta(edgeRpsMap, edgeId, remaining);
+    return { forwarded: remaining, shed: offeredRps - remaining };
   };
 
   // Recursive cycle-safe traffic propagation
@@ -480,8 +640,8 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
           addReason(reasonsMap, de.to, "cold_start_thundering_herd");
         }
         const revisited = path.has(de.to);
-        const forwarded = revisited ? perTarget * 0.5 : perTarget;
-        addEdgeRps(de.edge.id, forwarded);
+        const offered = revisited ? perTarget * 0.5 : perTarget;
+        const { forwarded } = applyEdgeForwarding(de, offered);
         const nextPath = new Set(path);
         nextPath.add(de.to);
         if (!revisited) {
@@ -500,8 +660,8 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
       const perTarget = rps / targets.length;
       for (const de of targets) {
         const revisited = path.has(de.to);
-        const forwarded = revisited ? perTarget * 0.5 : perTarget;
-        addEdgeRps(de.edge.id, forwarded);
+        const offered = revisited ? perTarget * 0.5 : perTarget;
+        const { forwarded } = applyEdgeForwarding(de, offered);
         const nextPath = new Set(path);
         nextPath.add(de.to);
         if (!revisited) {
@@ -531,10 +691,10 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
           if (killedSet.has(de.to)) continue;
           const replicaTotal = readPerReplica + rpsWrite;
           const replicaReadRatio = replicaTotal > 0 ? readPerReplica / replicaTotal : 0;
-          addEdgeRps(de.edge.id, replicaTotal);
+          const { forwarded } = applyEdgeForwarding(de, replicaTotal);
           const nextPath = new Set(path);
           nextPath.add(de.to);
-          propagate(de.to, replicaTotal, replicaReadRatio, depth + 1, nextPath);
+          propagate(de.to, forwarded, replicaReadRatio, depth + 1, nextPath);
         }
         outs = outs.filter((de) => de.edge.kind !== "replication");
         if (outs.length === 0) return;
@@ -567,10 +727,10 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
           const share = killedSet.has(de.to) ? 0 : consumer.effectiveCapacityRps / totalConsumerCap;
           delivered = Math.min(rps * share, consumer.effectiveCapacityRps * 1.15);
         }
-        addEdgeRps(de.edge.id, delivered);
+        const { forwarded } = applyEdgeForwarding(de, delivered);
         const nextPath = new Set(path);
         nextPath.add(de.to);
-        propagate(de.to, delivered, rRatio, depth + 1, nextPath);
+        propagate(de.to, forwarded, rRatio, depth + 1, nextPath);
       }
       return;
     }
@@ -597,8 +757,8 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
       const sendToEdge = (de: DirectedEdge, rpsForTarget: number, ratioForTarget: number): void => {
         onTarget?.(de);
         const revisited = path.has(de.to);
-        const forwarded = revisited ? rpsForTarget * 0.5 : rpsForTarget;
-        addEdgeRps(de.edge.id, forwarded);
+        const offered = revisited ? rpsForTarget * 0.5 : rpsForTarget;
+        const { forwarded } = applyEdgeForwarding(de, offered);
         const nextPath = new Set(path);
         nextPath.add(de.to);
         if (!revisited) {
@@ -676,10 +836,12 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
       for (const ce of cacheEdges) {
         cacheFallbackEdgeIds.add(ce.edge.id);
         const cacheNode = nodes.get(ce.to)!;
-        addEdgeRps(ce.edge.id, readPerCache);
+        const { forwarded, shed } = applyEdgeForwarding(ce, readPerCache);
         const nextPath = new Set(path);
         nextPath.add(ce.to);
-        propagate(ce.to, readPerCache, 1, depth + 1, nextPath);
+        if (forwarded > 0) {
+          propagate(ce.to, forwarded, 1, depth + 1, nextPath);
+        }
 
         if (killedSet.has(ce.to)) {
           anyCacheKilled = true;
@@ -688,7 +850,7 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
           const hitRate = scenario.coldStart
             ? 0.05
             : clamp(cacheNode.profile.cacheHitRate ?? 0.8, 0, 0.99);
-          missReadRps += readPerCache * (1 - hitRate);
+          missReadRps += shed + forwarded * (1 - hitRate);
         }
       }
 
@@ -709,8 +871,8 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
       // Standard fan-out across cache/db edges when only one side exists
       for (const de of cacheEdges) {
         const revisited = path.has(de.to);
-        const forwarded = revisited ? rps * 0.5 : rps;
-        addEdgeRps(de.edge.id, forwarded);
+        const offered = revisited ? rps * 0.5 : rps;
+        const { forwarded } = applyEdgeForwarding(de, offered);
         const nextPath = new Set(path);
         nextPath.add(de.to);
         if (!revisited) {
@@ -732,13 +894,13 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
         } else {
           for (const de of dbEdges) {
             const revisited = path.has(de.to);
-            const forwarded = revisited ? rps * 0.5 : rps;
+            const offered = revisited ? rps * 0.5 : rps;
             if (de.edge.kind === "db" || nodes.get(de.to)?.isDb) {
               if (rRatio < 0.5 && rpsWrite > 0) {
                 addReason(reasonsMap, de.to, "write_heavy_bypass");
               }
             }
-            addEdgeRps(de.edge.id, forwarded);
+            const { forwarded } = applyEdgeForwarding(de, offered);
             const nextPath = new Set(path);
             nextPath.add(de.to);
             if (!revisited) {
@@ -755,8 +917,8 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
     // Remaining outgoing edges (service-to-service HTTP, queues, etc.)
     for (const de of otherEdges) {
       const revisited = path.has(de.to);
-      const forwarded = revisited ? rps * 0.5 : rps;
-      addEdgeRps(de.edge.id, forwarded);
+      const offered = revisited ? rps * 0.5 : rps;
+      const { forwarded } = applyEdgeForwarding(de, offered);
       const nextPath = new Set(path);
       nextPath.add(de.to);
       if (!revisited) {
@@ -767,16 +929,6 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
     }
   };
 
-  if (entryIds.length > 0 && targetRps > 0) {
-    const perEntry = targetRps / entryIds.length;
-    for (const entryId of entryIds) {
-      propagate(entryId, perEntry, readWriteRatio, 0, new Set([entryId]));
-    }
-  }
-
-  // Pass 1: Self-node queueing curve
-  const selfP95 = new Map<string, number>();
-  const selfErr = new Map<string, number>();
   const evaluateAllSelf = () => {
     for (const node of nodes.values()) {
       const rps = incomingRps.get(node.id) ?? 0;
@@ -795,50 +947,6 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
       selfErr.set(node.id, errorRate);
     }
   };
-  evaluateAllSelf();
-
-  // Pass 2: Retry Storm on failing/slow sync downstream targets
-  if (scenario.retryStormEnabled) {
-    const retryAdditions = new Map<string, number>();
-    const retryEdgeAdditions = new Map<string, number>();
-    for (const de of directedEdges) {
-      if (!de.sync) continue;
-      if (cacheFallbackEdgeIds.has(de.edge.id) && killedSet.has(de.to)) continue;
-      const edgeRps = edgeRpsMap.get(de.edge.id) ?? 0;
-      if (edgeRps <= 0) continue;
-      const targetErr = selfErr.get(de.to) ?? 0;
-      const targetP95 =
-        (selfP95.get(de.to) ?? 0) +
-        sanitizeNonNeg(scenario.chaos?.latencySpikeEdgeIds?.[de.edge.id]);
-      const isTimedOut = Boolean(de.timeoutMs && de.timeoutMs > 0 && targetP95 > de.timeoutMs);
-      if (targetErr >= 2 || killedSet.has(de.to) || isTimedOut) {
-        const effectiveErrForRetry = Math.max(targetErr, isTimedOut ? 25 : 20);
-        const retryMultiplier = 1 + Math.min(2.0, (effectiveErrForRetry / 100) * 2.2);
-        const extra = edgeRps * (retryMultiplier - 1);
-        if (extra > 0) {
-          retryAdditions.set(de.to, (retryAdditions.get(de.to) ?? 0) + extra);
-          retryEdgeAdditions.set(de.edge.id, (retryEdgeAdditions.get(de.edge.id) ?? 0) + extra);
-          addReason(reasonsMap, de.to, "retry_storm");
-        }
-      }
-    }
-    for (const [nodeId, extra] of retryAdditions.entries()) {
-      incomingRps.set(nodeId, (incomingRps.get(nodeId) ?? 0) + extra);
-    }
-    for (const [edgeId, extra] of retryEdgeAdditions.entries()) {
-      edgeRpsMap.set(edgeId, (edgeRpsMap.get(edgeId) ?? 0) + extra);
-    }
-    if (retryAdditions.size > 0) {
-      evaluateAllSelf();
-    }
-  }
-
-  // Pass 3: Cycle-safe cumulative sync P95 latency (each node counted at most once per path)
-  const totalP95 = new Map<string, number>();
-  const totalErr = new Map<string, number>();
-  for (const id of nodes.keys()) {
-    totalErr.set(id, selfErr.get(id) ?? 0);
-  }
 
   const computeSyncP95 = (nodeId: string, path: Set<string>, depth: number): number => {
     if (killedSet.has(nodeId)) return 0;
@@ -850,55 +958,334 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
     for (const de of outs) {
       if (!de.sync) continue;
       if (cacheFallbackEdgeIds.has(de.edge.id) && killedSet.has(de.to)) continue;
-      const edgeRps = edgeRpsMap.get(de.edge.id) ?? 0;
-      if (edgeRps <= 0 && !killedSet.has(de.to)) continue;
-      if (path.has(de.to)) continue;
-      const edgeSpike = sanitizeNonNeg(scenario.chaos?.latencySpikeEdgeIds?.[de.edge.id]);
-      const nextPath = new Set(path);
-      nextPath.add(de.to);
-      const down = computeSyncP95(de.to, nextPath, depth + 1) + edgeSpike;
+      const offered = edgeOfferedRpsMap.get(de.edge.id) ?? 0;
+      if (offered <= 0 && !killedSet.has(de.to)) continue;
+      let down: number;
+      if (openCircuitEdges.has(de.edge.id)) {
+        down = CB_OPEN_LATENCY_MS;
+      } else {
+        if (path.has(de.to)) continue;
+        const edgeSpike = sanitizeNonNeg(scenario.chaos?.latencySpikeEdgeIds?.[de.edge.id]);
+        const nextPath = new Set(path);
+        nextPath.add(de.to);
+        down = computeSyncP95(de.to, nextPath, depth + 1) + edgeSpike;
+      }
       if (down > maxDown) maxDown = down;
     }
     return self + maxDown;
   };
 
-  for (const id of nodes.keys()) {
-    totalP95.set(id, computeSyncP95(id, new Set([id]), 0));
-  }
+  const evaluateSyncCascade = () => {
+    for (const id of nodes.keys()) {
+      totalErr.set(id, selfErr.get(id) ?? 0);
+    }
+    for (const id of nodes.keys()) {
+      totalP95.set(id, computeSyncP95(id, new Set([id]), 0));
+    }
 
-  // Synchronous upstream error cascade & timeout breaches (idempotent relaxation)
-  for (let sweep = 0; sweep < 6; sweep++) {
-    let changed = false;
-    for (const de of directedEdges) {
-      if (!de.sync) continue;
-      if (cacheFallbackEdgeIds.has(de.edge.id) && killedSet.has(de.to)) continue;
-      const edgeRps = edgeRpsMap.get(de.edge.id) ?? 0;
-      if (edgeRps <= 0 && !killedSet.has(de.to)) continue;
-      if (killedSet.has(de.from)) continue;
+    // Synchronous upstream error cascade & timeout breaches (idempotent relaxation)
+    for (let sweep = 0; sweep < 6; sweep++) {
+      let changed = false;
+      for (const de of directedEdges) {
+        if (!de.sync) continue;
+        if (cacheFallbackEdgeIds.has(de.edge.id)) continue;
+        const offered = edgeOfferedRpsMap.get(de.edge.id) ?? 0;
+        if (offered <= 0 && !killedSet.has(de.to)) continue;
+        if (killedSet.has(de.from)) continue;
 
-      const edgeSpike = sanitizeNonNeg(scenario.chaos?.latencySpikeEdgeIds?.[de.edge.id]);
-      const downstreamP95 = (totalP95.get(de.to) ?? 0) + edgeSpike;
-      const timeoutBreached = Boolean(
-        de.timeoutMs && de.timeoutMs > 0 && downstreamP95 > de.timeoutMs
-      );
-      const downstreamErr = killedSet.has(de.to)
-        ? 100
-        : timeoutBreached
-          ? Math.max(totalErr.get(de.to) ?? 0, 45)
-          : (totalErr.get(de.to) ?? 0);
+        let callerFacingErr: number;
+        let timeoutBreached = false;
+        const cbOpen = openCircuitEdges.has(de.edge.id);
+        if (cbOpen) {
+          const rawDownErr = killedSet.has(de.to) ? 100 : (totalErr.get(de.to) ?? 0);
+          callerFacingErr =
+            de.resilience?.circuitBreaker?.fallback === "degraded_ok"
+              ? CB_PROBE_FRACTION * rawDownErr
+              : Math.min(100, (1 - CB_PROBE_FRACTION) * 100 + CB_PROBE_FRACTION * rawDownErr);
+          if (offered > 0) {
+            addReason(reasonsMap, de.from, "circuit_breaker_open");
+          }
+        } else {
+          const edgeSpike = sanitizeNonNeg(scenario.chaos?.latencySpikeEdgeIds?.[de.edge.id]);
+          const downstreamP95 = (totalP95.get(de.to) ?? 0) + edgeSpike;
+          timeoutBreached = Boolean(
+            de.timeoutMs && de.timeoutMs > 0 && downstreamP95 > de.timeoutMs
+          );
+          const downstreamErr = killedSet.has(de.to)
+            ? 100
+            : timeoutBreached
+              ? Math.max(totalErr.get(de.to) ?? 0, 45)
+              : (totalErr.get(de.to) ?? 0);
+          const shed = edgeShedRpsMap.get(de.edge.id) ?? 0;
+          const baseFwd = edgeBaseRpsMap.get(de.edge.id) ?? 0;
+          callerFacingErr =
+            offered > 0 && shed > 0
+              ? Math.min(100, ((shed + baseFwd * (downstreamErr / 100)) / offered) * 100)
+              : downstreamErr;
+        }
 
-      // Propagate sync failure upward ONLY when the caller actually sends traffic to the target
-      if (edgeRps > 0 && downstreamErr > (totalErr.get(de.from) ?? 0) + 0.01) {
-        totalErr.set(de.from, downstreamErr);
-        changed = true;
-        if (timeoutBreached) {
-          addReason(reasonsMap, de.from, "timeout_breach");
-        } else if (downstreamErr >= 5) {
-          addReason(reasonsMap, de.from, "upstream_cascade");
+        // Propagate sync failure upward ONLY when the caller actually sends traffic to the target
+        if (offered > 0 && callerFacingErr > (totalErr.get(de.from) ?? 0) + 0.01) {
+          totalErr.set(de.from, callerFacingErr);
+          changed = true;
+          if (cbOpen) {
+            addReason(reasonsMap, de.from, "circuit_breaker_open");
+          } else if ((edgeRateLimitShedMap.get(de.edge.id) ?? 0) > 0 && callerFacingErr >= 0.5) {
+            addReason(reasonsMap, de.from, "rate_limit_shed");
+          } else if ((edgeBulkheadShedMap.get(de.edge.id) ?? 0) > 0 && callerFacingErr >= 0.5) {
+            addReason(reasonsMap, de.from, "bulkhead_saturated");
+          } else if (timeoutBreached) {
+            addReason(reasonsMap, de.from, "timeout_breach");
+          } else if (callerFacingErr >= 5) {
+            addReason(reasonsMap, de.from, "upstream_cascade");
+          }
         }
       }
+      if (!changed) break;
     }
-    if (!changed) break;
+  };
+
+  let solverPasses = 1;
+
+  if (!hasAnyResilience) {
+    // Exact legacy single-pass propagation + optional single-step retry storm
+    resetPassState();
+    if (entryIds.length > 0 && targetRps > 0) {
+      const perEntry = targetRps / entryIds.length;
+      for (const entryId of entryIds) {
+        propagate(entryId, perEntry, readWriteRatio, 0, new Set([entryId]));
+      }
+    }
+    evaluateAllSelf();
+
+    if (scenario.retryStormEnabled) {
+      const retryAdditions = new Map<string, number>();
+      const retryEdgeAdditions = new Map<string, number>();
+      for (const de of directedEdges) {
+        if (!de.sync) continue;
+        if (cacheFallbackEdgeIds.has(de.edge.id) && killedSet.has(de.to)) continue;
+        const edgeRps = edgeRpsMap.get(de.edge.id) ?? 0;
+        if (edgeRps <= 0) continue;
+        const targetErr = selfErr.get(de.to) ?? 0;
+        const targetP95 =
+          (selfP95.get(de.to) ?? 0) +
+          sanitizeNonNeg(scenario.chaos?.latencySpikeEdgeIds?.[de.edge.id]);
+        const isTimedOut = Boolean(de.timeoutMs && de.timeoutMs > 0 && targetP95 > de.timeoutMs);
+        if (targetErr >= 2 || killedSet.has(de.to) || isTimedOut) {
+          const effectiveErrForRetry = Math.max(targetErr, isTimedOut ? 25 : 20);
+          const retryMultiplier = 1 + Math.min(2.0, (effectiveErrForRetry / 100) * 2.2);
+          const extra = edgeRps * (retryMultiplier - 1);
+          if (extra > 0) {
+            retryAdditions.set(de.to, (retryAdditions.get(de.to) ?? 0) + extra);
+            retryEdgeAdditions.set(de.edge.id, (retryEdgeAdditions.get(de.edge.id) ?? 0) + extra);
+            addReason(reasonsMap, de.to, "retry_storm");
+          }
+        }
+      }
+      for (const [nodeId, extra] of retryAdditions.entries()) {
+        incomingRps.set(nodeId, (incomingRps.get(nodeId) ?? 0) + extra);
+      }
+      for (const [edgeId, extra] of retryEdgeAdditions.entries()) {
+        edgeRpsMap.set(edgeId, (edgeRpsMap.get(edgeId) ?? 0) + extra);
+      }
+      if (retryAdditions.size > 0) {
+        evaluateAllSelf();
+        solverPasses = 2;
+      }
+    }
+
+    evaluateSyncCascade();
+  } else {
+    // Iterative fixed-point solver (3-5 passes max) for resilience policies
+    for (let pass = 0; pass < MAX_SOLVER_PASSES; pass++) {
+      solverPasses = pass + 1;
+      resetPassState();
+
+      if (entryIds.length > 0 && targetRps > 0) {
+        const perEntry = targetRps / entryIds.length;
+        for (const entryId of entryIds) {
+          propagate(entryId, perEntry, readWriteRatio, 0, new Set([entryId]));
+        }
+      }
+
+      // Apply retry extra RPS computed from the previous pass
+      for (const de of directedEdges) {
+        const edgeId = de.edge.id;
+        if (openCircuitEdges.has(edgeId)) continue;
+        const rawRetry = retryExtraByEdge.get(edgeId) ?? 0;
+        if (rawRetry <= 0) continue;
+
+        let maxAllowed = Number.POSITIVE_INFINITY;
+        if (de.resilience?.rateLimit?.enabled) {
+          maxAllowed = Math.min(maxAllowed, de.resilience.rateLimit.maxRps);
+        }
+        if (de.resilience?.bulkhead?.enabled && !killedSet.has(de.to)) {
+          const st = bulkheadState.get(edgeId);
+          if (st) maxAllowed = Math.min(maxAllowed, st.cap);
+        }
+        const currentEdgeRps = edgeRpsMap.get(edgeId) ?? 0;
+        const headroom = Math.max(0, maxAllowed - currentEdgeRps);
+        const deliveredRetry = Math.min(rawRetry, headroom);
+        if (deliveredRetry > 0) {
+          addMapDelta(incomingRps, de.to, deliveredRetry);
+          addMapDelta(edgeRpsMap, edgeId, deliveredRetry);
+          appliedRetryExtraMap.set(edgeId, deliveredRetry);
+          if (retryStormEdgeFlags.has(edgeId)) {
+            addReason(reasonsMap, de.to, "retry_storm");
+          }
+        }
+      }
+
+      evaluateAllSelf();
+      evaluateSyncCascade();
+
+      if (pass === MAX_SOLVER_PASSES - 1) break;
+
+      let stateChanged = false;
+
+      // 1. Latch Circuit Breaker trips
+      for (const de of directedEdges) {
+        const edgeId = de.edge.id;
+        if (!de.resilience?.circuitBreaker?.enabled || openCircuitEdges.has(edgeId)) continue;
+        if (cacheFallbackEdgeIds.has(edgeId) && killedSet.has(de.to)) continue;
+        const offered = edgeOfferedRpsMap.get(edgeId) ?? 0;
+        if (offered <= 0) continue;
+
+        const edgeSpike = sanitizeNonNeg(scenario.chaos?.latencySpikeEdgeIds?.[edgeId]);
+        const downstreamP95 = (totalP95.get(de.to) ?? 0) + edgeSpike;
+        const timeoutBreached = Boolean(
+          de.sync && de.timeoutMs && de.timeoutMs > 0 && downstreamP95 > de.timeoutMs
+        );
+        const downstreamErr = killedSet.has(de.to)
+          ? 100
+          : timeoutBreached
+            ? Math.max(totalErr.get(de.to) ?? 0, 45)
+            : (totalErr.get(de.to) ?? 0);
+        const threshold =
+          de.resilience.circuitBreaker.errorThresholdPercent ??
+          RESILIENCE_BOUNDS.cbErrorThresholdDefault;
+        if (downstreamErr >= threshold) {
+          openCircuitEdges.add(edgeId);
+          retryExtraByEdge.delete(edgeId);
+          stateChanged = true;
+        }
+      }
+
+      // 2. Narrow Bulkhead bracket (Little's Law)
+      for (const de of directedEdges) {
+        const edgeId = de.edge.id;
+        if (
+          !de.resilience?.bulkhead?.enabled ||
+          openCircuitEdges.has(edgeId) ||
+          killedSet.has(de.to)
+        ) {
+          continue;
+        }
+        const offered = edgeOfferedRpsMap.get(edgeId) ?? 0;
+        if (offered <= 0) continue;
+
+        const edgeSpike = sanitizeNonNeg(scenario.chaos?.latencySpikeEdgeIds?.[edgeId]);
+        const observedEdgeP95 = (totalP95.get(de.to) ?? selfP95.get(de.to) ?? 0) + edgeSpike;
+        if (observedEdgeP95 <= 0) continue;
+
+        const rawCap = Math.max(1, (de.resilience.bulkhead.maxConcurrent * 1000) / observedEdgeP95);
+        const st = bulkheadState.get(edgeId);
+        if (!st) continue;
+
+        const currCap = st.cap;
+        const effectiveProbe = Math.min(currCap, offered);
+        if (rawCap < effectiveProbe) {
+          st.hi = Math.min(st.hi, effectiveProbe);
+          st.lo = Math.max(st.lo, Math.min(rawCap, st.hi));
+        } else {
+          st.lo = Math.max(st.lo, effectiveProbe);
+          st.hi = Math.min(st.hi, Math.max(rawCap, st.lo));
+        }
+        const nextCap =
+          rawCap >= offered && currCap >= offered
+            ? rawCap
+            : Math.max(1, (st.lo + st.hi) / 2);
+        if (
+          (Math.abs(nextCap - currCap) / Math.max(1, currCap) > 0.02 ||
+            (currCap >= offered && nextCap < offered)) &&
+          (currCap < offered || nextCap < offered || rawCap < offered)
+        ) {
+          st.cap = nextCap;
+          stateChanged = true;
+        }
+      }
+
+      // 3. Recompute Retry amplification
+      const nextStormSet = new Set<string>();
+      for (const de of directedEdges) {
+        const edgeId = de.edge.id;
+        let nextExtra = 0;
+        const skipRetry =
+          !de.sync ||
+          openCircuitEdges.has(edgeId) ||
+          (cacheFallbackEdgeIds.has(edgeId) && killedSet.has(de.to));
+
+        if (!skipRetry) {
+          const baseEdgeRps = edgeBaseRpsMap.get(edgeId) ?? 0;
+          if (baseEdgeRps > 0) {
+            const edgeSpike = sanitizeNonNeg(scenario.chaos?.latencySpikeEdgeIds?.[edgeId]);
+            const targetErr = totalErr.get(de.to) ?? 0;
+            const targetP95 = (totalP95.get(de.to) ?? 0) + edgeSpike;
+            const isTimedOut = Boolean(
+              de.timeoutMs && de.timeoutMs > 0 && targetP95 > de.timeoutMs
+            );
+
+            if (de.resilience?.retry !== undefined) {
+              if (de.resilience.retry.maxAttempts === 0) {
+                nextExtra = 0;
+              } else if (targetErr >= 2 || killedSet.has(de.to) || isTimedOut) {
+                const effErr = killedSet.has(de.to)
+                  ? 100
+                  : Math.max(targetErr, isTimedOut ? 45 : 0);
+                const p = clamp(effErr / 100, 0, 1);
+                let rawFactor = 0;
+                let pk = p;
+                for (let k = 1; k <= de.resilience.retry.maxAttempts; k++) {
+                  rawFactor += pk;
+                  pk *= p;
+                }
+                const factor =
+                  de.resilience.retry.budgetFraction !== undefined
+                    ? Math.min(rawFactor, de.resilience.retry.budgetFraction)
+                    : rawFactor;
+                nextExtra = baseEdgeRps * factor;
+                if (factor >= 0.25) {
+                  nextStormSet.add(edgeId);
+                }
+              }
+            } else if (scenario.retryStormEnabled) {
+              if (targetErr >= 2 || killedSet.has(de.to) || isTimedOut) {
+                const effErr = Math.max(targetErr, isTimedOut ? 25 : 20);
+                const retryMultiplier = 1 + Math.min(2.0, (effErr / 100) * 2.2);
+                nextExtra = baseEdgeRps * (retryMultiplier - 1);
+                nextStormSet.add(edgeId);
+              }
+            }
+          }
+        }
+
+        const prevExtra = retryExtraByEdge.get(edgeId) ?? 0;
+        if (Math.abs(nextExtra - prevExtra) > Math.max(0.5, prevExtra * 0.02)) {
+          if (nextExtra > 0) {
+            retryExtraByEdge.set(edgeId, nextExtra);
+          } else {
+            retryExtraByEdge.delete(edgeId);
+          }
+          stateChanged = true;
+        } else if (nextExtra === 0 && prevExtra > 0) {
+          retryExtraByEdge.delete(edgeId);
+          stateChanged = true;
+        }
+      }
+      retryStormEdgeFlags = nextStormSet;
+
+      if (!stateChanged) break;
+    }
   }
 
   // Build final nodeMetrics
@@ -913,7 +1300,17 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
     const err = totalErr.get(node.id) ?? 0;
     const lag = queueLagMap.get(node.id) ?? 0;
     const killed = killedSet.has(node.id);
-    const status = metricStatus(util, p95, err, lag, rps, node.effectiveCapacityRps, killed);
+    const reasons = reasonsMap.get(node.id);
+    const status = metricStatus(
+      util,
+      p95,
+      err,
+      lag,
+      rps,
+      node.effectiveCapacityRps,
+      killed,
+      reasons?.has("circuit_breaker_open")
+    );
 
     if (err > maxErrorRate) maxErrorRate = err;
     if (p95 > maxP95LatencyMs) maxP95LatencyMs = p95;
@@ -931,7 +1328,7 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
       errorRate: Math.round(err * 10) / 10,
       queueLagRps: Math.round(lag * 10) / 10,
       status,
-      reasons: Array.from(reasonsMap.get(node.id) ?? []),
+      reasons: Array.from(reasons ?? []),
     };
   }
 
@@ -939,21 +1336,54 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
   const edgeMetrics: Record<string, StressEdgeMetrics> = {};
   for (const de of directedEdges) {
     const rps = edgeRpsMap.get(de.edge.id) ?? 0;
-    const edgeSpike = scenario.chaos?.latencySpikeEdgeIds?.[de.edge.id] ?? 0;
+    const edgeSpike = sanitizeNonNeg(scenario.chaos?.latencySpikeEdgeIds?.[de.edge.id]);
     const targetMetrics = nodeMetrics[de.to];
-    const p95 = (targetMetrics?.p95LatencyMs ?? 0) + edgeSpike;
-    const timeoutBreached = Boolean(
-      de.sync && de.timeoutMs && de.timeoutMs > 0 && p95 > de.timeoutMs
-    );
-    const err =
-      targetMetrics?.status === "killed"
+    const offered = edgeOfferedRpsMap.get(de.edge.id) ?? 0;
+    const cbOpen = openCircuitEdges.has(de.edge.id) && offered > 0;
+    const baseFwd = edgeBaseRpsMap.get(de.edge.id) ?? 0;
+    const shedRaw = edgeShedRpsMap.get(de.edge.id) ?? 0;
+    const retryExtraRaw = appliedRetryExtraMap.get(de.edge.id) ?? 0;
+    const bhSaturated = (edgeBulkheadShedMap.get(de.edge.id) ?? 0) > 0;
+    const rawTargetP95 = totalP95.get(de.to) ?? 0;
+    const rawTargetErr = totalErr.get(de.to) ?? 0;
+
+    let p95: number;
+    let timeoutBreached: boolean;
+    let err: number;
+    let status: "healthy" | "degraded" | "critical";
+
+    if (cbOpen) {
+      p95 = CB_OPEN_LATENCY_MS;
+      timeoutBreached = false;
+      const rawDownErr = killedSet.has(de.to) ? 100 : rawTargetErr;
+      err =
+        de.resilience?.circuitBreaker?.fallback === "degraded_ok"
+          ? CB_PROBE_FRACTION * rawDownErr
+          : Math.min(100, (1 - CB_PROBE_FRACTION) * 100 + CB_PROBE_FRACTION * rawDownErr);
+      status =
+        de.resilience?.circuitBreaker?.fallback === "degraded_ok" ? "degraded" : "critical";
+    } else {
+      p95 = rawTargetP95 + edgeSpike;
+      timeoutBreached = Boolean(
+        de.sync && de.timeoutMs && de.timeoutMs > 0 && p95 > de.timeoutMs
+      );
+      const downstreamErr = killedSet.has(de.to)
         ? 100
         : timeoutBreached
-          ? Math.max(targetMetrics?.errorRate ?? 0, 45)
-          : (targetMetrics?.errorRate ?? 0);
-    const status = rps > 0 || targetMetrics?.status === "killed"
-      ? edgeStatus(err, p95, timeoutBreached)
-      : "healthy";
+          ? Math.max(rawTargetErr, 45)
+          : rawTargetErr;
+      err =
+        offered > 0 && shedRaw > 0
+          ? Math.min(100, ((shedRaw + baseFwd * (downstreamErr / 100)) / offered) * 100)
+          : downstreamErr;
+      status =
+        offered > 0 || targetMetrics?.status === "killed"
+          ? edgeStatus(err, p95, timeoutBreached)
+          : "healthy";
+    }
+
+    const shedRps = Math.round(shedRaw * 10) / 10;
+    const retryExtraRps = Math.round(retryExtraRaw * 10) / 10;
 
     edgeMetrics[de.edge.id] = {
       edgeId: de.edge.id,
@@ -967,6 +1397,10 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
       timeoutBreached,
       timeoutMs: de.timeoutMs,
       status,
+      ...(cbOpen ? { circuitBreakerOpen: true } : {}),
+      ...(shedRps > 0 ? { shedRps } : {}),
+      ...(retryExtraRps > 0 ? { retryExtraRps } : {}),
+      ...(bhSaturated ? { bulkheadSaturated: true } : {}),
     };
   }
 
@@ -985,6 +1419,9 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
       !reasons.has("retry_storm") &&
       !reasons.has("queue_consumer_lag") &&
       !reasons.has("timeout_breach") &&
+      !reasons.has("circuit_breaker_open") &&
+      !reasons.has("bulkhead_saturated") &&
+      !reasons.has("rate_limit_shed") &&
       nm.utilization < 0.95;
 
     if (isPureCascade) continue;
@@ -1015,13 +1452,16 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
     healthy: 1,
   };
   const causePriority: Record<StressBottleneckCause, number> = {
-    killed: 8,
-    cold_start: 7,
-    hot_shard: 6,
-    write_heavy: 5,
-    retry_storm: 4,
-    consumer_lag: 3,
-    timeout_breach: 2,
+    killed: 11,
+    cold_start: 10,
+    hot_shard: 9,
+    write_heavy: 8,
+    retry_storm: 7,
+    consumer_lag: 6,
+    timeout_breach: 5,
+    circuit_breaker: 4,
+    bulkhead_saturated: 3,
+    rate_limited: 2,
     saturation: 1,
   };
 
@@ -1049,13 +1489,63 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
   if (Object.values(edgeMetrics).some((em) => em.timeoutBreached)) {
     overallStatus = "critical";
   }
+  for (const em of Object.values(edgeMetrics)) {
+    if (em.circuitBreakerOpen || (em.shedRps ?? 0) > 0 || em.bulkheadSaturated) {
+      if (cacheFallbackEdgeIds.has(em.edgeId)) {
+        if (overallStatus === "healthy") {
+          overallStatus = "degraded";
+        }
+        continue;
+      }
+      if (em.status === "critical") {
+        overallStatus = "critical";
+        break;
+      }
+      if (overallStatus === "healthy" && em.status === "degraded") {
+        overallStatus = "degraded";
+      }
+    }
+  }
 
-  const summary =
-    overallStatus === "healthy"
-      ? `System holds ${Math.round(targetRps)} RPS (max P95 ${Math.round(maxP95LatencyMs)} ms, 0% errors).`
-      : firstBottleneck
-        ? `First bottleneck: ${firstBottleneck.nodeName} — ${firstBottleneck.primaryCause}.`
-        : `Degradation at ${Math.round(targetRps)} RPS (max P95 ${Math.round(maxP95LatencyMs)} ms, max err ${maxErrorRate.toFixed(1)}%).`;
+  let summary: string;
+  if (overallStatus === "healthy") {
+    summary = `System holds ${Math.round(targetRps)} RPS (max P95 ${Math.round(maxP95LatencyMs)} ms, 0% errors).`;
+  } else if (firstBottleneck) {
+    summary = `First bottleneck: ${firstBottleneck.nodeName} — ${firstBottleneck.primaryCause}.`;
+  } else {
+    const offendingEdges = Object.values(edgeMetrics)
+      .filter(
+        (em) =>
+          em.circuitBreakerOpen ||
+          (em.shedRps ?? 0) > 0 ||
+          em.bulkheadSaturated ||
+          em.timeoutBreached
+      )
+      .sort((a, b) => {
+        if (b.errorRate !== a.errorRate) return b.errorRate - a.errorRate;
+        const shedDiff = (b.shedRps ?? 0) - (a.shedRps ?? 0);
+        if (shedDiff !== 0) return shedDiff;
+        return a.edgeId < b.edgeId ? -1 : a.edgeId > b.edgeId ? 1 : 0;
+      });
+    const worstEdge = offendingEdges[0];
+    if (worstEdge) {
+      const fromName = nodeMetrics[worstEdge.from]?.name ?? worstEdge.from;
+      const toName = nodeMetrics[worstEdge.to]?.name ?? worstEdge.to;
+      if (worstEdge.circuitBreakerOpen) {
+        summary = `Circuit Breaker open on ${fromName} -> ${toName} (${worstEdge.shedRps ?? 0} RPS shed, ${worstEdge.errorRate}% edge err).`;
+      } else if (worstEdge.bulkheadSaturated) {
+        summary = `Bulkhead saturated on ${fromName} -> ${toName} (${worstEdge.shedRps ?? 0} RPS shed, ${worstEdge.errorRate}% edge err).`;
+      } else if ((worstEdge.shedRps ?? 0) > 0) {
+        summary = `Rate Limit shedding on ${fromName} -> ${toName} (${worstEdge.shedRps} RPS shed, ${worstEdge.errorRate}% edge err).`;
+      } else if (worstEdge.timeoutBreached) {
+        summary = `Timeout breached on ${fromName} -> ${toName} (${worstEdge.p95LatencyMs} ms > ${worstEdge.timeoutMs} ms).`;
+      } else {
+        summary = `Degradation at ${Math.round(targetRps)} RPS (max P95 ${Math.round(maxP95LatencyMs)} ms, max err ${maxErrorRate.toFixed(1)}%).`;
+      }
+    } else {
+      summary = `Degradation at ${Math.round(targetRps)} RPS (max P95 ${Math.round(maxP95LatencyMs)} ms, max err ${maxErrorRate.toFixed(1)}%).`;
+    }
+  }
 
   return {
     scenarioId: scenario.id,
@@ -1069,6 +1559,7 @@ export function runStressTest(topology: Topology, scenario: StressScenario): Str
     bottlenecks,
     summary,
     educationalDisclaimer: EDUCATIONAL_LOAD_MODEL_DISCLAIMER,
+    solverPasses,
   };
 }
 

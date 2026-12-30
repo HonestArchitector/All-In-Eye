@@ -149,6 +149,36 @@ export interface DraftNode {
   simProfile?: NodeSimProfile;
 }
 
+export type CircuitBreakerFallback = "fail_fast" | "degraded_ok";
+
+export interface CircuitBreakerPolicy {
+  enabled: boolean;
+  errorThresholdPercent?: number; // 1..100 (default 25 in solver)
+  fallback?: CircuitBreakerFallback; // default "fail_fast" in solver
+}
+
+export interface RateLimitPolicy {
+  enabled: boolean;
+  maxRps: number; // 1..1_000_000
+}
+
+export interface RetryPolicy {
+  maxAttempts: number; // integer 0..5 (0 = explicitly disable retries on this edge)
+  budgetFraction?: number; // 0.05..1 (optional retry budget cap as fraction of original edge RPS)
+}
+
+export interface BulkheadPolicy {
+  enabled: boolean;
+  maxConcurrent: number; // integer 1..10_000
+}
+
+export interface EdgeResiliencePolicy {
+  circuitBreaker?: CircuitBreakerPolicy;
+  rateLimit?: RateLimitPolicy;
+  retry?: RetryPolicy;
+  bulkhead?: BulkheadPolicy;
+}
+
 export interface DraftEdge {
   id: string;
   from: string;
@@ -159,6 +189,7 @@ export interface DraftEdge {
   direction?: EdgeDirection;
   sync?: boolean;
   timeoutMs?: number;
+  resilience?: EdgeResiliencePolicy;
 }
 
 export type SelectedDraft =
@@ -702,6 +733,7 @@ export interface StressChaosConfig {
 export interface StressEdgeMeta {
   sync?: boolean;
   timeoutMs?: number;
+  resilience?: EdgeResiliencePolicy;
 }
 
 export interface StressNodeMeta {
@@ -755,6 +787,10 @@ export interface StressEdgeMetrics {
   timeoutBreached: boolean;
   timeoutMs?: number;
   status: "healthy" | "degraded" | "critical";
+  circuitBreakerOpen?: boolean;
+  shedRps?: number;
+  retryExtraRps?: number;
+  bulkheadSaturated?: boolean;
 }
 
 export type StressBottleneckCause =
@@ -765,6 +801,9 @@ export type StressBottleneckCause =
   | "retry_storm"
   | "consumer_lag"
   | "timeout_breach"
+  | "circuit_breaker"
+  | "bulkhead_saturated"
+  | "rate_limited"
   | "saturation";
 
 export interface StressBottleneck {
@@ -792,6 +831,7 @@ export interface StressReport {
   bottlenecks: StressBottleneck[];
   summary: string;
   educationalDisclaimer: string;
+  solverPasses?: number;
 }
 
 export interface StressRampUpFrame {

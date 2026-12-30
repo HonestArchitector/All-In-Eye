@@ -32,6 +32,14 @@ export {
 export { analyzeClientHeuristics } from "../domain/clientHeuristics";
 export { computeBlastRadius } from "../domain/blastRadius";
 export {
+  cloneEdgeResiliencePolicy,
+  describeEdgeResiliencePolicy,
+  formatEdgeResiliencePill,
+  hasActiveResiliencePolicy,
+  RESILIENCE_BOUNDS,
+  sanitizeEdgeResiliencePolicy,
+} from "../domain/edgeResilience";
+export {
   computeBreakingPointRps,
   computeStressBaselineDelta,
   createPinnedBaseline,
@@ -84,8 +92,11 @@ export type {
   ArchitectureChallenge,
   ArchitectureChallengeMode,
   ArchitectureLayer,
+  BulkheadPolicy,
   ChallengeCheckResult,
   ChallengeResult,
+  CircuitBreakerFallback,
+  CircuitBreakerPolicy,
   Container,
   ContainerKind,
   CrossTeamCouplingFinding,
@@ -101,6 +112,7 @@ export type {
   Edge,
   EdgeDirection,
   EdgeKind,
+  EdgeResiliencePolicy,
   FactEdge,
   FactModule,
   FactType,
@@ -109,9 +121,11 @@ export type {
   NodeArchetype,
   NodePosition,
   NodeSimProfile,
+  RateLimitPolicy,
   Resource,
   ResourceBinding,
   ResourceKind,
+  RetryPolicy,
   Service,
   ServiceSnapshotResponse,
   StressBottleneck,

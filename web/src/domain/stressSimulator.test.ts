@@ -10,7 +10,7 @@ import {
   runStressRampUp,
   runStressTest,
 } from "./stressSimulator.ts";
-import type { DraftOverlay, StressScenario, Topology } from "./types.ts";
+import type { DraftOverlay, EdgeResiliencePolicy, StressScenario, Topology } from "./types.ts";
 
 function makeCacheDbTopology(): Topology {
   return {
@@ -805,5 +805,862 @@ describe("stressSimulator", () => {
     assert.equal(peerFailover.nodeMetrics["res:p2"].status, "healthy");
     assert.equal(peerFailover.nodeMetrics["res:p2"].incomingRps, 300);
     assert.equal(peerFailover.nodeMetrics["svc:api"].errorRate, 0);
+  });
+});
+
+function makeGatewayPaymentsTopology(): Topology {
+  return {
+    schemaVersion: "1.0.0",
+    services: [
+      { id: "svc:gw", name: "gateway", source: "manual", hasSnapshot: false, lastSeen: "" },
+      { id: "svc:pay", name: "payments", source: "manual", hasSnapshot: false, lastSeen: "" },
+    ],
+    containers: [],
+    edges: [
+      { id: "e:gp", from: "svc:gw", to: "svc:pay", kind: "http", direction: "out", count: 1, source: "manual" },
+    ],
+  };
+}
+
+describe("Stage 2.2 resilience solver", () => {
+  it("rate limit protects downstream, reports shedRps/errorRate, and marks caller rate_limit_shed", () => {
+    const topo = makeGatewayPaymentsTopology();
+    const report = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 800,
+        profileOverrides: {
+          "svc:gw": { capacityRps: 2000, replicas: 1, baseLatencyMs: 10 },
+          "svc:pay": { capacityRps: 400, replicas: 1, baseLatencyMs: 20 },
+        },
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: { rateLimit: { enabled: true, maxRps: 300 } },
+          },
+        },
+      })
+    );
+
+    assert.equal(report.nodeMetrics["svc:pay"].status, "healthy");
+    assert.equal(report.nodeMetrics["svc:pay"].incomingRps, 300);
+    assert.equal(report.nodeMetrics["svc:pay"].errorRate, 0);
+    assert.equal(report.edgeMetrics["e:gp"].rps, 300);
+    assert.equal(report.edgeMetrics["e:gp"].shedRps, 500);
+    assert.equal(report.edgeMetrics["e:gp"].errorRate, 62.5);
+    assert.ok(report.nodeMetrics["svc:gw"].reasons.includes("rate_limit_shed"));
+
+    // Below maxRps: no shedding, healthy overall
+    const under = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 200,
+        profileOverrides: {
+          "svc:gw": { capacityRps: 2000, replicas: 1, baseLatencyMs: 10 },
+          "svc:pay": { capacityRps: 400, replicas: 1, baseLatencyMs: 20 },
+        },
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: { rateLimit: { enabled: true, maxRps: 300 } },
+          },
+        },
+      })
+    );
+    assert.equal(under.edgeMetrics["e:gp"].shedRps, undefined);
+    assert.equal(under.overallStatus, "healthy");
+  });
+
+  it("rate limit enforces global maxRps ceiling across multiple branches in a diamond DAG", () => {
+    const topo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:entry", name: "entry", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:a", name: "branch-a", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:b", name: "branch-b", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:pay", name: "payments", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [],
+      edges: [
+        { id: "e:ea", from: "svc:entry", to: "svc:a", kind: "http", direction: "out", count: 1, source: "manual" },
+        { id: "e:eb", from: "svc:entry", to: "svc:b", kind: "http", direction: "out", count: 1, source: "manual" },
+        { id: "e:ap", from: "svc:a", to: "svc:pay", kind: "http", direction: "out", count: 1, source: "manual" },
+        { id: "e:bp", from: "svc:b", to: "svc:pay", kind: "http", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+
+    const report = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:entry"],
+        targetRps: 500,
+        profileOverrides: {
+          "svc:entry": { capacityRps: 2000, replicas: 1 },
+          "svc:a": { capacityRps: 2000, replicas: 1 },
+          "svc:b": { capacityRps: 2000, replicas: 1 },
+          "svc:pay": { capacityRps: 1000, replicas: 1 },
+        },
+        edgeMetaOverrides: {
+          "e:ap": { sync: true, resilience: { rateLimit: { enabled: true, maxRps: 300 } } },
+          "e:bp": { sync: true, resilience: { rateLimit: { enabled: true, maxRps: 300 } } },
+        },
+      })
+    );
+
+    assert.ok(report.edgeMetrics["e:ap"].rps <= 300);
+    assert.ok(report.edgeMetrics["e:bp"].rps <= 300);
+    assert.equal(report.edgeMetrics["e:ap"].shedRps, 200);
+    assert.equal(report.edgeMetrics["e:bp"].shedRps, 200);
+    assert.equal(report.nodeMetrics["svc:pay"].incomingRps, 600);
+
+    // Multi-entry fan-in hitting the exact same rate-limited edge twice enforces global cap
+    const fanInTopo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:e1", name: "entry-1", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:e2", name: "entry-2", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:gw", name: "gateway", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:pay", name: "payments", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [],
+      edges: [
+        { id: "e:1g", from: "svc:e1", to: "svc:gw", kind: "http", direction: "out", count: 1, source: "manual" },
+        { id: "e:2g", from: "svc:e2", to: "svc:gw", kind: "http", direction: "out", count: 1, source: "manual" },
+        { id: "e:gp", from: "svc:gw", to: "svc:pay", kind: "http", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+    const fanInReport = runStressTest(
+      fanInTopo,
+      baseScenario({
+        entryNodeIds: ["svc:e1", "svc:e2"],
+        targetRps: 800,
+        profileOverrides: {
+          "svc:e1": { capacityRps: 2000, replicas: 1 },
+          "svc:e2": { capacityRps: 2000, replicas: 1 },
+          "svc:gw": { capacityRps: 2000, replicas: 1 },
+          "svc:pay": { capacityRps: 400, replicas: 1 },
+        },
+        edgeMetaOverrides: {
+          "e:gp": { sync: true, resilience: { rateLimit: { enabled: true, maxRps: 300 } } },
+        },
+      })
+    );
+    assert.equal(fanInReport.edgeMetrics["e:gp"].rps, 300);
+    assert.equal(fanInReport.edgeMetrics["e:gp"].shedRps, 500);
+    assert.equal(fanInReport.nodeMetrics["svc:pay"].incomingRps, 300);
+    assert.equal(fanInReport.nodeMetrics["svc:pay"].status, "healthy");
+  });
+
+  it("circuit breaker isolates overloaded downstream in fail_fast and degraded_ok modes", () => {
+    const topo = makeGatewayPaymentsTopology();
+    const profiles = {
+      "svc:gw": { capacityRps: 2000, replicas: 1, baseLatencyMs: 10 },
+      "svc:pay": { capacityRps: 200, replicas: 1, baseLatencyMs: 20 },
+    };
+
+    const failFast = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 600,
+        retryStormEnabled: true,
+        profileOverrides: profiles,
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: {
+              circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "fail_fast" },
+            },
+          },
+        },
+      })
+    );
+    assert.equal(failFast.edgeMetrics["e:gp"].circuitBreakerOpen, true);
+    assert.ok(failFast.nodeMetrics["svc:pay"].incomingRps <= 20);
+    assert.equal(failFast.nodeMetrics["svc:pay"].status, "healthy");
+    assert.ok(failFast.nodeMetrics["svc:gw"].p95LatencyMs < 50);
+    assert.ok(failFast.nodeMetrics["svc:gw"].errorRate >= 95);
+    assert.equal(failFast.edgeMetrics["e:gp"].retryExtraRps, undefined);
+
+    const degradedOk = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 600,
+        profileOverrides: profiles,
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: {
+              circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "degraded_ok" },
+            },
+          },
+        },
+      })
+    );
+    assert.equal(degradedOk.edgeMetrics["e:gp"].circuitBreakerOpen, true);
+    assert.ok(degradedOk.nodeMetrics["svc:pay"].incomingRps <= 20);
+    assert.equal(degradedOk.nodeMetrics["svc:gw"].status, "degraded");
+    assert.ok(degradedOk.nodeMetrics["svc:gw"].errorRate <= 2);
+    assert.ok(degradedOk.nodeMetrics["svc:gw"].p95LatencyMs < 50);
+  });
+
+  it("circuit breaker handles killed downstream, timeout breach trips, and respects threshold", () => {
+    const topo = makeGatewayPaymentsTopology();
+    const profiles = {
+      "svc:gw": { capacityRps: 2000, replicas: 1, baseLatencyMs: 10 },
+      "svc:pay": { capacityRps: 200, replicas: 1, baseLatencyMs: 20 },
+    };
+
+    // Killed downstream with degraded_ok survives at <= 2% error
+    const killedDegraded = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 400,
+        profileOverrides: profiles,
+        chaos: { killedNodeIds: ["svc:pay"], latencySpikeNodeIds: {} },
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: {
+              circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "degraded_ok" },
+            },
+          },
+        },
+      })
+    );
+    assert.equal(killedDegraded.edgeMetrics["e:gp"].circuitBreakerOpen, true);
+    assert.ok(killedDegraded.nodeMetrics["svc:gw"].errorRate <= 2);
+    assert.equal(killedDegraded.nodeMetrics["svc:gw"].status, "degraded");
+
+    // Without CB, killed downstream cascades 100% critical
+    const killedNoCb = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 400,
+        profileOverrides: profiles,
+        chaos: { killedNodeIds: ["svc:pay"], latencySpikeNodeIds: {} },
+      })
+    );
+    assert.equal(killedNoCb.nodeMetrics["svc:gw"].errorRate, 100);
+    assert.equal(killedNoCb.nodeMetrics["svc:gw"].status, "critical");
+
+    // Timeout breach trips CB open and collapses edge latency to 2ms
+    const timeoutTrip = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 100,
+        profileOverrides: profiles,
+        chaos: { killedNodeIds: [], latencySpikeNodeIds: { "svc:pay": 600 } },
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            timeoutMs: 250,
+            resilience: {
+              circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "fail_fast" },
+            },
+          },
+        },
+      })
+    );
+    assert.equal(timeoutTrip.edgeMetrics["e:gp"].circuitBreakerOpen, true);
+    assert.equal(timeoutTrip.edgeMetrics["e:gp"].timeoutBreached, false);
+    assert.equal(timeoutTrip.edgeMetrics["e:gp"].p95LatencyMs, 2);
+    assert.ok(timeoutTrip.nodeMetrics["svc:gw"].p95LatencyMs < 50);
+
+    // High threshold (90%) does not open CB when downstream error is ~38%
+    const belowThreshold = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 300,
+        profileOverrides: profiles,
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: {
+              circuitBreaker: { enabled: true, errorThresholdPercent: 90, fallback: "fail_fast" },
+            },
+          },
+        },
+      })
+    );
+    assert.equal(belowThreshold.edgeMetrics["e:gp"].circuitBreakerOpen, undefined);
+    assert.ok(belowThreshold.nodeMetrics["svc:pay"].errorRate > 30);
+    assert.ok(belowThreshold.nodeMetrics["svc:pay"].errorRate < 50);
+  });
+
+  it("retry policy honors maxAttempts=0, amplifies when >0, and caps via budgetFraction", () => {
+    const topo = makeGatewayPaymentsTopology();
+    const profiles = {
+      "svc:gw": { capacityRps: 2000, replicas: 1, baseLatencyMs: 10 },
+      "svc:pay": { capacityRps: 200, replicas: 1, baseLatencyMs: 20 },
+    };
+
+    const disabledRetry = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 300,
+        retryStormEnabled: true,
+        profileOverrides: profiles,
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: { retry: { maxAttempts: 0 } },
+          },
+        },
+      })
+    );
+    assert.equal(disabledRetry.edgeMetrics["e:gp"].retryExtraRps, undefined);
+    assert.ok(!disabledRetry.nodeMetrics["svc:pay"].reasons.includes("retry_storm"));
+
+    const unbounded = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 300,
+        retryStormEnabled: false,
+        profileOverrides: profiles,
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: { retry: { maxAttempts: 3 } },
+          },
+        },
+      })
+    );
+    assert.ok((unbounded.edgeMetrics["e:gp"].retryExtraRps ?? 0) > 0);
+    assert.ok(unbounded.nodeMetrics["svc:pay"].reasons.includes("retry_storm"));
+    assert.ok((unbounded.solverPasses ?? 0) <= 5);
+
+    const budgeted = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 300,
+        retryStormEnabled: false,
+        profileOverrides: profiles,
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: { retry: { maxAttempts: 3, budgetFraction: 0.15 } },
+          },
+        },
+      })
+    );
+    assert.ok((budgeted.edgeMetrics["e:gp"].retryExtraRps ?? 0) > 0);
+    assert.ok((budgeted.edgeMetrics["e:gp"].retryExtraRps ?? 0) <= 300 * 0.15 + 0.1);
+    assert.ok(!budgeted.nodeMetrics["svc:pay"].reasons.includes("retry_storm"));
+    assert.ok(
+      budgeted.nodeMetrics["svc:pay"].incomingRps < unbounded.nodeMetrics["svc:pay"].incomingRps
+    );
+  });
+
+  it("bulkhead caps slow downstream via Little's Law, converges under oscillation, and stays idle when healthy", () => {
+    const topo = makeGatewayPaymentsTopology();
+
+    // Slow downstream: ~500ms latency, 10 concurrent => ~20 RPS
+    const slow = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 200,
+        profileOverrides: {
+          "svc:gw": { capacityRps: 2000, replicas: 1, baseLatencyMs: 10 },
+          "svc:pay": { capacityRps: 1000, replicas: 1, baseLatencyMs: 20 },
+        },
+        chaos: { killedNodeIds: [], latencySpikeNodeIds: { "svc:pay": 480 } },
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: { bulkhead: { enabled: true, maxConcurrent: 10 } },
+          },
+        },
+      })
+    );
+    assert.equal(slow.edgeMetrics["e:gp"].bulkheadSaturated, true);
+    assert.ok(slow.nodeMetrics["svc:pay"].incomingRps >= 18 && slow.nodeMetrics["svc:pay"].incomingRps <= 22);
+    assert.ok((slow.edgeMetrics["e:gp"].shedRps ?? 0) > 150);
+
+    // Queueing-knee oscillation convergence
+    const knee = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 400,
+        profileOverrides: {
+          "svc:gw": { capacityRps: 2000, replicas: 1, baseLatencyMs: 10 },
+          "svc:pay": { capacityRps: 200, replicas: 1, baseLatencyMs: 50 },
+        },
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: { bulkhead: { enabled: true, maxConcurrent: 20 } },
+          },
+        },
+      })
+    );
+    assert.ok((knee.solverPasses ?? 0) <= 5);
+    assert.equal(knee.edgeMetrics["e:gp"].bulkheadSaturated, true);
+    assert.ok(knee.nodeMetrics["svc:pay"].incomingRps > 100);
+    assert.ok(knee.nodeMetrics["svc:pay"].incomingRps < 250);
+
+    // Fast healthy downstream: bulkhead never saturates
+    const fast = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 200,
+        profileOverrides: {
+          "svc:gw": { capacityRps: 2000, replicas: 1, baseLatencyMs: 10 },
+          "svc:pay": { capacityRps: 1000, replicas: 1, baseLatencyMs: 10 },
+        },
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: { bulkhead: { enabled: true, maxConcurrent: 500 } },
+          },
+        },
+      })
+    );
+    assert.equal(fast.edgeMetrics["e:gp"].bulkheadSaturated, undefined);
+    assert.equal(fast.edgeMetrics["e:gp"].shedRps, undefined);
+    assert.equal(fast.edgeMetrics["e:gp"].status, "healthy");
+  });
+
+  it("combines RL+CB and RL+Retry safely, preserves legacy path when disabled, and is deterministic", () => {
+    const topo = makeGatewayPaymentsTopology();
+    const profiles = {
+      "svc:gw": { capacityRps: 2000, replicas: 1, baseLatencyMs: 10 },
+      "svc:pay": { capacityRps: 400, replicas: 1, baseLatencyMs: 20 },
+    };
+
+    // RL keeps downstream healthy => CB remains closed
+    const rlCb = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 800,
+        profileOverrides: profiles,
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: {
+              rateLimit: { enabled: true, maxRps: 300 },
+              circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "fail_fast" },
+            },
+          },
+        },
+      })
+    );
+    assert.equal(rlCb.nodeMetrics["svc:pay"].errorRate, 0);
+    assert.equal(rlCb.edgeMetrics["e:gp"].circuitBreakerOpen, undefined);
+
+    // RL + Retry: delivered edge RPS never exceeds maxRps
+    const rlRetry = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 800,
+        profileOverrides: {
+          "svc:gw": { capacityRps: 2000, replicas: 1, baseLatencyMs: 10 },
+          "svc:pay": { capacityRps: 200, replicas: 1, baseLatencyMs: 20 },
+        },
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: {
+              rateLimit: { enabled: true, maxRps: 300 },
+              retry: { maxAttempts: 3 },
+            },
+          },
+        },
+      })
+    );
+    assert.ok(rlRetry.edgeMetrics["e:gp"].rps <= 300);
+
+    // Disabled policies produce identical output to no resilience policy (solverPasses === 1)
+    const plain = runStressTest(
+      topo,
+      baseScenario({ entryNodeIds: ["svc:gw"], targetRps: 250, profileOverrides: profiles })
+    );
+    const disabled = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 250,
+        profileOverrides: profiles,
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: {
+              circuitBreaker: { enabled: false, errorThresholdPercent: 10 },
+              rateLimit: { enabled: false, maxRps: 50 },
+              bulkhead: { enabled: false, maxConcurrent: 5 },
+            },
+          },
+        },
+      })
+    );
+    assert.equal(disabled.solverPasses, 1);
+    assert.deepEqual(disabled, plain);
+
+    // Determinism check
+    const comboScenario = baseScenario({
+      entryNodeIds: ["svc:gw"],
+      targetRps: 450,
+      profileOverrides: {
+        "svc:gw": { capacityRps: 2000, replicas: 1, baseLatencyMs: 10 },
+        "svc:pay": { capacityRps: 200, replicas: 1, baseLatencyMs: 50 },
+      },
+      edgeMetaOverrides: {
+        "e:gp": {
+          sync: true,
+          resilience: {
+            bulkhead: { enabled: true, maxConcurrent: 20 },
+            retry: { maxAttempts: 2, budgetFraction: 0.2 },
+          },
+        },
+      },
+    });
+    const r1 = runStressTest(topo, comboScenario);
+    const r2 = runStressTest(topo, comboScenario);
+    assert.deepEqual(r1, r2);
+  });
+
+  it("P1-1: bulkhead engages when rawCap < offered even if initialCap >= offered (with and without retry)", () => {
+    const topo = makeGatewayPaymentsTopology();
+    const profiles = {
+      "svc:gw": { capacityRps: 2000, replicas: 1, baseLatencyMs: 10 },
+      "svc:pay": { capacityRps: 200, replicas: 1, baseLatencyMs: 50 },
+    };
+
+    const withoutRetry = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 190,
+        profileOverrides: profiles,
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: { bulkhead: { enabled: true, maxConcurrent: 20 } },
+          },
+        },
+      })
+    );
+    assert.equal(withoutRetry.edgeMetrics["e:gp"].bulkheadSaturated, true);
+    assert.ok((withoutRetry.edgeMetrics["e:gp"].shedRps ?? 0) > 0);
+    assert.ok(withoutRetry.nodeMetrics["svc:pay"].incomingRps < 190);
+    assert.ok((withoutRetry.solverPasses ?? 0) <= 5);
+
+    const withRetry = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 190,
+        profileOverrides: profiles,
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: {
+              bulkhead: { enabled: true, maxConcurrent: 20 },
+              retry: { maxAttempts: 3 },
+            },
+          },
+        },
+      })
+    );
+    assert.equal(withRetry.edgeMetrics["e:gp"].bulkheadSaturated, true);
+    assert.ok((withRetry.edgeMetrics["e:gp"].shedRps ?? 0) > 0);
+    assert.ok(withRetry.nodeMetrics["svc:pay"].incomingRps < 190);
+    assert.ok((withRetry.solverPasses ?? 0) <= 5);
+  });
+
+  it("P1-2: cache-aside with killed Redis does not trip CB on cache edge and falls through to DB", () => {
+    const topo = makeCacheDbTopology();
+    const report = runStressTest(
+      topo,
+      baseScenario({
+        targetRps: 300,
+        readWriteRatio: 0.9,
+        chaos: { killedNodeIds: ["res:cache"], latencySpikeNodeIds: {} },
+        profileOverrides: {
+          "svc:api": { capacityRps: 2000, replicas: 1 },
+          "res:cache": { capacityRps: 1000, replicas: 1, cacheHitRate: 0.8 },
+          "res:db": { capacityRps: 1000, replicas: 1 },
+        },
+        edgeMetaOverrides: {
+          "e:cache": {
+            sync: true,
+            resilience: {
+              circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "fail_fast" },
+            },
+          },
+        },
+      })
+    );
+    assert.equal(report.nodeMetrics["res:cache"].status, "killed");
+    assert.equal(report.edgeMetrics["e:cache"].circuitBreakerOpen, undefined);
+    assert.equal(report.nodeMetrics["svc:api"].errorRate, 0);
+    assert.equal(report.nodeMetrics["res:db"].incomingRps, 300);
+    assert.ok(report.nodeMetrics["res:db"].reasons.includes("cache_killed_fallthrough"));
+  });
+
+  it("P2-1: cache-aside with RL or CB on cache edge sheds to healthy DB without marking API critical", () => {
+    const topo = makeCacheDbTopology();
+    const rlReport = runStressTest(
+      topo,
+      baseScenario({
+        targetRps: 700,
+        readWriteRatio: 0.9,
+        profileOverrides: {
+          "svc:api": { capacityRps: 2000, replicas: 1 },
+          "res:cache": { capacityRps: 1000, replicas: 1, cacheHitRate: 0.8 },
+          "res:db": { capacityRps: 1000, replicas: 1 },
+        },
+        edgeMetaOverrides: {
+          "e:cache": {
+            sync: true,
+            resilience: {
+              rateLimit: { enabled: true, maxRps: 100 },
+            },
+          },
+        },
+      })
+    );
+    // 630 read RPS -> 100 sent to cache (20 miss), 530 shed -> 550 miss + 70 write = 620 DB RPS
+    assert.equal(rlReport.edgeMetrics["e:cache"].shedRps, 530);
+    assert.equal(rlReport.nodeMetrics["res:db"].incomingRps, 620);
+    assert.equal(rlReport.nodeMetrics["svc:api"].errorRate, 0);
+    assert.equal(rlReport.nodeMetrics["svc:api"].status, "healthy");
+    assert.equal(rlReport.overallStatus, "degraded");
+
+    const cbReport = runStressTest(
+      topo,
+      baseScenario({
+        targetRps: 700,
+        readWriteRatio: 0.9,
+        profileOverrides: {
+          "svc:api": { capacityRps: 2000, replicas: 1 },
+          "res:cache": { capacityRps: 100, replicas: 1, cacheHitRate: 0.8 },
+          "res:db": { capacityRps: 1000, replicas: 1 },
+        },
+        edgeMetaOverrides: {
+          "e:cache": {
+            sync: true,
+            resilience: {
+              circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "fail_fast" },
+            },
+          },
+        },
+      })
+    );
+    assert.equal(cbReport.edgeMetrics["e:cache"].circuitBreakerOpen, true);
+    assert.ok((cbReport.edgeMetrics["e:cache"].shedRps ?? 0) > 500);
+    assert.ok(cbReport.nodeMetrics["res:db"].incomingRps > 600);
+    assert.equal(cbReport.nodeMetrics["svc:api"].errorRate, 0);
+    assert.equal(cbReport.nodeMetrics["svc:api"].status, "healthy");
+    assert.equal(cbReport.overallStatus, "degraded");
+  });
+
+  it("P2-2: async edge RL shedding and CB open keep caller error 0 and explain the edge in summary", () => {
+    const topo = makeGatewayPaymentsTopology();
+    const rlAsync = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 800,
+        profileOverrides: {
+          "svc:gw": { capacityRps: 2000, replicas: 1 },
+          "svc:pay": { capacityRps: 400, replicas: 1 },
+        },
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: false,
+            resilience: { rateLimit: { enabled: true, maxRps: 300 } },
+          },
+        },
+      })
+    );
+    assert.equal(rlAsync.nodeMetrics["svc:gw"].errorRate, 0);
+    assert.equal(rlAsync.overallStatus, "critical");
+    assert.ok(rlAsync.summary.includes("Rate Limit shedding"));
+    assert.ok(rlAsync.summary.includes("gateway -> payments"));
+    assert.ok(!rlAsync.summary.includes("max err 0.0%"));
+
+    const cbAsync = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 600,
+        profileOverrides: {
+          "svc:gw": { capacityRps: 2000, replicas: 1 },
+          "svc:pay": { capacityRps: 200, replicas: 1 },
+        },
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: false,
+            resilience: {
+              circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "fail_fast" },
+            },
+          },
+        },
+      })
+    );
+    assert.equal(cbAsync.nodeMetrics["svc:gw"].errorRate, 0);
+    assert.equal(cbAsync.edgeMetrics["e:gp"].circuitBreakerOpen, true);
+    assert.equal(cbAsync.overallStatus, "critical");
+    assert.ok(cbAsync.summary.includes("Circuit Breaker open"));
+    assert.ok(cbAsync.summary.includes("gateway -> payments"));
+    assert.ok(!cbAsync.summary.includes("max err 0.0%"));
+  });
+
+  it("findStressBreakingPoint: CB(fail_fast) breaks near downstream capacity while CB(degraded_ok) stays non-critical", () => {
+    const topo = makeGatewayPaymentsTopology();
+    const profiles = {
+      "svc:gw": { capacityRps: 10000, replicas: 1, baseLatencyMs: 10 },
+      "svc:pay": { capacityRps: 200, replicas: 1, baseLatencyMs: 20 },
+    };
+
+    const failFastBp = findStressBreakingPoint(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 200,
+        profileOverrides: profiles,
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: {
+              circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "fail_fast" },
+            },
+          },
+        },
+      })
+    );
+    assert.ok(failFastBp.breakingRps !== null);
+    assert.ok(
+      failFastBp.breakingRps >= 180 && failFastBp.breakingRps <= 260,
+      `Expected breakingRps near ~205, got ${failFastBp.breakingRps}`
+    );
+
+    const degradedOkBp = findStressBreakingPoint(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 200,
+        profileOverrides: profiles,
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: {
+              circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "degraded_ok" },
+            },
+          },
+        },
+      })
+    );
+    assert.equal(degradedOkBp.breakingRps, null);
+  });
+
+  it("cyclic graph (A <-> B) with CB + BH + Retry converges deterministically within 5 passes", () => {
+    const topo: Topology = {
+      schemaVersion: "1.0.0",
+      services: [
+        { id: "svc:a", name: "alpha", source: "manual", hasSnapshot: false, lastSeen: "" },
+        { id: "svc:b", name: "beta", source: "manual", hasSnapshot: false, lastSeen: "" },
+      ],
+      containers: [],
+      edges: [
+        { id: "e:ab", from: "svc:a", to: "svc:b", kind: "http", direction: "out", count: 1, source: "manual" },
+        { id: "e:ba", from: "svc:b", to: "svc:a", kind: "http", direction: "out", count: 1, source: "manual" },
+      ],
+    };
+    const scenario = baseScenario({
+      entryNodeIds: ["svc:a"],
+      targetRps: 300,
+      profileOverrides: {
+        "svc:a": { capacityRps: 500, replicas: 1, baseLatencyMs: 20 },
+        "svc:b": { capacityRps: 200, replicas: 1, baseLatencyMs: 40 },
+      },
+      edgeMetaOverrides: {
+        "e:ab": {
+          sync: true,
+          resilience: {
+            circuitBreaker: { enabled: true, errorThresholdPercent: 40, fallback: "fail_fast" },
+            bulkhead: { enabled: true, maxConcurrent: 15 },
+            retry: { maxAttempts: 2 },
+          },
+        },
+        "e:ba": {
+          sync: true,
+          resilience: {
+            circuitBreaker: { enabled: true, errorThresholdPercent: 40, fallback: "degraded_ok" },
+            bulkhead: { enabled: true, maxConcurrent: 15 },
+            retry: { maxAttempts: 2 },
+          },
+        },
+      },
+    });
+
+    const r1 = runStressTest(topo, scenario);
+    const r2 = runStressTest(topo, scenario);
+    assert.deepEqual(r1, r2);
+    assert.ok((r1.solverPasses ?? 0) <= 5);
+    assert.ok(Number.isFinite(r1.maxP95LatencyMs));
+    assert.ok(Number.isFinite(r1.maxErrorRate));
+    for (const nm of Object.values(r1.nodeMetrics)) {
+      assert.ok(Number.isFinite(nm.incomingRps));
+      assert.ok(Number.isFinite(nm.p95LatencyMs));
+      assert.ok(Number.isFinite(nm.errorRate));
+    }
+    for (const em of Object.values(r1.edgeMetrics)) {
+      assert.ok(Number.isFinite(em.rps));
+      assert.ok(Number.isFinite(em.p95LatencyMs));
+      assert.ok(Number.isFinite(em.errorRate));
+    }
+  });
+
+  it("sanitizes malformed resilience policies passed directly in edgeMetaOverrides", () => {
+    const topo = makeGatewayPaymentsTopology();
+    const malformed = {
+      circuitBreaker: { enabled: true, errorThresholdPercent: Number.NaN, fallback: "invalid_mode" },
+      rateLimit: { enabled: true, maxRps: -100 },
+      bulkhead: { enabled: true, maxConcurrent: Number.POSITIVE_INFINITY },
+      retry: { maxAttempts: Number.NaN, budgetFraction: -5 },
+    } as unknown as EdgeResiliencePolicy;
+
+    const report = runStressTest(
+      topo,
+      baseScenario({
+        entryNodeIds: ["svc:gw"],
+        targetRps: 200,
+        profileOverrides: {
+          "svc:gw": { capacityRps: 1000, replicas: 1, baseLatencyMs: 10 },
+          "svc:pay": { capacityRps: 1000, replicas: 1, baseLatencyMs: 20 },
+        },
+        edgeMetaOverrides: {
+          "e:gp": {
+            sync: true,
+            resilience: malformed,
+          },
+        },
+      })
+    );
+
+    assert.ok(Number.isFinite(report.maxP95LatencyMs));
+    assert.ok(Number.isFinite(report.maxErrorRate));
+    assert.equal(report.edgeMetrics["e:gp"].circuitBreakerOpen, undefined);
+    assert.equal(report.edgeMetrics["e:gp"].bulkheadSaturated, undefined);
+    assert.equal(report.edgeMetrics["e:gp"].shedRps, undefined);
+    assert.equal(report.edgeMetrics["e:gp"].retryExtraRps, undefined);
+    assert.equal(report.overallStatus, "healthy");
   });
 });
