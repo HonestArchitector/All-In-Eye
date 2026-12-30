@@ -174,6 +174,9 @@ describe("computeTopologyDiff and computeHeuristicsDelta", () => {
     assert.deepEqual(delta.singlePointsOfFailure, { before: 0, after: 0, delta: 0 });
     assert.deepEqual(delta.hotShardRisks, { before: 0, after: 0, delta: 0 });
     assert.deepEqual(delta.singleAzExposure, { before: 0, after: 0, delta: 0 });
+    assert.deepEqual(delta.retryStormRisks, { before: 0, after: 0, delta: 0 });
+    assert.deepEqual(delta.timeoutCascades, { before: 0, after: 0, delta: 0 });
+    assert.deepEqual(delta.dualWriteHazards, { before: 0, after: 0, delta: 0 });
   });
 
   it("QA-6: computes singlePointsOfFailure, hotShardRisks, and singleAzExposure when boards are passed", () => {
@@ -256,5 +259,140 @@ describe("computeTopologyDiff and computeHeuristicsDelta", () => {
     assert.equal(delta.singlePointsOfFailure?.delta, -2);
     assert.deepEqual(delta.hotShardRisks, { before: 1, after: 0, delta: -1 });
     assert.deepEqual(delta.singleAzExposure, { before: 1, after: 0, delta: -1 });
+  });
+
+  it("computes retryStormRisks, timeoutCascades, and dualWriteHazards deltas when boards are refactored", () => {
+    const riskyBoard: DraftOverlay = {
+      id: "w2-risky",
+      name: "Wave 2 Risky",
+      mode: "standalone",
+      removedEdges: [],
+      addedContainers: [
+        { id: "c:pg", name: "PG", kind: "postgres", x: 300, y: 0, w: 220, h: 120 },
+        { id: "c:kafka", name: "Kafka", kind: "kafka", x: 300, y: 160, w: 220, h: 120 },
+      ],
+      addedNodes: [
+        { id: "s:gw", name: "Gateway", kind: "service", presetId: "api-gateway", x: 0, y: 0 },
+        { id: "s:orders", name: "Orders", kind: "service", x: 200, y: 0 },
+        { id: "t:orders", name: "orders", kind: "table", containerId: "c:pg", x: 340, y: 40 },
+        { id: "q:events", name: "orders.events", kind: "topic", containerId: "c:kafka", x: 340, y: 200 },
+      ],
+      addedEdges: [
+        {
+          id: "e1",
+          from: "s:gw",
+          to: "s:orders",
+          kind: "http",
+          direction: "out",
+          sync: true,
+          timeoutMs: 200,
+          resilience: { retry: { maxAttempts: 2 } },
+        },
+        {
+          id: "e2",
+          from: "s:orders",
+          to: "t:orders",
+          kind: "db",
+          label: "INSERT",
+          direction: "out",
+          sync: true,
+          timeoutMs: 500,
+        },
+        {
+          id: "e3",
+          from: "s:orders",
+          to: "q:events",
+          kind: "queue",
+          label: "publish",
+          direction: "out",
+          sync: false,
+        },
+      ],
+      notes: [],
+    };
+
+    const resilientBoard: DraftOverlay = {
+      id: "w2-resilient",
+      name: "Wave 2 Resilient",
+      mode: "standalone",
+      removedEdges: [],
+      addedContainers: [
+        { id: "c:pg", name: "PG", kind: "postgres", x: 300, y: 0, w: 220, h: 120 },
+        { id: "c:kafka", name: "Kafka", kind: "kafka", x: 640, y: 120, w: 220, h: 120 },
+      ],
+      addedNodes: [
+        { id: "s:gw", name: "Gateway", kind: "service", presetId: "api-gateway", x: 0, y: 0 },
+        { id: "s:orders", name: "Orders", kind: "service", x: 200, y: 0 },
+        { id: "t:orders", name: "orders", kind: "table", containerId: "c:pg", x: 340, y: 40 },
+        { id: "t:outbox", name: "outbox", kind: "table", containerId: "c:pg", x: 340, y: 90 },
+        { id: "s:relay", name: "Relay", kind: "service", presetId: "worker", x: 500, y: 90 },
+        { id: "q:events", name: "orders.events", kind: "topic", containerId: "c:kafka", x: 680, y: 160 },
+      ],
+      addedEdges: [
+        {
+          id: "e1",
+          from: "s:gw",
+          to: "s:orders",
+          kind: "http",
+          direction: "out",
+          sync: true,
+          timeoutMs: 1200,
+          resilience: {
+            circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "fail_fast" },
+            retry: { maxAttempts: 1, budgetFraction: 0.2 },
+          },
+        },
+        {
+          id: "e2",
+          from: "s:orders",
+          to: "t:orders",
+          kind: "db",
+          label: "INSERT",
+          direction: "out",
+          sync: true,
+          timeoutMs: 400,
+        },
+        {
+          id: "e3",
+          from: "s:orders",
+          to: "t:outbox",
+          kind: "db",
+          label: "INSERT",
+          direction: "out",
+          sync: true,
+          timeoutMs: 400,
+        },
+        {
+          id: "e4",
+          from: "t:outbox",
+          to: "s:relay",
+          kind: "db",
+          label: "SELECT",
+          direction: "out",
+          sync: false,
+        },
+        {
+          id: "e5",
+          from: "s:relay",
+          to: "q:events",
+          kind: "queue",
+          label: "publish",
+          direction: "out",
+          sync: false,
+        },
+      ],
+      notes: [],
+    };
+
+    const delta = computeHeuristicsDelta(
+      boardToTopology(riskyBoard),
+      boardToTopology(resilientBoard),
+      riskyBoard,
+      resilientBoard
+    );
+
+    assert.deepEqual(delta.retryStormRisks, { before: 1, after: 0, delta: -1 });
+    assert.deepEqual(delta.timeoutCascades, { before: 1, after: 0, delta: -1 });
+    assert.deepEqual(delta.dualWriteHazards, { before: 1, after: 0, delta: -1 });
   });
 });

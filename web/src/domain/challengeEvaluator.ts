@@ -138,6 +138,12 @@ export function evaluateArchitectureChallenge(
   const hotShardAfter = countKind(currentFindings, "hot_shard_risk");
   const singleAzBefore = countKind(initialFindings, "single_az_exposure");
   const singleAzAfter = countKind(currentFindings, "single_az_exposure");
+  const retryStormBefore = countKind(initialFindings, "retry_storm_risk");
+  const retryStormAfter = countKind(currentFindings, "retry_storm_risk");
+  const timeoutCascadeBefore = countKind(initialFindings, "timeout_cascade");
+  const timeoutCascadeAfter = countKind(currentFindings, "timeout_cascade");
+  const dualWriteBefore = countKind(initialFindings, "dual_write_hazard");
+  const dualWriteAfter = countKind(currentFindings, "dual_write_hazard");
 
   const findingsDelta: Record<string, { before: number; after: number }> = {
     shared_db_table: {
@@ -167,6 +173,27 @@ export function evaluateArchitectureChallenge(
   }
   if (criteria.maxSingleAzExposure !== undefined || singleAzBefore > 0 || singleAzAfter > 0) {
     findingsDelta.single_az_exposure = { before: singleAzBefore, after: singleAzAfter };
+  }
+  if (
+    criteria.maxRetryStormRisks !== undefined ||
+    retryStormBefore > 0 ||
+    retryStormAfter > 0
+  ) {
+    findingsDelta.retry_storm_risk = { before: retryStormBefore, after: retryStormAfter };
+  }
+  if (
+    criteria.maxTimeoutCascades !== undefined ||
+    timeoutCascadeBefore > 0 ||
+    timeoutCascadeAfter > 0
+  ) {
+    findingsDelta.timeout_cascade = { before: timeoutCascadeBefore, after: timeoutCascadeAfter };
+  }
+  if (
+    criteria.maxDualWriteHazards !== undefined ||
+    dualWriteBefore > 0 ||
+    dualWriteAfter > 0
+  ) {
+    findingsDelta.dual_write_hazard = { before: dualWriteBefore, after: dualWriteAfter };
   }
   const checks: ChallengeCheckResult[] = [];
   let breakingPointRps: { before?: number; after?: number } | undefined;
@@ -255,6 +282,64 @@ export function evaluateArchitectureChallenge(
     });
   }
 
+  if (criteria.maxRetryStormRisks !== undefined) {
+    checks.push({
+      id: "maxRetryStormRisks",
+      label: "Retry Storm Risks",
+      passed: retryStormAfter <= criteria.maxRetryStormRisks,
+      actual: retryStormAfter,
+      expected: `<= ${criteria.maxRetryStormRisks}`,
+    });
+  }
+
+  if (criteria.maxTimeoutCascades !== undefined) {
+    checks.push({
+      id: "maxTimeoutCascades",
+      label: "Timeout Cascades",
+      passed: timeoutCascadeAfter <= criteria.maxTimeoutCascades,
+      actual: timeoutCascadeAfter,
+      expected: `<= ${criteria.maxTimeoutCascades}`,
+    });
+  }
+
+  if (criteria.maxDualWriteHazards !== undefined) {
+    checks.push({
+      id: "maxDualWriteHazards",
+      label: "Dual-Write Hazards",
+      passed: dualWriteAfter <= criteria.maxDualWriteHazards,
+      actual: dualWriteAfter,
+      expected: `<= ${criteria.maxDualWriteHazards}`,
+    });
+  }
+
+  if (criteria.requiredResiliencePolicies && criteria.requiredResiliencePolicies.length > 0) {
+    const edgeMetaEntries = Object.values(extractBoardEdgeMeta(board));
+    const policyLabels: Record<"circuitBreaker" | "rateLimit" | "retry" | "bulkhead", string> = {
+      circuitBreaker: "Required Circuit Breaker",
+      rateLimit: "Required Rate Limit",
+      retry: "Required Retry Policy",
+      bulkhead: "Required Bulkhead",
+    };
+    for (const policy of Array.from(new Set(criteria.requiredResiliencePolicies))) {
+      let count = 0;
+      for (const meta of edgeMetaEntries) {
+        const res = meta.resilience;
+        if (!res) continue;
+        if (policy === "circuitBreaker" && res.circuitBreaker?.enabled === true) count += 1;
+        else if (policy === "rateLimit" && res.rateLimit?.enabled === true) count += 1;
+        else if (policy === "retry" && res.retry !== undefined) count += 1;
+        else if (policy === "bulkhead" && res.bulkhead?.enabled === true) count += 1;
+      }
+      checks.push({
+        id: `requiredResilience:${policy}`,
+        label: policyLabels[policy],
+        passed: count >= 1,
+        actual: count,
+        expected: ">= 1",
+      });
+    }
+  }
+
   if (criteria.requiredNodes && criteria.requiredNodes.length > 0) {
     for (const req of criteria.requiredNodes) {
       const actual = countNodesByKind(currentTopo, board, req.kind);
@@ -340,6 +425,34 @@ export function evaluateArchitectureChallenge(
           passed: hasRoutedTraffic && report.maxP95LatencyMs <= st.maxP95LatencyMs,
           actual: hasRoutedTraffic ? actual : "no traffic",
           expected: `<= ${st.maxP95LatencyMs}`,
+        });
+      }
+
+      if (st.maxOpenCircuitBreakers !== undefined) {
+        const openCount = Object.values(report.edgeMetrics).filter(
+          (em) => em.circuitBreakerOpen === true
+        ).length;
+        checks.push({
+          id: "stressTestPass:maxOpenCircuitBreakers",
+          label: "Open Circuit Breakers",
+          passed: hasRoutedTraffic && openCount <= st.maxOpenCircuitBreakers,
+          actual: hasRoutedTraffic ? openCount : "no traffic",
+          expected: `<= ${st.maxOpenCircuitBreakers}`,
+        });
+      }
+
+      if (st.maxShedRps !== undefined) {
+        const totalShed = Object.values(report.edgeMetrics).reduce(
+          (sum, em) => sum + (em.shedRps ?? 0),
+          0
+        );
+        const roundedShed = Number(totalShed.toFixed(1));
+        checks.push({
+          id: "stressTestPass:maxShedRps",
+          label: "Total Shed RPS",
+          passed: hasRoutedTraffic && totalShed <= st.maxShedRps,
+          actual: hasRoutedTraffic ? roundedShed : "no traffic",
+          expected: `<= ${st.maxShedRps}`,
         });
       }
 

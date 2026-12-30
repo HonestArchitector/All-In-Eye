@@ -59,4 +59,14 @@ test("filterFindingsForNode and formatting helpers", () => {
   assert.equal(forB.length, 1);
   assert.equal(formatHeuristicKindLabel(forB[0].kind), "Shared DB Table");
   assert.equal(formatConfidencePercent(0.92), "92%");
+
+  // Wave 1 labels
+  assert.equal(formatHeuristicKindLabel("single_point_of_failure"), "Single Point of Failure");
+  assert.equal(formatHeuristicKindLabel("hot_shard_risk"), "Hot Shard Risk");
+  assert.equal(formatHeuristicKindLabel("single_az_exposure"), "Single-AZ Exposure");
+
+  // Wave 2 labels
+  assert.equal(formatHeuristicKindLabel("retry_storm_risk"), "Retry Storm Risk");
+  assert.equal(formatHeuristicKindLabel("timeout_cascade"), "Timeout Cascade");
+  assert.equal(formatHeuristicKindLabel("dual_write_hazard"), "Dual-Write Hazard");
 });

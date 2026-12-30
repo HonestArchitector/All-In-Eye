@@ -9,10 +9,11 @@ import {
 } from "./boardTemplates.ts";
 import { boardToTopology } from "./boardTopology.ts";
 import { analyzeClientHeuristics } from "./clientHeuristics.ts";
+import { sanitizeEdgeResiliencePolicy } from "./edgeResilience.ts";
 import type { DraftOverlay } from "./types.ts";
 
-test("all 7 board templates produce valid connected nodes and edges", () => {
-  assert.equal(BOARD_TEMPLATES.length, 7);
+test("all 9 board templates produce valid connected nodes and edges", () => {
+  assert.equal(BOARD_TEMPLATES.length, 9);
   for (const tpl of BOARD_TEMPLATES) {
     const built = tpl.build(80, 120, "t1");
     assert.ok(built.nodes.length >= 3, `${tpl.id} should have >=3 nodes`);
@@ -234,4 +235,113 @@ test("all built-in templates reserve roomy horizontal edge corridors and vertica
       }
     }
   }
+});
+
+test("Wave 2 resilience templates carry valid sanitized policies and zero resilience heuristic findings", () => {
+  const legacyIds = [
+    "service-pg-redis",
+    "transactional-outbox",
+    "api-gateway-bff",
+    "event-driven-saga",
+    "high-load-web",
+    "cqrs-search-olap",
+    "multi-az-failover",
+  ];
+  for (const id of legacyIds) {
+    const tpl = BOARD_TEMPLATES.find((t) => t.id === id)!;
+    assert.ok(tpl, `legacy template ${id} should exist`);
+    const built = tpl.build(80, 120, "leg");
+    const board: DraftOverlay = {
+      id: `b-${id}`,
+      name: id,
+      mode: "standalone",
+      removedEdges: [],
+      addedContainers: built.containers,
+      addedNodes: built.nodes,
+      addedEdges: built.edges,
+      notes: [],
+    };
+    const findings = analyzeClientHeuristics(boardToTopology(board), board);
+    assert.equal(
+      findings.filter((f) => f.kind === "retry_storm_risk").length,
+      0,
+      `${id} should have 0 retry_storm_risk findings`
+    );
+    assert.equal(
+      findings.filter((f) => f.kind === "timeout_cascade").length,
+      0,
+      `${id} should have 0 timeout_cascade findings`
+    );
+    assert.equal(
+      findings.filter((f) => f.kind === "dual_write_hazard").length,
+      0,
+      `${id} should have 0 dual_write_hazard findings`
+    );
+  }
+
+  const resilient3p = BOARD_TEMPLATES.find((t) => t.id === "resilient-third-party")!;
+  assert.ok(resilient3p, "resilient-third-party template should exist");
+  const built3p = resilient3p.build(80, 120, "r3p");
+  for (const e of built3p.edges) {
+    if (e.resilience) {
+      assert.deepEqual(sanitizeEdgeResiliencePolicy(e.resilience), e.resilience);
+    }
+  }
+  const board3p: DraftOverlay = {
+    id: "b-r3p",
+    name: "Resilient 3P",
+    mode: "standalone",
+    removedEdges: [],
+    addedContainers: built3p.containers,
+    addedNodes: built3p.nodes,
+    addedEdges: built3p.edges,
+    notes: [],
+  };
+  const findings3p = analyzeClientHeuristics(boardToTopology(board3p), board3p);
+  assert.equal(findings3p.filter((f) => f.kind === "retry_storm_risk").length, 0);
+  assert.equal(findings3p.filter((f) => f.kind === "timeout_cascade").length, 0);
+  assert.equal(findings3p.filter((f) => f.kind === "dual_write_hazard").length, 0);
+  assert.equal(findings3p.filter((f) => f.kind === "single_point_of_failure").length, 0);
+
+  const outboxCdc = BOARD_TEMPLATES.find((t) => t.id === "outbox-cdc-resilient")!;
+  assert.ok(outboxCdc, "outbox-cdc-resilient template should exist");
+  const builtOutbox = outboxCdc.build(80, 120, "obx");
+  for (const e of builtOutbox.edges) {
+    if (e.resilience) {
+      assert.deepEqual(sanitizeEdgeResiliencePolicy(e.resilience), e.resilience);
+    }
+  }
+  const boardOutbox: DraftOverlay = {
+    id: "b-outbox",
+    name: "Outbox CDC Resilient",
+    mode: "standalone",
+    removedEdges: [],
+    addedContainers: builtOutbox.containers,
+    addedNodes: builtOutbox.nodes,
+    addedEdges: builtOutbox.edges,
+    notes: [],
+  };
+  const findingsOutbox = analyzeClientHeuristics(boardToTopology(boardOutbox), boardOutbox);
+  assert.deepEqual(
+    findingsOutbox.filter((f) =>
+      [
+        "dual_write_hazard",
+        "shared_db_table",
+        "orphan_resource",
+        "distributed_cycle",
+        "retry_storm_risk",
+        "timeout_cascade",
+        "single_point_of_failure",
+        "hot_shard_risk",
+        "single_az_exposure",
+      ].includes(f.kind)
+    ),
+    []
+  );
+  // Existing board-agnostic detectors still emit high_blast_radius (for outbox_events and orders.events)
+  // and unowned_service (DraftNode has no owner field).
+  assert.deepEqual(
+    findingsOutbox.map((f) => f.kind).sort(),
+    ["high_blast_radius", "high_blast_radius", "unowned_service"]
+  );
 });

@@ -61,6 +61,12 @@ export function formatHeuristicKindLabel(kind: HeuristicKind): string {
       return "Hot Shard Risk";
     case "single_az_exposure":
       return "Single-AZ Exposure";
+    case "retry_storm_risk":
+      return "Retry Storm Risk";
+    case "timeout_cascade":
+      return "Timeout Cascade";
+    case "dual_write_hazard":
+      return "Dual-Write Hazard";
   }
 }
 

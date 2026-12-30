@@ -398,7 +398,10 @@ export type HeuristicKind =
   | "high_cross_team_coupling"
   | "single_point_of_failure"
   | "hot_shard_risk"
-  | "single_az_exposure";
+  | "single_az_exposure"
+  | "retry_storm_risk"
+  | "timeout_cascade"
+  | "dual_write_hazard";
 
 export type ConfidenceLevel = "high" | "medium" | "low";
 
@@ -871,6 +874,10 @@ export interface ArchitectureAcceptanceCriteria {
   maxSinglePointsOfFailure?: number;
   maxHotShardRisks?: number;
   maxSingleAzExposure?: number;
+  maxRetryStormRisks?: number;
+  maxTimeoutCascades?: number;
+  maxDualWriteHazards?: number;
+  requiredResiliencePolicies?: Array<"circuitBreaker" | "rateLimit" | "retry" | "bulkhead">;
   requiredNodes?: Array<{ kind: string; minCount: number }>;
   stressTestPass?: {
     scenarioId: string;
@@ -879,6 +886,8 @@ export interface ArchitectureAcceptanceCriteria {
     maxP95LatencyMs?: number;
     mustSurviveChaosNodeIds?: string[];
     mustSurviveChaosZones?: string[];
+    maxOpenCircuitBreakers?: number;
+    maxShedRps?: number;
   };
   // Phase 4 (Team Topologies)
   maxCrossTeamSharedDb?: number;

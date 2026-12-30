@@ -241,6 +241,9 @@ export interface HeuristicsDiffSummary {
   singlePointsOfFailure?: HeuristicsDiffMetric;
   hotShardRisks?: HeuristicsDiffMetric;
   singleAzExposure?: HeuristicsDiffMetric;
+  retryStormRisks?: HeuristicsDiffMetric;
+  timeoutCascades?: HeuristicsDiffMetric;
+  dualWriteHazards?: HeuristicsDiffMetric;
 }
 
 function makeMetric(before: number, after: number): HeuristicsDiffMetric {
@@ -304,6 +307,18 @@ export function computeHeuristicsDelta(
     singleAzExposure: makeMetric(
       countKind(baseFindings, "single_az_exposure"),
       countKind(targetFindings, "single_az_exposure")
+    ),
+    retryStormRisks: makeMetric(
+      countKind(baseFindings, "retry_storm_risk"),
+      countKind(targetFindings, "retry_storm_risk")
+    ),
+    timeoutCascades: makeMetric(
+      countKind(baseFindings, "timeout_cascade"),
+      countKind(targetFindings, "timeout_cascade")
+    ),
+    dualWriteHazards: makeMetric(
+      countKind(baseFindings, "dual_write_hazard"),
+      countKind(targetFindings, "dual_write_hazard")
     ),
   };
 }

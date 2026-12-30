@@ -1,5 +1,6 @@
 import { resolveNodeArchetype } from "./architecturePresets.ts";
 import {
+  extractBoardEdgeMeta,
   extractBoardNodeMeta,
   extractBoardSimProfiles,
   resolveProfile,
@@ -16,6 +17,7 @@ import type {
   Resource,
   Service,
   Source,
+  StressEdgeMeta,
   Topology,
 } from "./types.ts";
 
@@ -846,11 +848,647 @@ function detectSingleAzExposure(
   ];
 }
 
+const MAX_CHAIN_HOPS = 6;
+const MAX_CHAIN_VISITS = 10_000;
+const MAX_CHAIN_FINDINGS = 50;
+
+const WRITE_VERB_RE =
+  /\b(INSERT|UPDATE|DELETE|WRITE|UPSERT|SAVE|PUT|POST|CREATE|INDEX|MUTATE|SET|PUBLISH|PRODUCE|EMIT|SEND|APPEND|PERSIST|COMMIT|SYNC)\b/i;
+const READ_ONLY_VERB_RE =
+  /\b(SELECT|READ|QUERY|GET|FIND|SEARCH|FETCH|LOOKUP|SCAN|CONSUME|SUBSCRIBE|SUB|POLL|PULL|LISTEN)\b/i;
+
+interface ResolvedDirectedEdge {
+  edge: Edge;
+  from: string;
+  to: string;
+  isSync: boolean;
+  timeoutMs?: number;
+  resilience?: StressEdgeMeta["resilience"];
+}
+
+function resolveDirectedBoardEdges(
+  topo: Topology,
+  board: DraftOverlay
+): ResolvedDirectedEdge[] {
+  const edgeMeta = extractBoardEdgeMeta(board);
+  const out: ResolvedDirectedEdge[] = [];
+
+  for (const e of topo.edges) {
+    if (e.from === e.to) continue;
+    const meta = edgeMeta[e.id];
+    const isSync =
+      meta?.sync !== undefined
+        ? meta.sync
+        : e.kind !== "queue" && e.kind !== "replication";
+    const timeoutMs =
+      meta?.timeoutMs !== undefined && meta.timeoutMs > 0 ? meta.timeoutMs : undefined;
+    const resilience = meta?.resilience;
+
+    if (e.direction === "out" || e.direction === "both") {
+      out.push({ edge: e, from: e.from, to: e.to, isSync, timeoutMs, resilience });
+    }
+    if (e.direction === "in" || e.direction === "both") {
+      out.push({ edge: e, from: e.to, to: e.from, isSync, timeoutMs, resilience });
+    }
+  }
+
+  out.sort((a, b) => {
+    if (a.from !== b.from) return a.from.localeCompare(b.from);
+    if (a.to !== b.to) return a.to.localeCompare(b.to);
+    return a.edge.id.localeCompare(b.edge.id);
+  });
+
+  return out;
+}
+
+function detectRetryStormRisks(
+  topo: Topology,
+  board: DraftOverlay
+): HeuristicFinding[] {
+  const { nodeById } = collectEvaluableNodes(topo, board);
+  const nameOf = (id: string) => nodeById.get(id)?.name ?? id;
+
+  interface EligibleRetryEdge extends ResolvedDirectedEdge {
+    maxAttempts: number;
+    budgetFraction?: number;
+    factor: number;
+  }
+
+  const eligibleEdges: EligibleRetryEdge[] = [];
+  for (const de of resolveDirectedBoardEdges(topo, board)) {
+    if (!de.isSync) continue;
+    const retry = de.resilience?.retry;
+    if (!retry || retry.maxAttempts < 1) continue;
+    if (de.resilience?.circuitBreaker?.enabled === true) continue;
+    const factor =
+      1 +
+      (retry.budgetFraction !== undefined
+        ? Math.min(retry.maxAttempts, retry.budgetFraction)
+        : retry.maxAttempts);
+    eligibleEdges.push({
+      ...de,
+      maxAttempts: retry.maxAttempts,
+      budgetFraction: retry.budgetFraction,
+      factor,
+    });
+  }
+
+  if (eligibleEdges.length === 0) return [];
+
+  const adj = new Map<string, EligibleRetryEdge[]>();
+  const inDegree = new Map<string, number>();
+  const sourceNodeSet = new Set<string>();
+
+  for (const e of eligibleEdges) {
+    sourceNodeSet.add(e.from);
+    if (!inDegree.has(e.from)) inDegree.set(e.from, 0);
+    inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
+    const list = adj.get(e.from) ?? [];
+    list.push(e);
+    adj.set(e.from, list);
+  }
+
+  const sortedSources = Array.from(sourceNodeSet).sort((a, b) => a.localeCompare(b));
+  const zeroInSources = sortedSources.filter((id) => (inDegree.get(id) ?? 0) === 0);
+  const startOrder = [
+    ...zeroInSources,
+    ...sortedSources.filter((id) => (inDegree.get(id) ?? 0) > 0),
+  ];
+
+  const out: HeuristicFinding[] = [];
+  const seenChainKeys = new Set<string>();
+  const coveredEdgeIds = new Set<string>();
+  const visitedNodes = new Set<string>();
+  let visits = 0;
+
+  const emitChain = (pathNodes: string[], pathEdges: EligibleRetryEdge[], productFactor: number) => {
+    if (pathEdges.length < 2 || productFactor < 4) return;
+    if (out.length >= MAX_CHAIN_FINDINGS) return;
+
+    const edgeIds = Array.from(new Set(pathEdges.map((e) => e.edge.id))).sort((a, b) =>
+      a.localeCompare(b)
+    );
+    const key = edgeIds.join("|");
+    if (seenChainKeys.has(key)) return;
+    seenChainKeys.add(key);
+
+    for (const eid of edgeIds) coveredEdgeIds.add(eid);
+
+    const nodeIds = Array.from(new Set(pathNodes)).sort((a, b) => a.localeCompare(b));
+    const chainNames = pathNodes.map(nameOf).join(" → ");
+    const amp = Number(productFactor.toFixed(1));
+    const confidence = productFactor >= 6 ? 0.94 : 0.85;
+    const evidence = pathEdges.map((e) => {
+      const budgetDesc =
+        e.budgetFraction !== undefined
+          ? `, budget=${Math.round(e.budgetFraction * 100)}%`
+          : ", no budget cap";
+      return `${nameOf(e.from)} → ${nameOf(e.to)}: maxAttempts=${e.maxAttempts}${budgetDesc} (${Number(e.factor.toFixed(2))}x)`;
+    });
+
+    out.push({
+      id: `finding:retry_storm_risk:chain:${key}`,
+      kind: "retry_storm_risk",
+      title: `Nested Retry Storm Chain (${pathEdges.length} hops)`,
+      fact: `Retry chain ${chainNames} compounds downstream retries without a Circuit Breaker or tight retry budget, reaching ~${amp}x worst-case amplification.`,
+      confidence,
+      confidenceLevel: confidenceBucket(confidence),
+      evidence,
+      nodeIds,
+      edgeIds,
+    });
+  };
+
+  for (const start of startOrder) {
+    if (visits >= MAX_CHAIN_VISITS || out.length >= MAX_CHAIN_FINDINGS) break;
+    if ((inDegree.get(start) ?? 0) > 0 && visitedNodes.has(start)) continue;
+
+    const pathNodeSet = new Set<string>([start]);
+    const usedEdgeIds = new Set<string>();
+
+    const dfs = (
+      curr: string,
+      pathNodes: string[],
+      pathEdges: EligibleRetryEdge[],
+      productFactor: number
+    ) => {
+      if (visits >= MAX_CHAIN_VISITS || out.length >= MAX_CHAIN_FINDINGS) return;
+      visitedNodes.add(curr);
+
+      const neighbors = adj.get(curr) ?? [];
+      let extended = false;
+
+      if (pathEdges.length < MAX_CHAIN_HOPS) {
+        for (const e of neighbors) {
+          if (visits >= MAX_CHAIN_VISITS || out.length >= MAX_CHAIN_FINDINGS) return;
+          if (usedEdgeIds.has(e.edge.id)) continue;
+
+          if (e.to === start && pathEdges.length >= 1) {
+            visits += 1;
+            extended = true;
+            emitChain([...pathNodes, start], [...pathEdges, e], productFactor * e.factor);
+            continue;
+          }
+
+          if (pathNodeSet.has(e.to)) {
+            const cycleIdx = pathNodes.indexOf(e.to);
+            if (cycleIdx !== -1) {
+              visits += 1;
+              const cycleEdges = [...pathEdges.slice(cycleIdx), e];
+              if (cycleEdges.length >= 2) {
+                const cycleFactor = cycleEdges.reduce((acc, ce) => acc * ce.factor, 1);
+                if (cycleFactor >= 4) {
+                  emitChain([...pathNodes.slice(cycleIdx), e.to], cycleEdges, cycleFactor);
+                }
+              }
+            }
+            continue;
+          }
+          visits += 1;
+          extended = true;
+          pathNodeSet.add(e.to);
+          usedEdgeIds.add(e.edge.id);
+          dfs(e.to, [...pathNodes, e.to], [...pathEdges, e], productFactor * e.factor);
+          usedEdgeIds.delete(e.edge.id);
+          pathNodeSet.delete(e.to);
+        }
+      }
+
+      if (!extended) {
+        emitChain(pathNodes, pathEdges, productFactor);
+      }
+    };
+
+    dfs(start, [start], [], 1);
+  }
+
+  // Single-edge unbounded retry detection (unique underlying edges, sorted by edge.id).
+  const uniqueEligibleById = new Map<string, EligibleRetryEdge>();
+  for (const e of eligibleEdges) {
+    if (!uniqueEligibleById.has(e.edge.id)) {
+      uniqueEligibleById.set(e.edge.id, e);
+    }
+  }
+  const sortedUniqueIds = Array.from(uniqueEligibleById.keys()).sort((a, b) => a.localeCompare(b));
+
+  for (const eid of sortedUniqueIds) {
+    if (out.length >= MAX_CHAIN_FINDINGS) break;
+    if (coveredEdgeIds.has(eid)) continue;
+    const e = uniqueEligibleById.get(eid)!;
+    if (e.maxAttempts < 2) continue;
+    if (e.budgetFraction !== undefined && e.budgetFraction <= 0.3) continue;
+
+    const fromName = nameOf(e.from);
+    const toName = nameOf(e.to);
+    const confidence = e.maxAttempts >= 3 ? 0.9 : 0.8;
+    const budgetEvidence =
+      e.budgetFraction !== undefined
+        ? `Retry budget: ${Math.round(e.budgetFraction * 100)}% (> 30% threshold)`
+        : "Retry budget: unset (unbounded)";
+
+    out.push({
+      id: `finding:retry_storm_risk:edge:${eid}`,
+      kind: "retry_storm_risk",
+      title: `Unbounded Retry Risk: ${fromName} → ${toName}`,
+      fact: `${fromName} → ${toName} configures ${e.maxAttempts} retries without a Circuit Breaker or retry budget (<= 30%), risking up to ${e.maxAttempts + 1}x load amplification during downstream failures.`,
+      confidence,
+      confidenceLevel: confidenceBucket(confidence),
+      evidence: [
+        `Edge: ${fromName} → ${toName}`,
+        `maxAttempts: ${e.maxAttempts} (up to ${e.maxAttempts + 1}x total attempts)`,
+        budgetEvidence,
+        "Circuit Breaker: disabled",
+      ],
+      nodeIds: Array.from(new Set([e.from, e.to])).sort((a, b) => a.localeCompare(b)),
+      edgeIds: [eid],
+    });
+  }
+
+  return out;
+}
+
+function detectTimeoutCascades(
+  topo: Topology,
+  board: DraftOverlay
+): HeuristicFinding[] {
+  const { nodeById } = collectEvaluableNodes(topo, board);
+  const nameOf = (id: string) => nodeById.get(id)?.name ?? id;
+  const directedEdges = resolveDirectedBoardEdges(topo, board);
+
+  const out: HeuristicFinding[] = [];
+  const coveredEdgeIds = new Set<string>();
+
+  // Case 1 — Inverted / tight timeout hierarchy on sync pairs e1: A -> B, e2: B -> C.
+  const syncTimeoutOut = new Map<string, ResolvedDirectedEdge[]>();
+  const syncTimeoutEdges: ResolvedDirectedEdge[] = [];
+  for (const de of directedEdges) {
+    if (!de.isSync || de.timeoutMs === undefined) continue;
+    syncTimeoutEdges.push(de);
+    const list = syncTimeoutOut.get(de.from) ?? [];
+    list.push(de);
+    syncTimeoutOut.set(de.from, list);
+  }
+
+  const seenBudgetPairs = new Set<string>();
+  for (const e1 of syncTimeoutEdges) {
+    for (const e2 of syncTimeoutOut.get(e1.to) ?? []) {
+      if (e1.edge.id === e2.edge.id) continue;
+      if (out.length >= MAX_CHAIN_FINDINGS) break;
+      const pairKey = `${e1.edge.id}:${e2.edge.id}`;
+      if (seenBudgetPairs.has(pairKey)) continue;
+      seenBudgetPairs.add(pairKey);
+
+      const t1 = e1.timeoutMs!;
+      const t2 = e2.timeoutMs!;
+      const rawRetries = e2.resilience?.retry?.maxAttempts ?? 0;
+      const downstreamRetries = rawRetries > 0 ? rawRetries : 0;
+      const effectiveDownstreamTimeout = t2 * (1 + downstreamRetries);
+
+      if (t1 <= effectiveDownstreamTimeout) {
+        coveredEdgeIds.add(e1.edge.id);
+        coveredEdgeIds.add(e2.edge.id);
+        const aName = nameOf(e1.from);
+        const bName = nameOf(e1.to);
+        const cName = nameOf(e2.to);
+        const confidence = t1 < effectiveDownstreamTimeout ? 0.92 : 0.88;
+        const retrySuffix =
+          downstreamRetries > 0
+            ? ` (${t2}ms × ${1 + downstreamRetries} attempts with ${downstreamRetries} ${downstreamRetries === 1 ? "retry" : "retries"})`
+            : "";
+        out.push({
+          id: `finding:timeout_cascade:budget:${pairKey}`,
+          kind: "timeout_cascade",
+          title: `Inverted Timeout Budget: ${aName} → ${bName} → ${cName}`,
+          fact: `Upstream timeout ${t1}ms (${aName} → ${bName}) is <= effective downstream timeout ${effectiveDownstreamTimeout}ms (${bName} → ${cName})${retrySuffix}, so upstream times out before downstream finishes.`,
+          confidence,
+          confidenceLevel: confidenceBucket(confidence),
+          evidence: [
+            `Upstream ${aName} → ${bName}: timeoutMs=${t1}ms`,
+            `Downstream ${bName} → ${cName}: timeoutMs=${t2}ms, maxAttempts=${downstreamRetries}, effective=${effectiveDownstreamTimeout}ms`,
+          ],
+          nodeIds: Array.from(new Set([e1.from, e1.to, e2.to])).sort((a, b) =>
+            a.localeCompare(b)
+          ),
+          edgeIds: Array.from(new Set([e1.edge.id, e2.edge.id])).sort((a, b) =>
+            a.localeCompare(b)
+          ),
+        });
+      }
+    }
+  }
+
+  // Case 2a — Unprotected deep sync chain (>= 3 consecutive sync hops).
+  const isEntryOrEdgeCache = (id: string) => {
+    const arch = nodeById.get(id)?.archetype;
+    return arch === "entry" || arch === "edge_cache";
+  };
+
+  const unprotectedEdges = directedEdges.filter((de) => {
+    if (!de.isSync) return false;
+    if (de.timeoutMs !== undefined) return false;
+    if (de.resilience?.circuitBreaker?.enabled === true) return false;
+    if (isEntryOrEdgeCache(de.from) || isEntryOrEdgeCache(de.to)) return false;
+    return true;
+  });
+
+  if (unprotectedEdges.length > 0) {
+    const adj = new Map<string, ResolvedDirectedEdge[]>();
+    const inDegree = new Map<string, number>();
+    const sourceNodeSet = new Set<string>();
+
+    for (const e of unprotectedEdges) {
+      sourceNodeSet.add(e.from);
+      if (!inDegree.has(e.from)) inDegree.set(e.from, 0);
+      inDegree.set(e.to, (inDegree.get(e.to) ?? 0) + 1);
+      const list = adj.get(e.from) ?? [];
+      list.push(e);
+      adj.set(e.from, list);
+    }
+
+    const sortedSources = Array.from(sourceNodeSet).sort((a, b) => a.localeCompare(b));
+    const zeroInSources = sortedSources.filter((id) => (inDegree.get(id) ?? 0) === 0);
+    const startOrder = [
+      ...zeroInSources,
+      ...sortedSources.filter((id) => (inDegree.get(id) ?? 0) > 0),
+    ];
+
+    const seenChainKeys = new Set<string>();
+    const visitedNodes = new Set<string>();
+    let visits = 0;
+
+    const emitUnprotectedChain = (pathNodes: string[], pathEdges: ResolvedDirectedEdge[]) => {
+      if (pathEdges.length < 3 || out.length >= MAX_CHAIN_FINDINGS) return;
+      const edgeIds = Array.from(new Set(pathEdges.map((e) => e.edge.id))).sort((a, b) =>
+        a.localeCompare(b)
+      );
+      const key = edgeIds.join("|");
+      if (seenChainKeys.has(key)) return;
+      seenChainKeys.add(key);
+
+      for (const eid of edgeIds) coveredEdgeIds.add(eid);
+
+      const nodeIds = Array.from(new Set(pathNodes)).sort((a, b) => a.localeCompare(b));
+      const chainNames = pathNodes.map(nameOf);
+      const confidence = pathEdges.length >= 4 ? 0.88 : 0.82;
+
+      out.push({
+        id: `finding:timeout_cascade:chain:${key}`,
+        kind: "timeout_cascade",
+        title: `Unbounded Sync Call Chain (${pathEdges.length} hops)`,
+        fact: `${pathEdges.length} consecutive synchronous hops (${chainNames.join(" → ")}) have neither timeoutMs nor a Circuit Breaker, exposing callers to cascading latency stalls.`,
+        confidence,
+        confidenceLevel: confidenceBucket(confidence),
+        evidence: pathEdges.map(
+          (e) => `${nameOf(e.from)} → ${nameOf(e.to)}: sync, no timeoutMs, no Circuit Breaker`
+        ),
+        nodeIds,
+        edgeIds,
+      });
+    };
+
+    for (const start of startOrder) {
+      if (visits >= MAX_CHAIN_VISITS || out.length >= MAX_CHAIN_FINDINGS) break;
+      if ((inDegree.get(start) ?? 0) > 0 && visitedNodes.has(start)) continue;
+
+      const pathNodeSet = new Set<string>([start]);
+      const usedEdgeIds = new Set<string>();
+
+      const dfs = (
+        curr: string,
+        pathNodes: string[],
+        pathEdges: ResolvedDirectedEdge[]
+      ) => {
+        if (visits >= MAX_CHAIN_VISITS || out.length >= MAX_CHAIN_FINDINGS) return;
+        visitedNodes.add(curr);
+
+        const neighbors = adj.get(curr) ?? [];
+        let extended = false;
+
+        if (pathEdges.length < MAX_CHAIN_HOPS) {
+          for (const e of neighbors) {
+            if (visits >= MAX_CHAIN_VISITS || out.length >= MAX_CHAIN_FINDINGS) return;
+            if (usedEdgeIds.has(e.edge.id)) continue;
+
+            if (e.to === start && pathEdges.length >= 2) {
+              visits += 1;
+              extended = true;
+              emitUnprotectedChain([...pathNodes, start], [...pathEdges, e]);
+              continue;
+            }
+
+            if (pathNodeSet.has(e.to)) {
+              const cycleIdx = pathNodes.indexOf(e.to);
+              if (cycleIdx !== -1) {
+                visits += 1;
+                const cycleEdges = [...pathEdges.slice(cycleIdx), e];
+                if (cycleEdges.length >= 3) {
+                  emitUnprotectedChain([...pathNodes.slice(cycleIdx), e.to], cycleEdges);
+                } else if (cycleEdges.length === 2 && pathEdges.length + 1 >= 3) {
+                  extended = true;
+                  emitUnprotectedChain([...pathNodes, e.to], [...pathEdges, e]);
+                }
+              }
+              continue;
+            }
+            visits += 1;
+            extended = true;
+            pathNodeSet.add(e.to);
+            usedEdgeIds.add(e.edge.id);
+            dfs(e.to, [...pathNodes, e.to], [...pathEdges, e]);
+            usedEdgeIds.delete(e.edge.id);
+            pathNodeSet.delete(e.to);
+          }
+        }
+
+        if (!extended) {
+          emitUnprotectedChain(pathNodes, pathEdges);
+        }
+      };
+
+      dfs(start, [start], []);
+    }
+  }
+
+  // Case 2b — Unprotected sync call to external 3rd-party API.
+  const externalByEdgeId = new Map<string, ResolvedDirectedEdge>();
+  for (const de of directedEdges) {
+    if (!de.isSync) continue;
+    if (de.timeoutMs !== undefined) continue;
+    if (de.resilience?.circuitBreaker?.enabled === true) continue;
+    if (nodeById.get(de.to)?.presetId !== "external-api") continue;
+    if (!externalByEdgeId.has(de.edge.id)) {
+      externalByEdgeId.set(de.edge.id, de);
+    }
+  }
+
+  const sortedExternalIds = Array.from(externalByEdgeId.keys()).sort((a, b) =>
+    a.localeCompare(b)
+  );
+  for (const eid of sortedExternalIds) {
+    if (out.length >= MAX_CHAIN_FINDINGS) break;
+    if (coveredEdgeIds.has(eid)) continue;
+    const de = externalByEdgeId.get(eid)!;
+    const fromName = nameOf(de.from);
+    const toName = nameOf(de.to);
+    out.push({
+      id: `finding:timeout_cascade:external:${eid}`,
+      kind: "timeout_cascade",
+      title: `Unprotected External API Call: ${fromName} → ${toName}`,
+      fact: `Synchronous call from ${fromName} to external dependency ${toName} lacks both a timeoutMs limit and a Circuit Breaker.`,
+      confidence: 0.86,
+      confidenceLevel: confidenceBucket(0.86),
+      evidence: [
+        `Edge: ${fromName} → ${toName} (external-api)`,
+        "timeoutMs: unset",
+        "Circuit Breaker: disabled",
+      ],
+      nodeIds: Array.from(new Set([de.from, de.to])).sort((a, b) => a.localeCompare(b)),
+      edgeIds: [eid],
+    });
+  }
+
+  return out;
+}
+
+function detectDualWriteHazards(
+  topo: Topology,
+  containerMap: Map<string, Container>,
+  containerByResource: Map<string, Container>,
+  board: DraftOverlay
+): HeuristicFinding[] {
+  const { nodeById } = collectEvaluableNodes(topo, board);
+  const out: HeuristicFinding[] = [];
+
+  const sortedServices = [...topo.services].sort((a, b) => a.id.localeCompare(b.id));
+
+  for (const svc of sortedServices) {
+    const svcNode = nodeById.get(svc.id);
+    if (!svcNode || svcNode.archetype !== "compute") continue;
+
+    interface WriteTarget {
+      targetId: string;
+      targetName: string;
+      archetype: NodeArchetype;
+      domainKey: string;
+      edgeId: string;
+      explicit: boolean;
+      opsText: string;
+    }
+
+    const writes: WriteTarget[] = [];
+
+    for (const e of topo.edges) {
+      if (e.kind === "replication" || e.from === e.to) continue;
+
+      let targetId = "";
+      if (e.from === svc.id && (e.direction === "out" || e.direction === "both")) {
+        targetId = e.to;
+      } else if (e.to === svc.id && (e.direction === "in" || e.direction === "both")) {
+        targetId = e.from;
+      } else {
+        continue;
+      }
+
+      const targetNode = nodeById.get(targetId);
+      if (!targetNode) continue;
+      if (targetNode.archetype !== "datastore" && targetNode.archetype !== "broker") continue;
+      if (targetNode.presetId === "dlq") continue;
+      if (targetNode.profile.role === "replica") continue;
+
+      const cont = containerMap.get(targetId);
+      if (
+        cont &&
+        cont.resources.length > 0 &&
+        cont.resources.every((r) => nodeById.get(r.id)?.profile.role === "replica")
+      ) {
+        continue;
+      }
+
+      const opsText = (e.operations ?? []).join(" ").trim();
+      let isWrite: boolean;
+      let explicit: boolean;
+      if (opsText && WRITE_VERB_RE.test(opsText)) {
+        isWrite = true;
+        explicit = true;
+      } else if (opsText && READ_ONLY_VERB_RE.test(opsText)) {
+        isWrite = false;
+        explicit = false;
+      } else {
+        isWrite = true;
+        explicit = false;
+      }
+      if (!isWrite) continue;
+
+      const parentCont = containerByResource.get(targetId);
+      let domainKey: string;
+      if (parentCont) {
+        if (!parentCont.id.startsWith("draft:auto-container:")) {
+          domainKey = parentCont.id;
+        } else if (targetNode.archetype === "datastore") {
+          domainKey = targetId;
+        } else {
+          domainKey = parentCont.id;
+        }
+      } else {
+        domainKey = targetId;
+      }
+
+      writes.push({
+        targetId,
+        targetName: targetNode.name,
+        archetype: targetNode.archetype,
+        domainKey,
+        edgeId: e.id,
+        explicit,
+        opsText,
+      });
+    }
+
+    const domainKeys = new Set(writes.map((w) => w.domainKey));
+    if (domainKeys.size < 2) continue;
+
+    const hasDatastore = writes.some((w) => w.archetype === "datastore");
+    const hasBroker = writes.some((w) => w.archetype === "broker");
+    const allExplicit = writes.every((w) => w.explicit);
+    const confidence = (hasDatastore && hasBroker) || allExplicit ? 0.9 : 0.82;
+
+    const targetNames = Array.from(new Set(writes.map((w) => w.targetName))).sort((a, b) =>
+      a.localeCompare(b)
+    );
+    const nodeIds = Array.from(new Set([svc.id, ...writes.map((w) => w.targetId)])).sort(
+      (a, b) => a.localeCompare(b)
+    );
+    const edgeIds = Array.from(new Set(writes.map((w) => w.edgeId))).sort((a, b) =>
+      a.localeCompare(b)
+    );
+    const evidence = writes
+      .map((w) => {
+        const opDesc = w.opsText ? `op="${w.opsText}"` : "inferred write";
+        return `${svc.name} → ${w.targetName} (${w.archetype}, domain=${w.domainKey}, ${opDesc})`;
+      })
+      .sort((a, b) => a.localeCompare(b));
+
+    out.push({
+      id: `finding:dual_write_hazard:${svc.id}`,
+      kind: "dual_write_hazard",
+      title: `Dual-Write Hazard: ${svc.name}`,
+      fact: `${svc.name} writes directly to ${domainKeys.size} independent stateful targets (${targetNames.join(", ")}) without an outbox/CDC relay, risking partial updates and inconsistent state on failure.`,
+      confidence,
+      confidenceLevel: confidenceBucket(confidence),
+      evidence,
+      nodeIds,
+      edgeIds,
+    });
+  }
+
+  return out;
+}
+
 /**
  * Pure client-side structural heuristics mirroring backend AnalyzeHeuristics,
  * plus container-level blast radius detection for static Compose / Kubernetes maps.
  * When a DraftOverlay board is supplied, also runs System Design resilience detectors
- * (SPOF, hot shard skew, and single-AZ exposure).
+ * (SPOF, hot shard skew, single-AZ exposure, retry storm risk, timeout cascade, and dual-write hazard).
  */
 export function analyzeClientHeuristics(
   topology: Topology,
@@ -904,6 +1542,9 @@ export function analyzeClientHeuristics(
             containerByResource,
             board
           ),
+          ...detectRetryStormRisks(topology, board),
+          ...detectTimeoutCascades(topology, board),
+          ...detectDualWriteHazards(topology, containerMap, containerByResource, board),
         ]
       : []),
   ];

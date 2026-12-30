@@ -369,6 +369,269 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
       };
     },
   },
+  {
+    id: "resilient-third-party",
+    name: "Resilient 3rd-Party (RateLimit + CB + DLQ)",
+    description: "Gateway rate limiting, descending timeouts, circuit breaker with degraded fallback, bulkhead, and DLQ",
+    build: (x, y, s) => {
+      const clientId = `draft:client-${s}`;
+      const gwId = `draft:gw-${s}`;
+      const paySvcId = `draft:pay-svc-${s}`;
+      const extApiId = `draft:ext-api-${s}`;
+      const dlqId = `draft:dlq-${s}`;
+      return {
+        containers: [],
+        nodes: [
+          { id: clientId, name: "Client", kind: "service", presetId: "client", x, y: y + 64 },
+          {
+            id: gwId,
+            name: "API Gateway",
+            kind: "endpoint",
+            presetId: "api-gateway",
+            x: x + 304,
+            y: y + 64,
+            simProfile: { capacityRps: 4000, baseLatencyMs: 8, replicas: 2 },
+          },
+          {
+            id: paySvcId,
+            name: "Payment Service",
+            kind: "service",
+            x: x + 608,
+            y: y + 64,
+            simProfile: { capacityRps: 1000, baseLatencyMs: 18, replicas: 2 },
+          },
+          {
+            id: extApiId,
+            name: "External Payment API",
+            kind: "endpoint",
+            presetId: "external-api",
+            x: x + 912,
+            y,
+            simProfile: { capacityRps: 350, baseLatencyMs: 90, replicas: 2 },
+          },
+          {
+            id: dlqId,
+            name: "Payment DLQ",
+            kind: "queue",
+            presetId: "dlq",
+            x: x + 912,
+            y: y + 144,
+            simProfile: { capacityRps: 2000, baseLatencyMs: 10, replicas: 1 },
+          },
+        ],
+        edges: [
+          {
+            id: `draft:e1-${s}`,
+            from: clientId,
+            to: gwId,
+            kind: "http",
+            label: "HTTPS",
+            protocol: "HTTP",
+            sync: true,
+            timeoutMs: 2200,
+            resilience: { rateLimit: { enabled: true, maxRps: 1200 } },
+          },
+          {
+            id: `draft:e2-${s}`,
+            from: gwId,
+            to: paySvcId,
+            kind: "http",
+            label: "gRPC",
+            protocol: "gRPC",
+            sync: true,
+            timeoutMs: 900,
+            resilience: {
+              bulkhead: { enabled: true, maxConcurrent: 80 },
+              retry: { maxAttempts: 1, budgetFraction: 0.2 },
+            },
+          },
+          {
+            id: `draft:e3-${s}`,
+            from: paySvcId,
+            to: extApiId,
+            kind: "http",
+            label: "HTTPS",
+            protocol: "HTTP",
+            sync: true,
+            timeoutMs: 250,
+            resilience: {
+              circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "degraded_ok" },
+              rateLimit: { enabled: true, maxRps: 300 },
+              retry: { maxAttempts: 2, budgetFraction: 0.2 },
+              bulkhead: { enabled: true, maxConcurrent: 40 },
+            },
+          },
+          {
+            id: `draft:e4-${s}`,
+            from: paySvcId,
+            to: dlqId,
+            kind: "queue",
+            label: "fallback",
+            protocol: "AMQP",
+            sync: false,
+          },
+        ],
+      };
+    },
+  },
+  {
+    id: "outbox-cdc-resilient",
+    name: "Transactional Outbox + CDC (Zero Dual-Write)",
+    description: "Single-DB transactional outbox with CDC relay to Kafka and bounded consumer resilience",
+    build: (x, y, s) => {
+      const orderSvcId = `draft:order-svc-${s}`;
+      const pgContId = `draft:cont-pg-${s}`;
+      const ordersTblId = `draft:orders-tbl-${s}`;
+      const outboxTblId = `draft:outbox-tbl-${s}`;
+      const relayId = `draft:relay-${s}`;
+      const kafkaContId = `draft:cont-kafka-${s}`;
+      const topicId = `draft:topic-${s}`;
+      const billingId = `draft:billing-${s}`;
+      return {
+        containers: [
+          {
+            id: pgContId,
+            name: "PostgreSQL",
+            kind: "postgres",
+            x: x + 312,
+            y: y - 44,
+            w: 224,
+            h: 196,
+            simProfile: { capacityRps: 900, baseLatencyMs: 20, replicas: 2 },
+          },
+          {
+            id: kafkaContId,
+            name: "Kafka",
+            kind: "kafka",
+            x: x + 968,
+            y: y + 44,
+            w: 224,
+            h: 116,
+            simProfile: { capacityRps: 3000, baseLatencyMs: 8, replicas: 2 },
+          },
+        ],
+        nodes: [
+          {
+            id: orderSvcId,
+            name: "Order Service",
+            kind: "service",
+            x,
+            y: y + 36,
+            simProfile: { capacityRps: 1000, baseLatencyMs: 15, replicas: 2 },
+          },
+          {
+            id: ordersTblId,
+            name: "orders",
+            kind: "table",
+            containerId: pgContId,
+            x: x + 342,
+            y: y - 4,
+            simProfile: { capacityRps: 700, baseLatencyMs: 20, replicas: 2 },
+          },
+          {
+            id: outboxTblId,
+            name: "outbox_events",
+            kind: "table",
+            containerId: pgContId,
+            x: x + 342,
+            y: y + 84,
+            simProfile: { capacityRps: 700, baseLatencyMs: 18, replicas: 2 },
+          },
+          {
+            id: relayId,
+            name: "Outbox Relay (CDC)",
+            kind: "service",
+            presetId: "worker",
+            x: x + 656,
+            y: y + 84,
+            simProfile: { capacityRps: 1000, baseLatencyMs: 12, replicas: 2 },
+          },
+          {
+            id: topicId,
+            name: "orders.events",
+            kind: "topic",
+            containerId: kafkaContId,
+            x: x + 998,
+            y: y + 84,
+            simProfile: { capacityRps: 3000, baseLatencyMs: 8, replicas: 2 },
+          },
+          {
+            id: billingId,
+            name: "Billing Worker",
+            kind: "service",
+            presetId: "worker",
+            x: x + 1312,
+            y: y + 84,
+            simProfile: { capacityRps: 600, baseLatencyMs: 25, replicas: 2 },
+          },
+        ],
+        edges: [
+          {
+            id: `draft:e1-${s}`,
+            from: orderSvcId,
+            to: ordersTblId,
+            kind: "db",
+            label: "INSERT",
+            protocol: "PostgreSQL",
+            sync: true,
+            timeoutMs: 400,
+            resilience: {
+              bulkhead: { enabled: true, maxConcurrent: 60 },
+              retry: { maxAttempts: 0 },
+            },
+          },
+          {
+            id: `draft:e2-${s}`,
+            from: orderSvcId,
+            to: outboxTblId,
+            kind: "db",
+            label: "INSERT",
+            protocol: "PostgreSQL",
+            sync: true,
+            timeoutMs: 400,
+            resilience: {
+              retry: { maxAttempts: 0 },
+            },
+          },
+          {
+            id: `draft:e3-${s}`,
+            from: outboxTblId,
+            to: relayId,
+            kind: "db",
+            label: "SELECT",
+            protocol: "CDC",
+            direction: "out",
+            sync: false,
+          },
+          {
+            id: `draft:e4-${s}`,
+            from: relayId,
+            to: topicId,
+            kind: "queue",
+            label: "publish",
+            protocol: "Kafka",
+            sync: false,
+            resilience: {
+              retry: { maxAttempts: 2, budgetFraction: 0.2 },
+            },
+          },
+          {
+            id: `draft:e5-${s}`,
+            from: topicId,
+            to: billingId,
+            kind: "queue",
+            label: "consume",
+            protocol: "Kafka",
+            sync: false,
+            resilience: {
+              rateLimit: { enabled: true, maxRps: 500 },
+              bulkhead: { enabled: true, maxConcurrent: 50 },
+            },
+          },
+        ],
+      };
+    },
+  },
 ];
 
 /**

@@ -774,4 +774,418 @@ describe("evaluateArchitectureChallenge", () => {
     assert.equal(res.checks.find((c) => c.id === "stressTestPass:chaosZone:AZ-1")?.passed, true);
     assert.equal(res.checks.find((c) => c.id === "stressTestPass:chaosZone:AZ-2")?.passed, true);
   });
+
+  it("evaluates Wave 2 heuristic limits and requiredResiliencePolicies", () => {
+    const riskyBoard = makeBoard({
+      addedContainers: [
+        { id: "c:pg", name: "PG", kind: "postgres", x: 300, y: 0, w: 220, h: 120 },
+        { id: "c:kafka", name: "Kafka", kind: "kafka", x: 300, y: 160, w: 220, h: 120 },
+      ],
+      addedNodes: [
+        { id: "s:gw", name: "Gateway", kind: "service", presetId: "api-gateway", x: 0, y: 0 },
+        { id: "s:ord", name: "Orders", kind: "service", x: 200, y: 0 },
+        { id: "t:ord", name: "orders", kind: "table", containerId: "c:pg", x: 340, y: 40 },
+        { id: "q:ev", name: "orders.events", kind: "topic", containerId: "c:kafka", x: 340, y: 200 },
+      ],
+      addedEdges: [
+        {
+          id: "e1",
+          from: "s:gw",
+          to: "s:ord",
+          kind: "http",
+          direction: "out",
+          sync: true,
+          timeoutMs: 200,
+          resilience: { retry: { maxAttempts: 2 } },
+        },
+        {
+          id: "e2",
+          from: "s:ord",
+          to: "t:ord",
+          kind: "db",
+          label: "INSERT",
+          direction: "out",
+          sync: true,
+          timeoutMs: 500,
+        },
+        {
+          id: "e3",
+          from: "s:ord",
+          to: "q:ev",
+          kind: "queue",
+          label: "publish",
+          direction: "out",
+          sync: false,
+        },
+      ],
+    });
+
+    const hardenedBoard = makeBoard({
+      addedContainers: [
+        { id: "c:pg", name: "PG", kind: "postgres", x: 300, y: 0, w: 220, h: 120 },
+        { id: "c:kafka", name: "Kafka", kind: "kafka", x: 640, y: 120, w: 220, h: 120 },
+      ],
+      addedNodes: [
+        { id: "s:gw", name: "Gateway", kind: "service", presetId: "api-gateway", x: 0, y: 0 },
+        { id: "s:ord", name: "Orders", kind: "service", x: 200, y: 0 },
+        { id: "t:ord", name: "orders", kind: "table", containerId: "c:pg", x: 340, y: 40 },
+        { id: "t:outbox", name: "outbox", kind: "table", containerId: "c:pg", x: 340, y: 90 },
+        { id: "s:relay", name: "Relay", kind: "service", presetId: "worker", x: 500, y: 90 },
+        { id: "q:ev", name: "orders.events", kind: "topic", containerId: "c:kafka", x: 680, y: 160 },
+      ],
+      addedEdges: [
+        {
+          id: "e1",
+          from: "s:gw",
+          to: "s:ord",
+          kind: "http",
+          direction: "out",
+          sync: true,
+          timeoutMs: 1200,
+          resilience: {
+            circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "fail_fast" },
+            rateLimit: { enabled: true, maxRps: 1000 },
+            bulkhead: { enabled: true, maxConcurrent: 60 },
+            retry: { maxAttempts: 1, budgetFraction: 0.2 },
+          },
+        },
+        {
+          id: "e2",
+          from: "s:ord",
+          to: "t:ord",
+          kind: "db",
+          label: "INSERT",
+          direction: "out",
+          sync: true,
+          timeoutMs: 400,
+        },
+        {
+          id: "e3",
+          from: "s:ord",
+          to: "t:outbox",
+          kind: "db",
+          label: "INSERT",
+          direction: "out",
+          sync: true,
+          timeoutMs: 400,
+        },
+        {
+          id: "e4",
+          from: "t:outbox",
+          to: "s:relay",
+          kind: "db",
+          label: "SELECT",
+          direction: "out",
+          sync: false,
+        },
+        {
+          id: "e5",
+          from: "s:relay",
+          to: "q:ev",
+          kind: "queue",
+          label: "publish",
+          direction: "out",
+          sync: false,
+        },
+      ],
+    });
+
+    const challenge: ArchitectureChallenge = {
+      id: "ch-wave2-heuristics",
+      title: "Harden Wave 2 Resilience",
+      description: "Eliminate retry storm, timeout cascade, and dual-write risks with full policy coverage.",
+      mode: "refactor",
+      initialBoard: riskyBoard,
+      acceptanceCriteria: {
+        maxRetryStormRisks: 0,
+        maxTimeoutCascades: 0,
+        maxDualWriteHazards: 0,
+        requiredResiliencePolicies: ["circuitBreaker", "rateLimit", "bulkhead", "retry"],
+      },
+      hints: ["Add CB, RL, bulkhead, bounded retry, descending timeouts, and transactional outbox."],
+    };
+
+    const failRes = evaluateArchitectureChallenge(riskyBoard, challenge);
+    assert.equal(failRes.passed, false);
+    assert.equal(failRes.findingsDelta?.retry_storm_risk?.after, 1);
+    assert.equal(failRes.findingsDelta?.timeout_cascade?.after, 1);
+    assert.equal(failRes.findingsDelta?.dual_write_hazard?.after, 1);
+    assert.equal(failRes.checks.find((c) => c.id === "requiredResilience:circuitBreaker")?.passed, false);
+    assert.equal(failRes.checks.find((c) => c.id === "requiredResilience:rateLimit")?.passed, false);
+    assert.equal(failRes.checks.find((c) => c.id === "requiredResilience:bulkhead")?.passed, false);
+    assert.equal(failRes.checks.find((c) => c.id === "requiredResilience:retry")?.passed, true);
+
+    const passRes = evaluateArchitectureChallenge(hardenedBoard, challenge);
+    assert.equal(passRes.passed, true, JSON.stringify(passRes.checks));
+    assert.equal(passRes.findingsDelta?.retry_storm_risk?.after, 0);
+    assert.equal(passRes.findingsDelta?.timeout_cascade?.after, 0);
+    assert.equal(passRes.findingsDelta?.dual_write_hazard?.after, 0);
+  });
+
+  it("enforces maxOpenCircuitBreakers and maxShedRps anti-cheat checks in stressTestPass", () => {
+    const scenario: StressScenario = {
+      id: "resilience-load",
+      name: "Load Check",
+      description: "Verify traffic flows without tripping CB or shedding RPS.",
+      kind: "entry_spike",
+      entryNodeIds: ["s:gw"],
+      targetRps: 500,
+      readWriteRatio: 0.8,
+      coldStart: false,
+      retryStormEnabled: false,
+      chaos: { killedNodeIds: [], latencySpikeNodeIds: {} },
+    };
+
+    const overloadedBoard = makeBoard({
+      addedNodes: [
+        {
+          id: "s:gw",
+          name: "Gateway",
+          kind: "service",
+          x: 0,
+          y: 0,
+          simProfile: { capacityRps: 2000, baseLatencyMs: 5, replicas: 2 },
+        },
+        {
+          id: "s:api",
+          name: "API",
+          kind: "service",
+          x: 300,
+          y: 0,
+          simProfile: { capacityRps: 150, baseLatencyMs: 20, replicas: 1 },
+        },
+      ],
+      addedEdges: [
+        {
+          id: "e1",
+          from: "s:gw",
+          to: "s:api",
+          kind: "http",
+          direction: "out",
+          sync: true,
+          resilience: {
+            circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "degraded_ok" },
+            rateLimit: { enabled: true, maxRps: 300 },
+          },
+        },
+      ],
+    });
+
+    const scaledBoard = makeBoard({
+      addedNodes: [
+        {
+          id: "s:gw",
+          name: "Gateway",
+          kind: "service",
+          x: 0,
+          y: 0,
+          simProfile: { capacityRps: 2000, baseLatencyMs: 5, replicas: 2 },
+        },
+        {
+          id: "s:api",
+          name: "API",
+          kind: "service",
+          x: 300,
+          y: 0,
+          simProfile: { capacityRps: 1000, baseLatencyMs: 20, replicas: 2 },
+        },
+      ],
+      addedEdges: [
+        {
+          id: "e1",
+          from: "s:gw",
+          to: "s:api",
+          kind: "http",
+          direction: "out",
+          sync: true,
+          resilience: {
+            circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "degraded_ok" },
+            rateLimit: { enabled: true, maxRps: 1000 },
+          },
+        },
+      ],
+    });
+
+    const challenge: ArchitectureChallenge = {
+      id: "ch-no-open-cb-no-shed",
+      title: "Zero Open CB / Zero Shed RPS",
+      description: "Scale cleanly so neither CB opens nor rate limit drops requests.",
+      mode: "stress-fix",
+      initialBoard: overloadedBoard,
+      stressScenarios: [scenario],
+      acceptanceCriteria: {
+        stressTestPass: {
+          scenarioId: "resilience-load",
+          maxErrorRatePercent: 5,
+          maxOpenCircuitBreakers: 0,
+          maxShedRps: 0,
+        },
+      },
+      hints: ["Scale API capacity and raise rate limit above 500 RPS."],
+    };
+
+    const failRes = evaluateArchitectureChallenge(overloadedBoard, challenge);
+    assert.equal(failRes.passed, false);
+    assert.equal(failRes.checks.find((c) => c.id === "stressTestPass:maxShedRps")?.passed, false);
+    assert.ok(
+      Number(failRes.checks.find((c) => c.id === "stressTestPass:maxShedRps")?.actual) > 0
+    );
+
+    // Also test CB open specifically without rate limit capping it below API capacity
+    const cbOpenOnlyBoard = makeBoard({
+      addedNodes: [
+        {
+          id: "s:gw",
+          name: "Gateway",
+          kind: "service",
+          x: 0,
+          y: 0,
+          simProfile: { capacityRps: 2000, baseLatencyMs: 5, replicas: 2 },
+        },
+        {
+          id: "s:api",
+          name: "API",
+          kind: "service",
+          x: 300,
+          y: 0,
+          simProfile: { capacityRps: 100, baseLatencyMs: 20, replicas: 1 },
+        },
+      ],
+      addedEdges: [
+        {
+          id: "e1",
+          from: "s:gw",
+          to: "s:api",
+          kind: "http",
+          direction: "out",
+          sync: true,
+          resilience: {
+            circuitBreaker: { enabled: true, errorThresholdPercent: 25, fallback: "degraded_ok" },
+          },
+        },
+      ],
+    });
+    const cbFailRes = evaluateArchitectureChallenge(cbOpenOnlyBoard, challenge);
+    assert.equal(cbFailRes.passed, false);
+    assert.equal(
+      cbFailRes.checks.find((c) => c.id === "stressTestPass:maxOpenCircuitBreakers")?.passed,
+      false
+    );
+
+    const passRes = evaluateArchitectureChallenge(scaledBoard, challenge);
+    assert.equal(passRes.passed, true, JSON.stringify(passRes.checks));
+    assert.equal(passRes.checks.find((c) => c.id === "stressTestPass:maxOpenCircuitBreakers")?.actual, 0);
+    assert.equal(passRes.checks.find((c) => c.id === "stressTestPass:maxShedRps")?.actual, 0);
+  });
+
+  it("resilient-third-party template survives External Payment API kill and passes healthy load checks", () => {
+    const tpl = BOARD_TEMPLATES.find((t) => t.id === "resilient-third-party")!;
+    assert.ok(tpl, "resilient-third-party template should exist");
+    const built = tpl.build(80, 80, "w2");
+    const extApi = built.nodes.find((n) => n.presetId === "external-api")!;
+    const board = makeBoard({
+      addedContainers: built.containers,
+      addedNodes: built.nodes,
+      addedEdges: built.edges,
+    });
+
+    const healthyScenario: StressScenario = {
+      id: "r3p-healthy",
+      name: "Healthy 200 RPS",
+      description: "Normal load against payment flow",
+      kind: "entry_spike",
+      entryNodeIds: [],
+      targetRps: 200,
+      readWriteRatio: 0.8,
+      coldStart: false,
+      retryStormEnabled: false,
+      chaos: { killedNodeIds: [], latencySpikeNodeIds: {} },
+    };
+
+    const chaosChallenge: ArchitectureChallenge = {
+      id: "ch-r3p-chaos",
+      title: "Survive External Payment API Outage",
+      description: "CB degraded_ok protects callers when External Payment API is killed.",
+      mode: "stress-fix",
+      initialBoard: board,
+      stressScenarios: [healthyScenario],
+      acceptanceCriteria: {
+        stressTestPass: {
+          scenarioId: "r3p-healthy",
+          maxErrorRatePercent: 5,
+          mustSurviveChaosNodeIds: [extApi.id],
+        },
+      },
+      hints: [],
+    };
+    const chaosRes = evaluateArchitectureChallenge(board, chaosChallenge);
+    assert.equal(
+      chaosRes.checks.find((c) => c.id === `stressTestPass:chaos:${extApi.id}`)?.passed,
+      true,
+      JSON.stringify(chaosRes.checks)
+    );
+
+    const healthyChallenge: ArchitectureChallenge = {
+      id: "ch-r3p-healthy",
+      title: "Healthy 200 RPS Resilience Check",
+      description: "At 200 RPS no CB opens and no RPS is shed.",
+      mode: "stress-fix",
+      initialBoard: board,
+      stressScenarios: [healthyScenario],
+      acceptanceCriteria: {
+        stressTestPass: {
+          scenarioId: "r3p-healthy",
+          maxErrorRatePercent: 5,
+          maxOpenCircuitBreakers: 0,
+          maxShedRps: 0,
+        },
+      },
+      hints: [],
+    };
+    const healthyRes = evaluateArchitectureChallenge(board, healthyChallenge);
+    assert.equal(healthyRes.passed, true, JSON.stringify(healthyRes.checks));
+  });
+
+  it("deduplicates duplicate requiredResiliencePolicies entries so check IDs are unique", () => {
+    const board = makeBoard({
+      addedNodes: [
+        { id: "s:a", name: "A", kind: "service", x: 0, y: 0 },
+        { id: "s:b", name: "B", kind: "service", x: 200, y: 0 },
+      ],
+      addedEdges: [
+        {
+          id: "e1",
+          from: "s:a",
+          to: "s:b",
+          kind: "http",
+          direction: "out",
+          resilience: {
+            retry: { maxAttempts: 1, budgetFraction: 0.2 },
+            circuitBreaker: { enabled: true },
+          },
+        },
+      ],
+    });
+
+    const challenge: ArchitectureChallenge = {
+      id: "ch-dedup-policies",
+      title: "Deduplicate Required Policies",
+      description: "Duplicate policy entries should produce unique checks.",
+      mode: "design",
+      initialBoard: board,
+      acceptanceCriteria: {
+        requiredResiliencePolicies: ["retry", "retry", "circuitBreaker"],
+      },
+      hints: [],
+    };
+
+    const res = evaluateArchitectureChallenge(board, challenge);
+    assert.equal(res.passed, true);
+    const policyChecks = res.checks.filter((c) => c.id.startsWith("requiredResilience:"));
+    assert.equal(policyChecks.length, 2);
+    assert.deepEqual(
+      policyChecks.map((c) => c.id),
+      ["requiredResilience:retry", "requiredResilience:circuitBreaker"]
+    );
+  });
 });
