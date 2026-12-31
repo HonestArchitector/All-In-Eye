@@ -5,7 +5,7 @@ All notable changes to **All In Eye (AINE)** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.3.0] - 2026-12-30
+## [1.3.0] - 2026-12-31
 
 ### Wave 0 — Structural Refactoring & Test Foundations
 - **Modularized CSS & canvas helpers:** Split monolithic `web/src/styles.css` into focused stylesheets (`web/src/styles/changes.css`, `dropzone.css`, `modals.css`, `team-topologies.css`) and extracted `canvasGeometry.ts`, `stressOverlay.tsx`, `stressProfiles.ts`, and `stressBaseline.ts`.
@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Viewport & Layout Visual QA Fixes:** Clamped `T` Templates popover to the viewport, widened `P` Components popover (`min(468px, calc(100vw - 384px))` when shifted) so zero labels truncate, introduced non-overlapping Stress panel bounds (`--stress-left` / `--stress-right`), switched numeric inputs to `step={1}` with draft-commit on blur/Enter, offset compact node badges cleanly, added inline `Auto-swept` hint during Ramp-Up, ellipsized long names in `Chaos: Kill Node`, kept the `Regressed` baseline comparison strip single-line, and refreshed Dark-theme showcase screenshots (`blank-board-authoring.png`, `stress-test-mode.png`).
 - **Backend Error Logging & `go.mod` Hygiene:** Logged revision-conflict fetch and version-snapshot write failures in `backend/internal/api/server.go` instead of silently discarding them, and promoted `github.com/lib/pq` to a direct `require` in `backend/go.mod`.
 - **Packaging Note:** Kept the core strictly Zero-AI (no `AI Brief` UI buttons; `aine-mcp` and `Iris` remain optional) and preserved `packages/lab-kit` under Private Dual-License / AGPL-3.0 (`"private": true`, `"license": "SEE LICENSE IN LICENSE"`).
+
+### Template-First Onboarding & Empty Boards
+- **Template-first empty app onboarding (`web/src/App.tsx`):** Opening AINE without a live system connected now surfaces **4 featured starter templates** (`Microservice + PG + Redis`, `High-Load Web (CDN + LB + Read Replica)`, `Resilient 3rd-Party (RateLimit + CB + DLQ)`, `Transactional Outbox + CDC (Zero Dual-Write)`) first in a 2×2 `.onboarding-template-grid` with concise capability tags and a `Show all 9 templates` / `Show fewer templates` toggle (symmetrical full-width span on the 9th card via `.onboarding-template-card:last-child:nth-child(odd)`), launching a populated standalone board in 1 click ahead of connect/import/`+ Blank Board` actions.
+- **Template-first empty standalone boards (`web/src/components/AtlasCanvas.tsx`):** Empty standalone boards (`.board-empty-onboarding.board-empty-onboarding--templates`) also present the 4 featured starter templates first when `onInsertTemplate` is provided and palette restrictions are unset (`!allowedPalette`), while keeping restricted lab challenges locked to their allowed palette (`allowedPalette`).
+- **Deterministic template helpers (`web/src/domain/boardTemplates.ts`, `web/src/hooks/useBoardState.ts`, `web/src/lab-kit/index.ts`):** Added `FEATURED_STARTER_TEMPLATE_IDS`, `getFeaturedStarterTemplates()`, and `buildBoardFromTemplate()` (with optional `tags` populated across all 9 `BOARD_TEMPLATES`), exported from `@all-in-eye/lab-kit`, plus `useBoardState.handleCreateBoardFromTemplate()`.
 
 ## [1.2.0] - 2026-12-30
 

@@ -1,6 +1,6 @@
 {
   "name": "@all-in-eye/lab-kit",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Private embeddable architecture workbench, deterministic stress-test engine, and service drilldown kit from All-In-Eye.",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",

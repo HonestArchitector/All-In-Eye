@@ -8,7 +8,7 @@ import {
   resolveReparentOnDrop,
   resolveTeamMembersInRect,
 } from "../domain/boardInteractions";
-import { snapToGrid } from "../domain/boardTemplates";
+import { getFeaturedStarterTemplates, snapToGrid } from "../domain/boardTemplates";
 import { clampPinCoords, isValidPinCoords } from "../domain/collaboration";
 import type { DiffStatus } from "../domain/diff";
 import { domainNameFromNodeId, isCollapsedDomainNodeId } from "../domain/domains";
@@ -2354,66 +2354,156 @@ export const AtlasCanvas: React.FC<AtlasCanvasProps> = React.memo(({
         layout.services.length === 0 &&
         layout.containers.length === 0 &&
         draft.addedNodes.length === 0 &&
-        (draft.addedContainers?.length ?? 0) === 0 && (
-          <div className="board-empty-onboarding" role="region" aria-label="Empty board quick start">
-            <h3>Empty Architecture Board</h3>
-            <p>Double-click the canvas or pick a quick action to start designing:</p>
-            <div className="board-empty-actions">
-              {(!allowedPalette || allowedPalette.includes("service")) && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-accent"
-                  onClick={() => onAddDraftNodeAt?.("New Service", "service", 320, 220)}
-                >
-                  + Add Service
-                </button>
-              )}
-              {getFilteredPresetGroups(allowedPalette).length > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    setTemplatesOpen(false);
-                    setPresetsOpen(true);
-                  }}
-                >
-                  Components (P)
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setPresetsOpen(false);
-                  setTemplatesOpen(true);
-                }}
+        (draft.addedContainers?.length ?? 0) === 0 && (() => {
+          const showStarterTemplates = Boolean(onInsertTemplate) && !allowedPalette;
+          if (showStarterTemplates) {
+            return (
+              <div
+                className="board-empty-onboarding board-empty-onboarding--templates"
+                role="region"
+                aria-label="Start your architecture board"
               >
-                Pattern Templates (T)
-              </button>
-              {onImportBoardJson && (
+                <h3>Start Your Architecture Board</h3>
+                <p>Pick a starter template to get moving right away, or build from scratch:</p>
+                <div className="board-empty-template-grid">
+                  {getFeaturedStarterTemplates().map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      className="board-empty-template-card"
+                      onClick={() => onInsertTemplate?.(tpl.id)}
+                    >
+                      <span className="board-empty-template-title">{tpl.name}</span>
+                      <span className="board-empty-template-desc">{tpl.description}</span>
+                      {tpl.tags && tpl.tags.length > 0 && (
+                        <span className="board-empty-template-tags">
+                          {tpl.tags.map((tag) => (
+                            <span key={tag} className="board-empty-template-tag">
+                              {tag}
+                            </span>
+                          ))}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+                <div className="board-empty-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setPresetsOpen(false);
+                      setTemplatesOpen(true);
+                    }}
+                  >
+                    All Templates (T)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => onAddDraftNodeAt?.("New Service", "service", 320, 220)}
+                  >
+                    + Add Service
+                  </button>
+                  {getFilteredPresetGroups(allowedPalette).length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setTemplatesOpen(false);
+                        setPresetsOpen(true);
+                      }}
+                    >
+                      Components (P)
+                    </button>
+                  )}
+                  {onImportBoardJson && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        const input = document.createElement("input");
+                        input.type = "file";
+                        input.accept = ".json,application/json";
+                        input.onchange = async () => {
+                          const f = input.files?.[0];
+                          if (f && f.size <= 2 * 1024 * 1024) {
+                            const txt = await f.text();
+                            onImportBoardJson(txt);
+                          }
+                        };
+                        input.click();
+                      }}
+                    >
+                      Import Board (.json)
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <div className="board-empty-onboarding" role="region" aria-label="Empty board quick start">
+              <h3>Empty Architecture Board</h3>
+              <p>Double-click the canvas or pick a quick action to start designing:</p>
+              <div className="board-empty-actions">
+                {(!allowedPalette || allowedPalette.includes("service")) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-accent"
+                    onClick={() => onAddDraftNodeAt?.("New Service", "service", 320, 220)}
+                  >
+                    + Add Service
+                  </button>
+                )}
+                {getFilteredPresetGroups(allowedPalette).length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setTemplatesOpen(false);
+                      setPresetsOpen(true);
+                    }}
+                  >
+                    Components (P)
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-sm"
                   onClick={() => {
-                    const input = document.createElement("input");
-                    input.type = "file";
-                    input.accept = ".json,application/json";
-                    input.onchange = async () => {
-                      const f = input.files?.[0];
-                      if (f && f.size <= 2 * 1024 * 1024) {
-                        const txt = await f.text();
-                        onImportBoardJson(txt);
-                      }
-                    };
-                    input.click();
+                    setPresetsOpen(false);
+                    setTemplatesOpen(true);
                   }}
                 >
-                  Import Board (.json)
+                  Pattern Templates (T)
                 </button>
-              )}
+                {onImportBoardJson && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      const input = document.createElement("input");
+                      input.type = "file";
+                      input.accept = ".json,application/json";
+                      input.onchange = async () => {
+                        const f = input.files?.[0];
+                        if (f && f.size <= 2 * 1024 * 1024) {
+                          const txt = await f.text();
+                          onImportBoardJson(txt);
+                        }
+                      };
+                      input.click();
+                    }}
+                  >
+                    Import Board (.json)
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
       <svg
         ref={svgRef}

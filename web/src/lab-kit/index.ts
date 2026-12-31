@@ -66,6 +66,9 @@ export {
 } from "../domain/architecturePresets";
 export {
   BOARD_TEMPLATES,
+  buildBoardFromTemplate,
+  FEATURED_STARTER_TEMPLATE_IDS,
+  getFeaturedStarterTemplates,
   type BoardTemplate,
 } from "../domain/boardTemplates";
 export {

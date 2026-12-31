@@ -16,6 +16,7 @@ import { createDraftNodeFromPreset } from "../domain/architecturePresets";
 import {
   autoLayoutDraftOverlay,
   BOARD_TEMPLATES,
+  buildBoardFromTemplate,
   findTemplateInsertOrigin,
   inferDraftEdgeMeta,
 } from "../domain/boardTemplates";
@@ -400,6 +401,35 @@ export function useBoardState({
       showToast(`Created blank board locally: ${newBoard.name}`);
     }
   }, [onClearDiff, onClearFocus, onClearSelection, readOnly, showToast]);
+
+  const handleCreateBoardFromTemplate = useCallback(
+    async (templateId: string) => {
+      if (readOnly) return;
+      const now = Date.now();
+      const newBoard = buildBoardFromTemplate(templateId, {
+        boardId: `board-${now}`,
+        suffix: String(now).slice(-5),
+      });
+      if (!newBoard) return;
+      const nextBoards = [...boardsRef.current, newBoard];
+      boardsRef.current = nextBoards;
+      setBoards(nextBoards);
+      setActiveBoardId(newBoard.id);
+      onClearDiff();
+      onClearFocus();
+      onClearSelection();
+      try {
+        const saved = await atlasApi.saveDraft(newBoard);
+        upsertLocalBoard(saved);
+        setBoards((prev) => prev.map((b) => (b.id === newBoard.id ? saved : b)));
+        showToast(`Started from template: ${saved.name}`);
+      } catch {
+        upsertLocalBoard(newBoard);
+        showToast(`Started locally from template: ${newBoard.name}`);
+      }
+    },
+    [onClearDiff, onClearFocus, onClearSelection, readOnly, showToast]
+  );
 
   const handleDuplicateLive = useCallback(async () => {
     if (readOnly) return;
@@ -1261,6 +1291,7 @@ export function useBoardState({
     handleRenameBoard,
     handleDuplicateLive,
     handleCreateBlankBoard,
+    handleCreateBoardFromTemplate,
     handleDeleteBoard,
   };
 }

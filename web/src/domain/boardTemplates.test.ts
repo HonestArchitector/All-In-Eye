@@ -3,7 +3,10 @@ import test from "node:test";
 import {
   autoLayoutDraftOverlay,
   BOARD_TEMPLATES,
+  buildBoardFromTemplate,
+  FEATURED_STARTER_TEMPLATE_IDS,
   findTemplateInsertOrigin,
+  getFeaturedStarterTemplates,
   inferDraftEdgeMeta,
   snapToGrid,
 } from "./boardTemplates.ts";
@@ -344,4 +347,69 @@ test("Wave 2 resilience templates carry valid sanitized policies and zero resili
     findingsOutbox.map((f) => f.kind).sort(),
     ["high_blast_radius", "high_blast_radius", "unowned_service"]
   );
+});
+
+test("all board templates include non-empty concise tags", () => {
+  for (const tpl of BOARD_TEMPLATES) {
+    assert.ok(Array.isArray(tpl.tags) && tpl.tags.length >= 2, `${tpl.id} should define tags`);
+    for (const tag of tpl.tags!) {
+      assert.ok(tag.trim().length > 0, `${tpl.id} tag should be non-empty`);
+    }
+  }
+});
+
+test("getFeaturedStarterTemplates returns the 4 featured templates in order with tags", () => {
+  const featured = getFeaturedStarterTemplates();
+  assert.deepEqual(
+    featured.map((t) => t.id),
+    [...FEATURED_STARTER_TEMPLATE_IDS]
+  );
+  assert.equal(featured.length, 4);
+  for (const tpl of featured) {
+    assert.ok(Array.isArray(tpl.tags) && tpl.tags.length >= 2, `${tpl.id} should have tags`);
+  }
+});
+
+test("buildBoardFromTemplate creates a deterministic blank-mode DraftOverlay and returns null for unknown IDs", () => {
+  assert.equal(
+    buildBoardFromTemplate("does-not-exist", { boardId: "b-miss", suffix: "abc12" }),
+    null
+  );
+
+  const board = buildBoardFromTemplate("service-pg-redis", {
+    boardId: "board-42",
+    suffix: "s42",
+  });
+  assert.ok(board);
+  assert.equal(board.id, "board-42");
+  assert.equal(board.name, "Microservice + PG + Redis");
+  assert.equal(board.mode, "blank");
+  assert.deepEqual(board.removedEdges, []);
+  assert.deepEqual(board.notes, []);
+  assert.deepEqual(board.positions, {});
+  assert.ok((board.addedContainers?.length ?? 0) >= 2);
+  assert.ok(board.addedNodes.length >= 3);
+  assert.ok(board.addedEdges.length >= 2);
+
+  for (const c of board.addedContainers ?? []) {
+    assert.ok(c.id.endsWith("-s42"), `container ${c.id} should use deterministic suffix`);
+  }
+  for (const n of board.addedNodes) {
+    assert.ok(n.id.endsWith("-s42"), `node ${n.id} should use deterministic suffix`);
+  }
+  for (const e of board.addedEdges) {
+    assert.ok(e.id.endsWith("-s42"), `edge ${e.id} should use deterministic suffix`);
+  }
+
+  const custom = buildBoardFromTemplate("service-pg-redis", {
+    boardId: "board-custom",
+    suffix: "s42",
+    name: "Orders Starter",
+    originX: 200,
+    originY: 300,
+  });
+  assert.ok(custom);
+  assert.equal(custom.name, "Orders Starter");
+  assert.equal(custom.addedNodes[0].x, 200);
+  assert.equal(custom.addedNodes[0].y, 360);
 });

@@ -4,6 +4,7 @@ export interface BoardTemplate {
   id: string;
   name: string;
   description: string;
+  tags?: string[];
   build: (originX: number, originY: number, suffix: string) => {
     containers: DraftContainer[];
     nodes: DraftNode[];
@@ -11,11 +12,19 @@ export interface BoardTemplate {
   };
 }
 
+export const FEATURED_STARTER_TEMPLATE_IDS = [
+  "service-pg-redis",
+  "high-load-web",
+  "resilient-third-party",
+  "outbox-cdc-resilient",
+] as const;
+
 export const BOARD_TEMPLATES: BoardTemplate[] = [
   {
     id: "service-pg-redis",
     name: "Microservice + PG + Redis",
     description: "Classic stateful API service with PostgreSQL table and Redis cache",
+    tags: ["REST API", "PostgreSQL", "Redis Cache"],
     build: (x, y, s) => {
       const svcId = `draft:svc-${s}`;
       const pgContId = `draft:cont-pg-${s}`;
@@ -43,6 +52,7 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
     id: "transactional-outbox",
     name: "Transactional Outbox + Kafka",
     description: "Reliable event publishing from PostgreSQL Outbox to Kafka consumer",
+    tags: ["Outbox Pattern", "PostgreSQL CDC", "Kafka Events"],
     build: (x, y, s) => {
       const prodId = `draft:prod-${s}`;
       const pgContId = `draft:cont-pg-${s}`;
@@ -73,6 +83,7 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
     id: "api-gateway-bff",
     name: "API Gateway + BFF + 2 Services",
     description: "Edge gateway routing to backend-for-frontend and downstream APIs",
+    tags: ["API Gateway", "BFF Layer", "gRPC Services"],
     build: (x, y, s) => {
       const gwId = `draft:gw-${s}`;
       const bffId = `draft:bff-${s}`;
@@ -98,6 +109,7 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
     id: "event-driven-saga",
     name: "Event-Driven Saga",
     description: "Orchestrator coordinating 2 workers through Kafka command/reply topics",
+    tags: ["Saga Orchestrator", "Kafka Topics", "Async Workers"],
     build: (x, y, s) => {
       const orchId = `draft:orch-${s}`;
       const kafkaContId = `draft:cont-kafka-${s}`;
@@ -126,6 +138,7 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
     id: "high-load-web",
     name: "High-Load Web (CDN + LB + Read Replica)",
     description: "Edge CDN offload, load-balanced web tier, and PostgreSQL primary/replica replication",
+    tags: ["CDN Offload", "Load Balancer", "Read Replica"],
     build: (x, y, s) => {
       const clientId = `draft:client-${s}`;
       const cdnId = `draft:cdn-${s}`;
@@ -204,6 +217,7 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
     id: "cqrs-search-olap",
     name: "CQRS + Search + OLAP Pipeline",
     description: "Command/query split with sharded write store, CDC stream, search index, and OLAP store",
+    tags: ["CQRS Split", "CDC Pipeline", "Search & OLAP"],
     build: (x, y, s) => {
       const gwId = `draft:gw-${s}`;
       const writeApiId = `draft:write-api-${s}`;
@@ -296,6 +310,7 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
     id: "multi-az-failover",
     name: "Multi-AZ Active-Active Failover",
     description: "Dual-AZ active-active API and PostgreSQL replication eliminating SPOF and single-AZ risk",
+    tags: ["Multi-AZ", "Active-Active", "Async Replication"],
     build: (x, y, s) => {
       const lbId = `draft:lb-${s}`;
       const apiAz1Id = `draft:api-az1-${s}`;
@@ -373,6 +388,7 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
     id: "resilient-third-party",
     name: "Resilient 3rd-Party (RateLimit + CB + DLQ)",
     description: "Gateway rate limiting, descending timeouts, circuit breaker with degraded fallback, bulkhead, and DLQ",
+    tags: ["Circuit Breaker", "Rate Limit", "DLQ Fallback"],
     build: (x, y, s) => {
       const clientId = `draft:client-${s}`;
       const gwId = `draft:gw-${s}`;
@@ -478,6 +494,7 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
     id: "outbox-cdc-resilient",
     name: "Transactional Outbox + CDC (Zero Dual-Write)",
     description: "Single-DB transactional outbox with CDC relay to Kafka and bounded consumer resilience",
+    tags: ["Zero Dual-Write", "CDC Relay", "Bounded Retries"],
     build: (x, y, s) => {
       const orderSvcId = `draft:order-svc-${s}`;
       const pgContId = `draft:cont-pg-${s}`;
@@ -633,6 +650,37 @@ export const BOARD_TEMPLATES: BoardTemplate[] = [
     },
   },
 ];
+
+export function getFeaturedStarterTemplates(): BoardTemplate[] {
+  const byId = new Map(BOARD_TEMPLATES.map((tpl) => [tpl.id, tpl]));
+  return FEATURED_STARTER_TEMPLATE_IDS.map((id) => byId.get(id)).filter(
+    (tpl): tpl is BoardTemplate => tpl !== undefined
+  );
+}
+
+/**
+ * Pure deterministic helper: creates a new blank-mode DraftOverlay initialized
+ * with the specified starter template's containers, nodes, and edges.
+ */
+export function buildBoardFromTemplate(
+  templateId: string,
+  options: { boardId: string; suffix: string; name?: string; originX?: number; originY?: number }
+): DraftOverlay | null {
+  const tpl = BOARD_TEMPLATES.find((t) => t.id === templateId);
+  if (!tpl) return null;
+  const built = tpl.build(options.originX ?? 140, options.originY ?? 140, options.suffix);
+  return {
+    id: options.boardId,
+    name: options.name ?? tpl.name,
+    mode: "blank",
+    removedEdges: [],
+    addedContainers: built.containers,
+    addedNodes: built.nodes,
+    addedEdges: built.edges,
+    notes: [],
+    positions: {},
+  };
+}
 
 /**
  * Pure helper: snaps a coordinate to a clean grid (default 16px).

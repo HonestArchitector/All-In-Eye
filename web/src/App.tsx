@@ -47,6 +47,7 @@ import {
 } from "./domain/architecturePresets";
 import type { CommandPaletteItem } from "./domain/commandPalette";
 import { loadLocalBoards, normalizeTeamInteractions, normalizeTeams } from "./domain/boardStorage";
+import { BOARD_TEMPLATES, getFeaturedStarterTemplates } from "./domain/boardTemplates";
 import { boardToTopology, isBlankBoardMode } from "./domain/boardTopology";
 import { analyzeClientHeuristics } from "./domain/clientHeuristics";
 import { buildDeepLink, parseDeepLink } from "./domain/deeplink";
@@ -291,6 +292,7 @@ export const App: React.FC = () => {
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
 
   const [isBusy, setIsBusy] = useState(false);
+  const [showAllOnboardingTemplates, setShowAllOnboardingTemplates] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [centerNodeRequest, setCenterNodeRequest] = useState<{ id: string; seq: number } | null>(null);
 
@@ -603,6 +605,7 @@ export const App: React.FC = () => {
     (board.activeBoard !== null && activeDiff === null && !embedMode) || sharedView !== null;
 
   const canEdit = !playgroundMode && (!authMe || authMe.role === "editor" || authMe.role === "admin");
+  const canStartBoard = canEdit && !sharedView && !embedMode;
   const isAdmin = !playgroundMode && (!authMe || authMe.role === "admin");
   const canCommentPins =
     board.activeBoard !== null &&
@@ -2486,7 +2489,7 @@ export const App: React.FC = () => {
           />
         </Suspense>
       ) : (
-        <main className="workspace workspace-fullbleed">
+        <main className={isEmpty ? "workspace workspace-fullbleed workspace-onboarding" : "workspace workspace-fullbleed"}>
           {!isEmpty && !embedMode && (
             <ExplorerSidebar
               topology={overviewTopology}
@@ -2528,8 +2531,7 @@ export const App: React.FC = () => {
             <div className="onboarding-card">
               <h2>Welcome to All In Eye (AINE)</h2>
               <p className="muted">
-                Explore your live distributed system in a clean read-only map, or start a blank architecture board from
-                scratch.
+                Start immediately from a proven architecture template, connect your live system, or open a blank canvas.
               </p>
               <input
                 ref={onboardingComposeRef}
@@ -2553,8 +2555,57 @@ export const App: React.FC = () => {
                   e.target.value = "";
                 }}
               />
-              <div className="onboarding-actions" style={{ flexWrap: "wrap" }}>
-                <button className="btn btn-accent" onClick={handleSeedDemo} disabled={isBusy}>
+              {canStartBoard && (
+                <section className="onboarding-templates-section" aria-label="Starter architecture templates">
+                  <div className="onboarding-section-head">
+                    <span className="onboarding-section-label">Start from a Template</span>
+                    <button
+                      type="button"
+                      className="btn-link onboarding-toggle-templates"
+                      aria-expanded={showAllOnboardingTemplates}
+                      onClick={() => setShowAllOnboardingTemplates((v) => !v)}
+                    >
+                      {showAllOnboardingTemplates
+                        ? "Show fewer templates"
+                        : `Show all ${BOARD_TEMPLATES.length} templates`}
+                    </button>
+                  </div>
+                  <div className="onboarding-template-grid">
+                    {(showAllOnboardingTemplates ? BOARD_TEMPLATES : getFeaturedStarterTemplates()).map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        className="onboarding-template-card"
+                        disabled={isBusy}
+                        onClick={() => void board.handleCreateBoardFromTemplate(tpl.id)}
+                      >
+                        <span className="onboarding-template-title">{tpl.name}</span>
+                        <span className="onboarding-template-desc">{tpl.description}</span>
+                        {tpl.tags && tpl.tags.length > 0 && (
+                          <span className="onboarding-template-tags">
+                            {tpl.tags.map((tag) => (
+                              <span key={tag} className="onboarding-template-tag">
+                                {tag}
+                              </span>
+                            ))}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+              {canStartBoard && (
+                <div className="onboarding-secondary-label">
+                  Or connect a live system / start blank
+                </div>
+              )}
+              <div className="onboarding-actions">
+                <button
+                  className={canStartBoard ? "btn" : "btn btn-accent"}
+                  onClick={handleSeedDemo}
+                  disabled={isBusy}
+                >
                   Load Interactive Demo
                 </button>
                 <button
@@ -2582,9 +2633,15 @@ export const App: React.FC = () => {
                     Local Dropzone (Private)
                   </button>
                 )}
-                <button className="btn" onClick={() => void board.handleCreateBlankBoard()} disabled={isBusy}>
-                  + Blank Board
-                </button>
+                {canStartBoard && (
+                  <button
+                    className="btn"
+                    onClick={() => void board.handleCreateBlankBoard()}
+                    disabled={isBusy}
+                  >
+                    + Blank Board
+                  </button>
+                )}
               </div>
               <div className="onboarding-tips">
                 <div className="onboarding-otlp-row">
@@ -2614,7 +2671,7 @@ export const App: React.FC = () => {
             <AtlasCanvas
               svgRef={svgRef}
               layout={layout}
-              layoutResetKey={`${focusTarget?.id ?? "all"}:${activeDomain ?? "all"}:${collapsedDomains.size}:${visibleTopology.services.length}:${visibleTopology.containers.length}`}
+              layoutResetKey={`${board.activeBoard?.id ?? "live"}:${focusTarget?.id ?? "all"}:${activeDomain ?? "all"}:${collapsedDomains.size}:${visibleTopology.services.length}:${visibleTopology.containers.length}`}
               theme={theme}
               search={search}
               selection={selection}
